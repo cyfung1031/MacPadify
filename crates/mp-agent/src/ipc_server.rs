@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use crossbeam_channel::{bounded, Sender};
-use mp_ipc::{read_message, write_message, AgentToUi, UiToAgent};
+use mp_ipc::{read_message, write_message, AgentToUi, DecodeErrorPolicy, ReadAction, UiToAgent};
 use mp_platform::ipc::{endpoint_name, Listener};
 
 use crate::app::CLIENT_QUEUE;
@@ -62,6 +62,7 @@ pub fn spawn(agent: Sender<AgentMsg>) -> std::io::Result<()> {
                 });
                 let agent = agent.clone();
                 std::thread::spawn(move || {
+                    let mut decode_errors = DecodeErrorPolicy::default();
                     loop {
                         match read_message::<UiToAgent>(&mut reader) {
                             Ok(Some(msg)) => {
@@ -70,10 +71,16 @@ pub fn spawn(agent: Sender<AgentMsg>) -> std::io::Result<()> {
                                 }
                             }
                             Ok(None) => break,
-                            Err(e) => {
-                                log::warn!("ipc client {client} sent invalid data: {e}");
-                                break;
-                            }
+                            Err(e) => match decode_errors.on_error(&e) {
+                                ReadAction::Continue(Some(n)) => log::warn!(
+                                    "ipc client {client} sent an invalid message ({e}); occurrence {n} of its kind"
+                                ),
+                                ReadAction::Continue(None) => {}
+                                ReadAction::Stop => {
+                                    log::warn!("ipc client {client} stream failed: {e}");
+                                    break;
+                                }
+                            },
                         }
                     }
                     live.fetch_sub(1, Ordering::AcqRel);

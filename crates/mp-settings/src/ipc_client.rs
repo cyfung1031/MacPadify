@@ -3,7 +3,10 @@
 use std::time::Duration;
 
 use crossbeam_channel::{unbounded, Receiver, Sender};
-use mp_ipc::{read_message, write_message, AgentToUi, UiToAgent, PROTOCOL_VERSION};
+use mp_ipc::{
+    read_message, write_message, AgentToUi, DecodeErrorPolicy, ReadAction, UiToAgent,
+    PROTOCOL_VERSION,
+};
 use mp_platform::ipc::{connect, endpoint_name, Stream};
 
 // Wraps `AgentToUi` unboxed: frames arrive per frame and boxing would allocate on every one.
@@ -66,14 +69,23 @@ fn session(stream: Box<dyn Stream>, rx: &Receiver<UiToAgent>, on_incoming: &impl
             recv(stop_rx) -> _ => break,
         }
     });
+    let mut decode_errors = DecodeErrorPolicy::default();
     loop {
         match read_message::<AgentToUi>(&mut reader) {
             Ok(Some(msg)) => on_incoming(Incoming::Message(msg)),
             Ok(None) => break,
-            Err(e) => {
-                log::warn!("ipc read failed: {e}");
-                break;
-            }
+            Err(e) => match decode_errors.on_error(&e) {
+                ReadAction::Continue(Some(n)) => {
+                    log::warn!(
+                        "ipc read skipped an invalid message ({e}); occurrence {n} of its kind"
+                    );
+                }
+                ReadAction::Continue(None) => {}
+                ReadAction::Stop => {
+                    log::warn!("ipc read failed: {e}");
+                    break;
+                }
+            },
         }
     }
     let _ = stop_tx.send(());

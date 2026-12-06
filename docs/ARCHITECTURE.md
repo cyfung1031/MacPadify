@@ -104,10 +104,14 @@ Single writer rule: **only the agent reads/writes the settings file.** The UI se
 - An unknown `type` (a message from a newer peer) is a decode error, `FrameError::Json`. It is
   never skipped silently. The frame was read in full, so the stream is still at a frame
   boundary: `FrameError::is_recoverable()` is true for it, and not for truncation or I/O errors.
-- The readers in `mp-agent` (`ipc_server`) and `mp-settings` (`ipc_client`) log the error and
-  then end that connection's read loop, so today a recoverable error still disconnects the peer.
-  The UI reconnects and gets a fresh `Welcome`. Continuing to read after a recoverable error
-  would be a separate change to both loops.
+- Both readers, `mp-agent` (`ipc_server`) and `mp-settings` (`ipc_client`), decide with
+  `mp-ipc::DecodeErrorPolicy::on_error`. A recoverable error (`FrameError::is_recoverable()`:
+  `Json` or `Empty`) is skipped and the loop reads the next frame, so one bad message does not
+  drop the connection. Fatal errors (I/O, truncation, `TooLarge`) end the connection, as before.
+  The UI then reconnects and gets a fresh `Welcome`.
+- Skipped errors are logged at warn level, rate-limited per kind per connection: occurrences 1,
+  2, 4, 8, ... are logged and the rest are counted silently. A peer that keeps sending bad frames
+  cannot flood the log, and the policy allocates nothing.
 
 ---
 

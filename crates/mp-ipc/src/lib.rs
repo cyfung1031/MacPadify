@@ -6,5 +6,7 @@
 pub mod framing;
 pub mod protocol;
 
-pub use framing::{read_message, write_message, FrameError, MAX_MESSAGE_BYTES};
+pub use framing::{
+    read_message, write_message, DecodeErrorPolicy, FrameError, ReadAction, MAX_MESSAGE_BYTES,
+};
 pub use protocol::*;
