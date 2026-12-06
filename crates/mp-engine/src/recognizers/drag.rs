@@ -4,11 +4,18 @@
 //! Decisions where the spec is open or ambiguous:
 //! - "Gesture origin had 3 fingers" means `session_max_count == 3`. If the origin is 3 and the
 //!   count later differs from 3, or the origin exceeds 3, the touch is `Failed` until all fingers lift.
-//! - Arming travel is the sum of per-frame longest-settled-delta lengths, ignoring frames shorter
-//!   than `JITTER_FLOOR_MM`, so a resting finger's sensor noise cannot start a drag.
+//! - Arming travel is the longest per-finger *net* displacement from the position each finger had
+//!   when arming began (its anchor). Net displacement is frame-rate independent and bounded for
+//!   zero-mean sensor noise, so resting jitter cannot start a drag. A slow, steady start still
+//!   accumulates. Anchors are reset when the contact ids change.
 //! - A 4th finger during `Dragging` enters `Releasing` like any other origin≠3 case (spec §4.1),
-//!   not an immediate end. `Releasing` cannot resume because the origin stays above 3.
+//!   not an immediate end. `accepts_count` is true while the drag owns the touch, so the arbiter
+//!   hands every count to this state machine. `Releasing` cannot resume because the origin stays above 3.
 //! - `drag_release_delay == 0` ends the drag on the frame that leaves `Dragging`; no `Releasing` state.
+//! - While `Dragging`, every settled frame emits a `Change`, including zero-delta frames. The mapper's
+//!   `smoothing_frames` window counts frames (reference `CursorAveraging`), so suppressing still frames
+//!   would hold pending motion until the next move. Frames dropped by the jump filter, id changes or
+//!   non-finite deltas emit nothing.
 //! - Deadlines are `TouchState::t` plus the delay, saturating. Timestamps are never subtracted, so
 //!   equal or backwards times cannot underflow. Deadlines use the latest frame time.
 //! - Re-placing three fingers during `Releasing` resumes only with `count == 3`. Two fingers do
@@ -27,17 +34,17 @@ use crate::config::EngineConfig;
 use crate::event::{GestureEvent, GestureKind, Phase};
 use crate::tracker::TouchState;
 
-/// Per-frame motion below this is sensor noise and is not counted toward `drag_start_mm`.
-/// The reference ignores frames under one device unit (threefingerdragonwindows.md §4); this
-/// is the mm equivalent chosen for the engine's unit system.
-const JITTER_FLOOR_MM: f32 = 0.05;
+/// Contact id and the position it had when arming began.
+type Anchor = (u32, Vec2);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum DragState {
     Idle,
-    /// Three settled fingers down, accumulating travel toward `drag_start_mm`.
+    /// Three settled fingers down. `travel_mm` is the longest net displacement from `anchors`;
+    /// the drag begins once it reaches `drag_start_mm`.
     Arming {
         travel_mm: f32,
+        anchors: [Anchor; 3],
     },
     /// Button is down.
     Dragging,
@@ -51,15 +58,12 @@ pub enum DragState {
 
 pub struct ThreeFingerDragRecognizer {
     state: DragState,
-    /// Last delta emitted as `Drag Change`. Kept for debugging and inspection.
-    last_delta: Vec2,
 }
 
 impl ThreeFingerDragRecognizer {
     pub fn new() -> Self {
         ThreeFingerDragRecognizer {
             state: DragState::Idle,
-            last_delta: Vec2::ZERO,
         }
     }
 
@@ -77,7 +81,6 @@ impl ThreeFingerDragRecognizer {
 
     /// Dragging ends or pauses: drop now if the delay is zero, else enter `Releasing`.
     fn begin_release(&mut self, now: Micros, cfg: &EngineConfig) -> Proposal {
-        self.last_delta = Vec2::ZERO;
         if cfg.drag_release_delay == Micros::ZERO {
             self.state = DragState::Idle;
             return Proposal::End(vec![Self::event(now, Phase::End, Vec2::ZERO)]);
@@ -98,11 +101,10 @@ impl ThreeFingerDragRecognizer {
         if jump || !d.x.is_finite() || !d.y.is_finite() {
             return Proposal::Continue(Vec::new());
         }
-        self.last_delta = d;
         Proposal::Continue(vec![Self::event(s.t, Phase::Change, d)])
     }
 
-    /// `Idle`/`Arming`/`Failed`: wait for three settled fingers, then accumulate travel.
+    /// `Idle`/`Arming`/`Failed`: wait for three settled fingers, then measure net travel.
     fn arm_step(&mut self, s: &TouchState, cfg: &EngineConfig) -> Proposal {
         if s.count == 0 {
             self.state = DragState::Idle;
@@ -120,22 +122,23 @@ impl ThreeFingerDragRecognizer {
             self.state = DragState::Idle;
             return Proposal::Possible;
         }
-        let mut travel = match self.state {
-            DragState::Arming { travel_mm } => travel_mm,
-            _ => 0.0,
+        // Keep the anchors while the same ids stay down; otherwise anchor at the current positions
+        // with zero travel, so a reassigned id cannot show up as a jump.
+        let (anchors, travel) = match self.state {
+            DragState::Arming { anchors, .. } if !s.ids_changed => match net_travel(&anchors, s) {
+                Some(t) => (anchors, t),
+                None => (anchors_now(s), 0.0),
+            },
+            _ => (anchors_now(s), 0.0),
         };
-        if !s.ids_changed {
-            let step = s.longest_settled_delta().length();
-            if step >= JITTER_FLOOR_MM {
-                travel += step;
-            }
-        }
         if travel >= cfg.drag_start_mm {
             self.state = DragState::Dragging;
-            self.last_delta = Vec2::ZERO;
             return Proposal::Begin(vec![Self::event(s.t, Phase::Begin, Vec2::ZERO)]);
         }
-        self.state = DragState::Arming { travel_mm: travel };
+        self.state = DragState::Arming {
+            travel_mm: travel,
+            anchors,
+        };
         Proposal::Possible
     }
 
@@ -143,7 +146,6 @@ impl ThreeFingerDragRecognizer {
     fn releasing_step(&mut self, s: &TouchState, cfg: &EngineConfig, deadline: Micros) -> Proposal {
         if s.t >= deadline {
             self.state = DragState::Idle;
-            self.last_delta = Vec2::ZERO;
             return Proposal::End(vec![Self::event(s.t, Phase::End, Vec2::ZERO)]);
         }
         if s.session_max_count == 3 && s.count == 3 {
@@ -151,6 +153,29 @@ impl ThreeFingerDragRecognizer {
         }
         Proposal::Continue(Vec::new())
     }
+}
+
+/// Anchors for the three touching contacts. Only called once exactly three are touching.
+fn anchors_now(s: &TouchState) -> [Anchor; 3] {
+    let mut anchors = [(0, Vec2::ZERO); 3];
+    for (slot, c) in anchors.iter_mut().zip(s.touching()) {
+        *slot = (c.id, c.pos);
+    }
+    anchors
+}
+
+/// Longest displacement of any anchored finger from its anchor. Non-finite positions are
+/// ignored, so a bad sample cannot start a drag. `None` when an anchored id is no longer touching.
+fn net_travel(anchors: &[Anchor; 3], s: &TouchState) -> Option<f32> {
+    let mut best = 0.0_f32;
+    for &(id, origin) in anchors {
+        let c = s.touching().find(|c| c.id == id)?;
+        let d = (c.pos - origin).length();
+        if d.is_finite() && d > best {
+            best = d;
+        }
+    }
+    Some(best)
 }
 
 impl Default for ThreeFingerDragRecognizer {
@@ -168,16 +193,21 @@ impl Recognizer for ThreeFingerDragRecognizer {
         75
     }
 
-    /// Keeps ownership while 0–3 fingers touch: 2 = continue_with_two, 0/1 = Releasing.
+    /// While arming, only 0–3 fingers are handled. Once the drag owns the touch, every count is
+    /// accepted so the state machine can route it: 2 fingers (`continue_with_two`) or a 4th finger
+    /// go to `Releasing` instead of being cut off by the arbiter.
     fn accepts_count(&self, n: u8) -> bool {
-        n <= 3
+        matches!(
+            self.state,
+            DragState::Dragging | DragState::Releasing { .. }
+        ) || n <= 3
     }
 
     /// Transitions (`s.count` = touching fingers, `s.session_max_count` = origin):
     /// - `Idle`/`Arming`/`Failed`: 0 fingers → `Idle`. Origin >3, or origin 3 with count ≠ 3 → `Failed`
     ///   (until all lift). Count ≠ 3, or any finger unsettled → `Idle`, `Possible`.
-    ///   Three settled fingers accumulate `longest_settled_delta` length into `Arming`; at
-    ///   `drag_start_mm` → `Dragging`, `Begin` (zero delta, no move during arming).
+    ///   Three settled fingers: `Arming` tracks the longest net displacement from the anchors taken
+    ///   when arming began. At `drag_start_mm` → `Dragging`, `Begin` (zero delta, no move during arming).
     /// - `Dragging`: origin 3 and count 3, or count 2 with `drag_continue_with_two` → `Continue`
     ///   with `Change` carrying the longest settled delta. Skipped (empty `Continue`) when ids changed,
     ///   when the delta exceeds `drag_max_jump_mm` (if non-zero), or when it is not finite.
@@ -203,7 +233,6 @@ impl Recognizer for ThreeFingerDragRecognizer {
         match self.state {
             DragState::Releasing { deadline } if now >= deadline => {
                 self.state = DragState::Idle;
-                self.last_delta = Vec2::ZERO;
                 Proposal::End(vec![Self::event(now, Phase::End, Vec2::ZERO)])
             }
             _ => Proposal::Idle,
@@ -219,7 +248,6 @@ impl Recognizer for ThreeFingerDragRecognizer {
 
     fn reset(&mut self) {
         self.state = DragState::Idle;
-        self.last_delta = Vec2::ZERO;
     }
 
     /// Stuck-button guard: `Dragging` and `Releasing` hold the button and emit `Cancel`.
@@ -258,9 +286,8 @@ mod tests {
         Vec2::new(30.0 + 15.0 * id as f32, 30.0)
     }
 
-    /// A finger at its fixed spot, moved by `delta` since the previous frame.
-    fn finger(id: u32, delta: Vec2, settled: bool) -> TrackedContact {
-        let pos = spot(id);
+    /// A finger at `pos`, having moved by `delta` since the previous frame.
+    fn finger_at(id: u32, pos: Vec2, delta: Vec2, settled: bool) -> TrackedContact {
         TrackedContact {
             id,
             down_at: Micros::ZERO,
@@ -275,8 +302,34 @@ mod tests {
         }
     }
 
+    /// A finger at its fixed spot, moved by `delta` since the previous frame.
+    fn finger(id: u32, delta: Vec2, settled: bool) -> TrackedContact {
+        finger_at(id, spot(id), delta, settled)
+    }
+
     fn fingers(ids: &[u32], delta: Vec2, settled: bool) -> Vec<TrackedContact> {
         ids.iter().map(|&id| finger(id, delta, settled)).collect()
+    }
+
+    /// Three settled fingers whose positions have advanced to `spot + offset`, each moving
+    /// `delta` in the last frame. Arming measures displacement from the anchors, so tests that
+    /// exercise travel need positions that actually move between frames.
+    fn three_at(offset: Vec2, delta: Vec2) -> Vec<TrackedContact> {
+        [0, 1, 2]
+            .iter()
+            .map(|&id| finger_at(id, spot(id) + offset, delta, true))
+            .collect()
+    }
+
+    /// Anchor placeholder for hand-built `Arming` states.
+    const NO_ANCHORS: [Anchor; 3] = [(0, Vec2::ZERO); 3];
+
+    /// Travel while arming, `None` in any other state.
+    fn travel_of(r: &ThreeFingerDragRecognizer) -> Option<f32> {
+        match r.state() {
+            DragState::Arming { travel_mm, .. } => Some(travel_mm),
+            _ => None,
+        }
     }
 
     fn three(delta: Vec2) -> Vec<TrackedContact> {
@@ -326,7 +379,9 @@ mod tests {
     fn begin_drag(r: &mut ThreeFingerDragRecognizer, cfg: &EngineConfig, t0_ms: u64) -> u64 {
         for i in 0..20u64 {
             let t = t0_ms + i * 8;
-            match r.update(&touch(at(t), three(Vec2::new(0.5, 0.0)), 3, false), cfg) {
+            let step = Vec2::new(0.5, 0.0);
+            let offset = Vec2::new(0.5 * i as f32, 0.0);
+            match r.update(&touch(at(t), three_at(offset, step), 3, false), cfg) {
                 Proposal::Begin(e) => {
                     assert_eq!(e.len(), 1);
                     assert_eq!(e[0].phase, Phase::Begin);
@@ -416,32 +471,98 @@ mod tests {
         let mut r = ThreeFingerDragRecognizer::new();
         let p = r.update(&touch(at(0), three(Vec2::ZERO), 3, false), &cfg);
         assert_eq!(p, Proposal::Possible);
-        assert_eq!(r.state(), DragState::Arming { travel_mm: 0.0 });
+        assert_eq!(travel_of(&r), Some(0.0));
+    }
+
+    /// Positions advance by `step` per frame (8 ms apart) for `frames` frames, from the spot.
+    fn walk(
+        r: &mut ThreeFingerDragRecognizer,
+        cfg: &EngineConfig,
+        step_of: impl Fn(u64) -> Vec2,
+        frames: u64,
+    ) -> Vec<Proposal> {
+        let mut offset = Vec2::ZERO;
+        let mut out = Vec::new();
+        for i in 0..frames {
+            let step = step_of(i);
+            offset += step;
+            out.push(r.update(&touch(at(i * 8), three_at(offset, step), 3, false), cfg));
+        }
+        out
     }
 
     #[test]
-    fn jitter_below_noise_floor_never_accumulates_travel() {
+    fn resting_jitter_never_starts_a_drag() {
         let cfg = cfg();
         let mut r = ThreeFingerDragRecognizer::new();
-        // Alternating 0.02 mm wobble, 1000 frames: far beyond 2 mm if it accumulated.
-        for i in 0..1000u64 {
-            let d = if i % 2 == 0 {
-                Vec2::new(0.02, 0.0)
+        // Zero-mean wobble of up to 0.3 mm per frame, 1000 frames. Its net displacement stays
+        // within 0.3 mm, far below the 2 mm start distance.
+        let wobble = |i: u64| {
+            if i.is_multiple_of(2) {
+                Vec2::new(0.3, 0.0)
             } else {
-                Vec2::new(-0.02, 0.01)
-            };
-            let p = r.update(&touch(at(i * 8), three(d), 3, false), &cfg);
-            assert_eq!(p, Proposal::Possible, "frame {i}");
+                Vec2::new(-0.3, 0.0)
+            }
+        };
+        for (i, p) in walk(&mut r, &cfg, wobble, 1000).iter().enumerate() {
+            assert_eq!(*p, Proposal::Possible, "frame {i}");
         }
-        assert_eq!(r.state(), DragState::Arming { travel_mm: 0.0 });
+        assert!(travel_of(&r).unwrap() <= 0.31);
+    }
+
+    #[test]
+    fn slow_steady_start_below_old_per_frame_floor_still_begins() {
+        let cfg = cfg();
+        let mut r = ThreeFingerDragRecognizer::new();
+        // 1/32 mm per 8 ms (3.9 mm/s). Each step is below the 0.05 mm per-frame floor that a
+        // summing design would need, so such a design never began. Net displacement reaches 2 mm
+        // after 64 frames (512 ms).
+        let slow = |_| Vec2::new(1.0 / 32.0, 0.0);
+        let proposals = walk(&mut r, &cfg, slow, 100);
+        let begin = proposals
+            .iter()
+            .position(|p| matches!(p, Proposal::Begin(_)))
+            .expect("slow start must begin");
+        assert_eq!(begin, 64);
+        assert_eq!(r.state(), DragState::Dragging);
+    }
+
+    #[test]
+    fn frame_rate_does_not_change_start_distance() {
+        // Same 2 mm of net motion: 4 frames of 0.5 mm at 8 ms, or 64 frames of 1/32 mm at 1 ms.
+        // Both begin on the frame that reaches 2 mm. The 1 ms case is below a 0.05 mm per-frame
+        // floor, which is why the floor design depended on the sample rate.
+        for (frames, step, dt_ms) in [(4u64, 0.5_f32, 8u64), (64, 1.0 / 32.0, 1)] {
+            let cfg = cfg();
+            let mut r = ThreeFingerDragRecognizer::new();
+            let mut began = None;
+            for i in 0..=frames {
+                let offset = Vec2::new(step * i as f32, 0.0);
+                let p = r.update(
+                    &touch(
+                        at(i * dt_ms),
+                        three_at(offset, Vec2::new(step, 0.0)),
+                        3,
+                        false,
+                    ),
+                    &cfg,
+                );
+                if matches!(p, Proposal::Begin(_)) {
+                    began = Some(i);
+                    break;
+                }
+            }
+            assert_eq!(began, Some(frames), "step {step} mm, dt {dt_ms} ms");
+        }
     }
 
     #[test]
     fn sustained_motion_accumulates_until_start_distance_then_begins() {
         let cfg = cfg();
         let mut r = ThreeFingerDragRecognizer::new();
-        // 0.5 mm per frame, start 2.0 mm: begins on the fourth moving frame (t = 24 ms).
-        assert_eq!(begin_drag(&mut r, &cfg, 0), 24);
+        // Anchors are taken on the arming frame (t = 0), so four 0.5 mm steps after it reach
+        // 2.0 mm at t = 32 ms.
+        assert_eq!(begin_drag(&mut r, &cfg, 0), 32);
         assert_eq!(r.state(), DragState::Dragging);
     }
 
@@ -449,34 +570,99 @@ mod tests {
     fn travel_arming_frames_emit_no_motion() {
         let cfg = cfg();
         let mut r = ThreeFingerDragRecognizer::new();
-        for i in 0..3u64 {
-            let p = r.update(
-                &touch(at(i * 8), three(Vec2::new(0.5, 0.0)), 3, false),
-                &cfg,
-            );
-            assert_eq!(p, Proposal::Possible);
-        }
-        assert_eq!(r.state(), DragState::Arming { travel_mm: 1.5 });
+        let proposals = walk(&mut r, &cfg, |_| Vec2::new(0.5, 0.0), 4);
+        assert!(proposals.iter().all(|p| *p == Proposal::Possible));
+        assert_eq!(travel_of(&r), Some(1.5));
     }
 
     #[test]
     fn travel_uses_longest_finger_not_sum_of_fingers() {
         let cfg = cfg();
         let mut r = ThreeFingerDragRecognizer::new();
-        // Three fingers each move 0.6 mm: longest-finger travel is 0.6/frame. Summing would
-        // reach 2.0 in two frames.
-        let mut begun_at = None;
-        for i in 0..10u64 {
-            let p = r.update(
-                &touch(at(i * 8), three(Vec2::new(0.6, 0.0)), 3, false),
-                &cfg,
-            );
-            if matches!(p, Proposal::Begin(_)) {
-                begun_at = Some(i);
-                break;
-            }
-        }
-        assert_eq!(begun_at, Some(3), "0.6 * 4 frames is the first sum >= 2.0");
+        // Each finger moves 0.6 mm per frame. Longest-finger net travel is 0.6 per frame, so the
+        // drag begins at frame 4 (2.4 mm). Summing across fingers would begin at frame 2.
+        let proposals = walk(&mut r, &cfg, |_| Vec2::new(0.6, 0.0), 10);
+        let begun_at = proposals
+            .iter()
+            .position(|p| matches!(p, Proposal::Begin(_)));
+        assert_eq!(begun_at, Some(4));
+    }
+
+    #[test]
+    fn reversing_motion_reduces_net_travel_instead_of_accumulating() {
+        let cfg = cfg();
+        let mut r = ThreeFingerDragRecognizer::new();
+        // 1.5 mm out and 1.5 mm back, repeatedly. Path length grows without bound, but the
+        // excursion from the anchor (taken at 0.5 mm) never exceeds 1.0 mm.
+        let zigzag = |i: u64| match i % 6 {
+            0..=2 => Vec2::new(0.5, 0.0),
+            _ => Vec2::new(-0.5, 0.0),
+        };
+        let proposals = walk(&mut r, &cfg, zigzag, 60);
+        assert!(proposals.iter().all(|p| *p == Proposal::Possible));
+        assert!(travel_of(&r).unwrap() <= 1.0 + 1e-4);
+    }
+
+    #[test]
+    fn non_finite_position_does_not_start_a_drag() {
+        let cfg = cfg();
+        let mut r = ThreeFingerDragRecognizer::new();
+        r.update(&touch(at(0), three(Vec2::ZERO), 3, false), &cfg);
+        // A single infinite sample must not count as infinite travel.
+        let bad = vec![
+            finger_at(0, Vec2::new(f32::INFINITY, 30.0), Vec2::ZERO, true),
+            finger_at(1, spot(1), Vec2::ZERO, true),
+            finger_at(2, spot(2), Vec2::ZERO, true),
+        ];
+        assert_eq!(
+            r.update(&touch(at(8), bad, 3, false), &cfg),
+            Proposal::Possible
+        );
+        assert_eq!(travel_of(&r), Some(0.0));
+        // NaN is ignored the same way.
+        let nan = vec![
+            finger_at(0, Vec2::new(f32::NAN, 30.0), Vec2::ZERO, true),
+            finger_at(1, spot(1), Vec2::ZERO, true),
+            finger_at(2, spot(2), Vec2::ZERO, true),
+        ];
+        assert_eq!(
+            r.update(&touch(at(16), nan, 3, false), &cfg),
+            Proposal::Possible
+        );
+        assert_eq!(travel_of(&r), Some(0.0));
+    }
+
+    #[test]
+    fn id_change_while_arming_re_anchors_and_restarts_travel() {
+        let cfg = cfg();
+        let mut r = ThreeFingerDragRecognizer::new();
+        // Build up 1.5 mm of travel on ids 0..3, then the ids change: a reassigned id must not
+        // turn into a jump, and the travel starts again from zero at the new anchors.
+        walk(&mut r, &cfg, |_| Vec2::new(0.5, 0.0), 4);
+        assert_eq!(travel_of(&r), Some(1.5));
+        let reassigned = vec![
+            finger_at(7, spot(0) + Vec2::new(2.0, 0.0), Vec2::ZERO, true),
+            finger_at(1, spot(1) + Vec2::new(2.0, 0.0), Vec2::ZERO, true),
+            finger_at(2, spot(2) + Vec2::new(2.0, 0.0), Vec2::ZERO, true),
+        ];
+        let p = r.update(&touch(at(40), reassigned, 3, true), &cfg);
+        assert_eq!(p, Proposal::Possible);
+        assert_eq!(travel_of(&r), Some(0.0));
+    }
+
+    #[test]
+    fn travel_follows_current_net_displacement_not_peak() {
+        let cfg = cfg();
+        let mut r = ThreeFingerDragRecognizer::new();
+        walk(&mut r, &cfg, |_| Vec2::new(0.5, 0.0), 3);
+        assert_eq!(travel_of(&r), Some(1.0));
+        // Fingers drift back to the anchor (offset 0.5): net displacement is 0, not the old peak.
+        let back = three_at(Vec2::new(0.5, 0.0), Vec2::new(-0.5, 0.0));
+        assert_eq!(
+            r.update(&touch(at(24), back, 3, false), &cfg),
+            Proposal::Possible
+        );
+        assert_eq!(travel_of(&r), Some(0.0));
     }
 
     #[test]
@@ -496,7 +682,7 @@ mod tests {
         let mut r = ThreeFingerDragRecognizer::new();
         let p = r.update(&touch(at(0), three(Vec2::new(5.0, 0.0)), 3, true), &cfg);
         assert_eq!(p, Proposal::Possible);
-        assert_eq!(r.state(), DragState::Arming { travel_mm: 0.0 });
+        assert_eq!(travel_of(&r), Some(0.0));
     }
 
     #[test]
@@ -514,18 +700,19 @@ mod tests {
         let mut cfg = cfg();
         cfg.drag_start_mm = 10.0;
         let mut r = ThreeFingerDragRecognizer::new();
-        // 0.5 mm * 19 frames = 9.5 mm: still arming.
-        for i in 0..19u64 {
-            let p = r.update(
-                &touch(at(i * 8), three(Vec2::new(0.5, 0.0)), 3, false),
-                &cfg,
-            );
-            assert_eq!(p, Proposal::Possible, "frame {i}");
-        }
-        assert_eq!(r.state(), DragState::Arming { travel_mm: 9.5 });
-        // 20th frame reaches exactly 10.0 mm.
+        // Anchor at frame 0, then 0.5 mm per frame: frame k has 0.5 * k mm. 19 frames = 9.5 mm.
+        let proposals = walk(&mut r, &cfg, |_| Vec2::new(0.5, 0.0), 20);
+        assert!(proposals[..19].iter().all(|p| *p == Proposal::Possible));
+        assert_eq!(travel_of(&r), Some(9.5));
+        // Frame 20 reaches exactly 10.0 mm.
+        assert!(matches!(proposals[19], Proposal::Possible));
         let p = r.update(
-            &touch(at(19 * 8), three(Vec2::new(0.5, 0.0)), 3, false),
+            &touch(
+                at(20 * 8),
+                three_at(Vec2::new(10.5, 0.0), Vec2::new(0.5, 0.0)),
+                3,
+                false,
+            ),
             &cfg,
         );
         assert!(matches!(p, Proposal::Begin(_)));
@@ -536,15 +723,10 @@ mod tests {
         let mut cfg = cfg();
         cfg.drag_start_mm = f32::NAN;
         let mut r = ThreeFingerDragRecognizer::new();
-        for i in 0..50u64 {
-            let p = r.update(
-                &touch(at(i * 8), three(Vec2::new(3.0, 0.0)), 3, false),
-                &cfg,
-            );
-            assert_eq!(p, Proposal::Possible);
-        }
-        // Travel still accumulates (50 frames * 3 mm); the comparison is what never succeeds.
-        assert_eq!(r.state(), DragState::Arming { travel_mm: 150.0 });
+        let proposals = walk(&mut r, &cfg, |_| Vec2::new(3.0, 0.0), 50);
+        assert!(proposals.iter().all(|p| *p == Proposal::Possible));
+        // Travel still accumulates (49 steps * 3 mm); the comparison is what never succeeds.
+        assert_eq!(travel_of(&r), Some(147.0));
     }
 
     #[test]
@@ -585,7 +767,7 @@ mod tests {
         assert_eq!(r.state(), DragState::Idle);
         let p = r.update(&touch(at(32), three(Vec2::ZERO), 3, false), &cfg);
         assert_eq!(p, Proposal::Possible);
-        assert_eq!(r.state(), DragState::Arming { travel_mm: 0.0 });
+        assert_eq!(travel_of(&r), Some(0.0));
     }
 
     #[test]
@@ -623,7 +805,7 @@ mod tests {
         );
         let p = r.update(&touch(at(16), three(Vec2::ZERO), 3, true), &cfg);
         assert_eq!(p, Proposal::Possible);
-        assert_eq!(r.state(), DragState::Arming { travel_mm: 0.0 });
+        assert_eq!(travel_of(&r), Some(0.0));
     }
 
     #[test]
@@ -917,7 +1099,7 @@ mod tests {
         // Remaining finger plus two new ones: origin still 3, arming starts from zero.
         let p = r.update(&touch(at(1600), three(Vec2::ZERO), 3, false), &cfg);
         assert_eq!(p, Proposal::Possible);
-        assert_eq!(r.state(), DragState::Arming { travel_mm: 0.0 });
+        assert_eq!(travel_of(&r), Some(0.0));
     }
 
     #[test]
@@ -958,7 +1140,10 @@ mod tests {
             DragState::Idle,
             DragState::Dragging,
             DragState::Failed,
-            DragState::Arming { travel_mm: 1.0 },
+            DragState::Arming {
+                travel_mm: 1.0,
+                anchors: NO_ANCHORS,
+            },
         ] {
             let mut r = ThreeFingerDragRecognizer::new();
             r.state = state;
@@ -1054,7 +1239,10 @@ mod tests {
     #[test]
     fn cancel_while_arming_or_failed_emits_nothing() {
         for state in [
-            DragState::Arming { travel_mm: 1.0 },
+            DragState::Arming {
+                travel_mm: 1.0,
+                anchors: NO_ANCHORS,
+            },
             DragState::Failed,
             DragState::Idle,
         ] {
@@ -1068,28 +1256,50 @@ mod tests {
     #[test]
     fn reset_from_every_state_returns_to_idle_without_events() {
         for state in [
-            DragState::Arming { travel_mm: 1.0 },
+            DragState::Arming {
+                travel_mm: 1.0,
+                anchors: NO_ANCHORS,
+            },
             DragState::Dragging,
             DragState::Releasing { deadline: at(500) },
             DragState::Failed,
         ] {
             let mut r = ThreeFingerDragRecognizer::new();
             r.state = state;
-            r.last_delta = Vec2::new(1.0, 1.0);
             r.reset();
             assert_eq!(r.state(), DragState::Idle);
-            assert_eq!(r.last_delta, Vec2::ZERO);
         }
     }
 
     #[test]
-    fn accepts_up_to_three_fingers_and_identity_is_fixed() {
-        let r = ThreeFingerDragRecognizer::new();
+    fn accepts_up_to_three_fingers_while_idle_and_any_count_while_owning() {
+        let mut r = ThreeFingerDragRecognizer::new();
         assert!(
             r.accepts_count(0) && r.accepts_count(1) && r.accepts_count(2) && r.accepts_count(3)
         );
         assert!(!r.accepts_count(4));
+        // Owning the touch: the state machine decides 2-finger continuation and the 4th-finger
+        // Releasing transition, so the arbiter must not cut the owner off.
+        r.state = DragState::Dragging;
+        assert!(r.accepts_count(4) && r.accepts_count(0));
+        r.state = DragState::Releasing { deadline: at(500) };
+        assert!(r.accepts_count(4));
+        r.state = DragState::Failed;
+        assert!(!r.accepts_count(4));
         assert_eq!(r.id(), RecognizerId::ThreeFingerDrag);
         assert_eq!(r.priority(), 75);
+    }
+
+    #[test]
+    fn fourth_finger_while_dragging_is_routed_to_releasing_not_cancelled() {
+        // Regression for the arbiter: accepts_count(4) must be true while dragging, otherwise the
+        // owner is handed off and the button is released without the Releasing grace.
+        let cfg = cfg();
+        let mut r = dragging(&cfg);
+        assert!(r.accepts_count(4));
+        let four = fingers(&[0, 1, 2, 3], Vec2::ZERO, true);
+        let p = r.update(&touch(at(40), four, 4, false), &cfg);
+        assert_eq!(p, Proposal::Continue(Vec::new()));
+        assert!(matches!(r.state(), DragState::Releasing { .. }));
     }
 }
