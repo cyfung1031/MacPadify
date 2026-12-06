@@ -1,8 +1,13 @@
-//! Clamping + conflict resolution. docs/SETTINGS_SPEC.md §9.
+//! Clamping + conflict resolution. docs/SETTINGS_SPEC.md §8 (ranges) and §9 (conflicts).
 //! Run after every load and every edit; the UI renders the returned warnings under the rows.
+//!
+//! Policy: values are clamped, never rejected. Out-of-range numbers go to the nearest bound;
+//! NaN and infinities go to the default. Text that cannot mean anything is reset to the default
+//! and logged, not reported to the UI, because the UI has no row to show it under.
 
 use serde::{Deserialize, Serialize};
 
+use crate::action::KeyChord;
 use crate::schema::*;
 
 /// A forced change. `key` is the TOML path of the row the UI shows the note under.
@@ -15,20 +20,28 @@ pub struct Warning {
 
 impl Warning {
     fn new(key: &str, message_id: &str) -> Self {
-        Warning { key: key.into(), message_id: message_id.into() }
+        Warning {
+            key: key.into(),
+            message_id: message_id.into(),
+        }
     }
 }
 
-/// Clamp every numeric field into range and resolve cross-field conflicts in place.
+/// Clamp every numeric field into range, normalize text fields, and resolve cross-field
+/// conflicts in place. Idempotent: a second call changes nothing and returns no warnings.
 pub fn normalize(s: &mut Settings) -> Vec<Warning> {
     let mut w = Vec::new();
     clamp_ranges(s);
+    normalize_text(s);
 
     // Rule 1: three-finger drag owns three-finger motion.
     if s.dragging.style == DragStyle::ThreeFinger {
         let g = &mut s.gestures;
         for (key, choice) in [
-            ("gestures.swipe_between_desktops", &mut g.swipe_between_desktops),
+            (
+                "gestures.swipe_between_desktops",
+                &mut g.swipe_between_desktops,
+            ),
             ("gestures.mission_control", &mut g.mission_control),
             ("gestures.app_expose", &mut g.app_expose),
         ] {
@@ -37,32 +50,61 @@ pub fn normalize(s: &mut Settings) -> Vec<Warning> {
                 w.push(Warning::new(key, "warn-moved-to-four-fingers-drag"));
             }
         }
-        if matches!(g.swipe_between_pages, PageSwipe::Three | PageSwipe::TwoOrThree) {
+        if matches!(
+            g.swipe_between_pages,
+            PageSwipe::Three | PageSwipe::TwoOrThree
+        ) {
             g.swipe_between_pages = PageSwipe::TwoFingerScroll;
-            w.push(Warning::new("gestures.swipe_between_pages", "warn-pages-two-fingers-drag"));
+            w.push(Warning::new(
+                "gestures.swipe_between_pages",
+                "warn-pages-two-fingers-drag",
+            ));
         }
     }
 
     // Rule 2: only one horizontal gesture per finger count; desktops win over pages.
     // (Mission Control = up, App Exposé = down, so vertical gestures never collide.)
+    // Runs after rule 1, so a three-finger-drag conflict is reported as rule 1's warning.
     let g = &mut s.gestures;
     if g.swipe_between_desktops == FingerChoice::Three
-        && matches!(g.swipe_between_pages, PageSwipe::Three | PageSwipe::TwoOrThree)
+        && matches!(
+            g.swipe_between_pages,
+            PageSwipe::Three | PageSwipe::TwoOrThree
+        )
     {
         g.swipe_between_pages = PageSwipe::TwoFingerScroll;
-        w.push(Warning::new("gestures.swipe_between_pages", "warn-pages-conflict-desktops"));
+        w.push(Warning::new(
+            "gestures.swipe_between_pages",
+            "warn-pages-conflict-desktops",
+        ));
     }
 
     // Rule 5 is runtime (hook install failure) and reported by the agent, not here.
     w
 }
 
+/// Numeric bounds. `unit` fields are 0‥1; `range` fields clamp to `[lo, hi]`.
+/// NaN and infinities become the field's default, or "unset" for optional overrides.
 fn clamp_ranges(s: &mut Settings) {
     fn unit(v: &mut f32) {
-        *v = if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.5 };
+        *v = if v.is_finite() {
+            v.clamp(0.0, 1.0)
+        } else {
+            0.5
+        };
     }
     fn range(v: &mut f32, lo: f32, hi: f32, default: f32) {
-        *v = if v.is_finite() { v.clamp(lo, hi) } else { default };
+        *v = if v.is_finite() {
+            v.clamp(lo, hi)
+        } else {
+            default
+        };
+    }
+    fn optional_unit(v: &mut Option<f32>) {
+        *v = match *v {
+            Some(x) if x.is_finite() => Some(x.clamp(0.0, 1.0)),
+            _ => None,
+        };
     }
 
     let p = &mut s.point_click;
@@ -78,16 +120,24 @@ fn clamp_ranges(s: &mut Settings) {
     range(&mut d.start_distance_mm, 0.5, 10.0, 2.0);
     range(&mut d.max_jump_mm, 0.0, 30.0, 0.0);
     d.smoothing_frames = d.smoothing_frames.clamp(1, 10);
-
-    for dev in s.devices.values_mut() {
-        if let Some(v) = dev.tracking_speed.as_mut() {
-            unit(v);
-        }
-        if let Some(v) = dev.dragging_cursor_speed.as_mut() {
-            unit(v);
-        }
+    // Only Left, Right and Middle are representable in settings.toml (SETTINGS_SPEC §5).
+    if !matches!(
+        d.button,
+        crate::action::MouseButton::Left
+            | crate::action::MouseButton::Right
+            | crate::action::MouseButton::Middle
+    ) {
+        d.button = crate::action::MouseButton::Left;
     }
 
+    // A device override that is NaN means "no override": the global value applies.
+    for dev in s.devices.values_mut() {
+        optional_unit(&mut dev.tracking_speed);
+        optional_unit(&mut dev.dragging_cursor_speed);
+    }
+
+    // Fine tuning (§8). The ranges are the implementation's safety bounds; the spec lists the
+    // defaults and units only.
     let a = &mut s.advanced;
     a.tap_max_duration_ms = a.tap_max_duration_ms.clamp(50, 500);
     range(&mut a.tap_max_travel_mm, 0.2, 5.0, 1.5);
@@ -102,9 +152,80 @@ fn clamp_ranges(s: &mut Settings) {
     a.gesture_cooldown_ms = a.gesture_cooldown_ms.min(2000);
 }
 
+/// Text fields: language, the pause hotkey, and per-app rules. Problems are logged and reset.
+fn normalize_text(s: &mut Settings) {
+    let g = &mut s.general;
+    g.language = normalize_language(&g.language);
+    if let Some(chord) = g.pause_hotkey.take() {
+        let text = chord.0.trim();
+        if !text.is_empty() && !text.eq_ignore_ascii_case("none") {
+            g.pause_hotkey = Some(KeyChord(text.to_owned()));
+        }
+    }
+
+    s.app_rules.retain_mut(|rule| {
+        rule.process = rule.process.trim().to_owned();
+        if rule.process.is_empty() {
+            log::warn!("settings: dropping an app rule with no process name");
+            return false;
+        }
+        rule.bindings.retain(|key, _| {
+            let known = BINDING_KEYS.contains(&key.as_str());
+            if !known {
+                log::warn!(
+                    "settings: dropping unknown binding key {key:?} in app rule {:?}",
+                    rule.process
+                );
+            }
+            known
+        });
+        true
+    });
+}
+
+/// `"system"`, or a basic BCP-47 tag such as `en-US`, `zh-Hant-TW` or `ja`. Anything else
+/// resets to `"system"`.
+fn normalize_language(raw: &str) -> String {
+    let t = raw.trim();
+    if t.eq_ignore_ascii_case("system") {
+        return "system".into();
+    }
+    if is_language_tag(t) {
+        return t.to_owned();
+    }
+    log::warn!(
+        "settings: general.language {raw:?} is not \"system\" or a language tag; using \"system\""
+    );
+    "system".into()
+}
+
+/// Basic BCP-47 shape: a 2–3 letter language, then 1–8 character alphanumeric subtags.
+/// Not a full RFC 5646 parser; the UI only offers the supported tags.
+fn is_language_tag(t: &str) -> bool {
+    if t.len() > 35 {
+        return false;
+    }
+    let mut parts = t.split('-');
+    let primary_ok = parts
+        .next()
+        .is_some_and(|p| (2..=3).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_alphabetic()));
+    primary_ok
+        && parts.all(|p| (1..=8).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_alphanumeric()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::action::{Action, KeyChord, MouseButton, SystemAction};
+
+    fn warns(s: &mut Settings) -> Vec<(String, String)> {
+        normalize(s)
+            .into_iter()
+            .map(|w| (w.key, w.message_id))
+            .collect()
+    }
+
+    // ───────────── defaults and idempotence ─────────────
 
     #[test]
     fn defaults_are_already_normal() {
@@ -113,6 +234,47 @@ mod tests {
         assert!(normalize(&mut s).is_empty());
         assert_eq!(s, before);
     }
+
+    #[test]
+    fn normalize_is_idempotent() {
+        let mut s = Settings::default();
+        s.point_click.tracking_speed = 9.0;
+        s.dragging.style = DragStyle::ThreeFinger;
+        s.gestures.mission_control = FingerChoice::Three;
+        s.gestures.swipe_between_pages = PageSwipe::Three;
+        s.general.language = "  ".into();
+        normalize(&mut s);
+        let once = s.clone();
+        assert!(
+            normalize(&mut s).is_empty(),
+            "second pass must have nothing to report"
+        );
+        assert_eq!(s, once);
+    }
+
+    #[test]
+    fn default_bindings_use_only_known_keys() {
+        // Every default binding key must be one that BINDING_KEYS names.
+        let table = toml::Table::try_from(Bindings::default()).unwrap();
+        for key in table.keys() {
+            assert!(
+                BINDING_KEYS.contains(&key.as_str()),
+                "{key} missing from BINDING_KEYS"
+            );
+        }
+    }
+
+    #[test]
+    fn binding_keys_match_the_bindings_struct() {
+        let table = toml::Table::try_from(Bindings::default()).unwrap();
+        let mut from_struct: Vec<&str> = table.keys().map(String::as_str).collect();
+        from_struct.sort_unstable();
+        let mut listed = BINDING_KEYS.to_vec();
+        listed.sort_unstable();
+        assert_eq!(listed, from_struct);
+    }
+
+    // ───────────── rule 1: three-finger drag ─────────────
 
     #[test]
     fn three_finger_drag_forces_four_finger_swipes() {
@@ -126,6 +288,61 @@ mod tests {
     }
 
     #[test]
+    fn three_finger_drag_moves_every_three_finger_choice_and_reports_each() {
+        let mut s = Settings::default();
+        s.gestures.swipe_between_desktops = FingerChoice::Three;
+        s.gestures.mission_control = FingerChoice::Three;
+        s.gestures.app_expose = FingerChoice::Three;
+        s.gestures.swipe_between_pages = PageSwipe::Three;
+        let w = warns(&mut s);
+        assert_eq!(s.gestures.swipe_between_desktops, FingerChoice::Four);
+        assert_eq!(s.gestures.mission_control, FingerChoice::Four);
+        assert_eq!(s.gestures.app_expose, FingerChoice::Four);
+        assert_eq!(s.gestures.swipe_between_pages, PageSwipe::TwoFingerScroll);
+        assert_eq!(
+            w,
+            vec![
+                (
+                    "gestures.swipe_between_desktops".into(),
+                    "warn-moved-to-four-fingers-drag".into()
+                ),
+                (
+                    "gestures.mission_control".into(),
+                    "warn-moved-to-four-fingers-drag".into()
+                ),
+                (
+                    "gestures.app_expose".into(),
+                    "warn-moved-to-four-fingers-drag".into()
+                ),
+                (
+                    "gestures.swipe_between_pages".into(),
+                    "warn-pages-two-fingers-drag".into()
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn three_finger_drag_leaves_four_finger_and_off_choices_alone() {
+        let mut s = Settings::default();
+        s.gestures.mission_control = FingerChoice::Off;
+        s.gestures.app_expose = FingerChoice::Four;
+        s.gestures.swipe_between_desktops = FingerChoice::Four;
+        assert!(normalize(&mut s).is_empty());
+        assert_eq!(s.gestures.mission_control, FingerChoice::Off);
+    }
+
+    #[test]
+    fn three_finger_drag_keeps_two_finger_and_off_page_swipes() {
+        for pages in [PageSwipe::Off, PageSwipe::TwoFingerScroll] {
+            let mut s = Settings::default();
+            s.gestures.swipe_between_pages = pages;
+            assert!(normalize(&mut s).is_empty());
+            assert_eq!(s.gestures.swipe_between_pages, pages);
+        }
+    }
+
+    #[test]
     fn three_fingers_allowed_without_drag() {
         let mut s = Settings::default();
         s.dragging.style = DragStyle::Off;
@@ -135,6 +352,79 @@ mod tests {
     }
 
     #[test]
+    fn double_tap_drag_styles_do_not_claim_three_fingers() {
+        for style in [DragStyle::DoubleTap, DragStyle::DoubleTapLock] {
+            let mut s = Settings::default();
+            s.dragging.style = style;
+            s.gestures.mission_control = FingerChoice::Three;
+            s.gestures.swipe_between_pages = PageSwipe::Three;
+            assert!(normalize(&mut s).is_empty(), "{style:?}");
+            assert_eq!(s.gestures.mission_control, FingerChoice::Three);
+            assert_eq!(s.gestures.swipe_between_pages, PageSwipe::Three);
+        }
+    }
+
+    // ───────────── rule 2: one horizontal three-finger gesture ─────────────
+
+    #[test]
+    fn desktops_win_over_pages_when_drag_is_off() {
+        let mut s = Settings::default();
+        s.dragging.style = DragStyle::Off;
+        s.gestures.swipe_between_desktops = FingerChoice::Three;
+        s.gestures.swipe_between_pages = PageSwipe::Three;
+        assert_eq!(
+            warns(&mut s),
+            vec![(
+                "gestures.swipe_between_pages".into(),
+                "warn-pages-conflict-desktops".into()
+            )]
+        );
+        assert_eq!(s.gestures.swipe_between_pages, PageSwipe::TwoFingerScroll);
+        assert_eq!(s.gestures.swipe_between_desktops, FingerChoice::Three);
+    }
+
+    #[test]
+    fn two_or_three_pages_also_yield_to_three_finger_desktops() {
+        let mut s = Settings::default();
+        s.dragging.style = DragStyle::Off;
+        s.gestures.swipe_between_desktops = FingerChoice::Three;
+        s.gestures.swipe_between_pages = PageSwipe::TwoOrThree;
+        normalize(&mut s);
+        assert_eq!(s.gestures.swipe_between_pages, PageSwipe::TwoFingerScroll);
+    }
+
+    #[test]
+    fn pages_keep_three_fingers_when_desktops_use_four() {
+        let mut s = Settings::default();
+        s.dragging.style = DragStyle::Off;
+        s.gestures.swipe_between_desktops = FingerChoice::Four;
+        s.gestures.swipe_between_pages = PageSwipe::Three;
+        assert!(normalize(&mut s).is_empty());
+        assert_eq!(s.gestures.swipe_between_pages, PageSwipe::Three);
+    }
+
+    #[test]
+    fn drag_rule_takes_precedence_so_only_its_warning_is_shown() {
+        // Drag on turns desktops into four and pages into two-finger. Rule 2 then has nothing
+        // left to do, so the user sees exactly one warning per changed row.
+        let mut s = Settings::default();
+        s.gestures.swipe_between_desktops = FingerChoice::Three;
+        s.gestures.swipe_between_pages = PageSwipe::Three;
+        let w = warns(&mut s);
+        assert!(
+            w.iter().all(|(_, id)| id != "warn-pages-conflict-desktops"),
+            "{w:?}"
+        );
+        assert!(
+            w.iter().any(|(_, id)| id == "warn-pages-two-fingers-drag"),
+            "{w:?}"
+        );
+        assert_eq!(s.gestures.swipe_between_pages, PageSwipe::TwoFingerScroll);
+    }
+
+    // ───────────── ranges: clamping ─────────────
+
+    #[test]
     fn out_of_range_values_are_clamped() {
         let mut s = Settings::default();
         s.point_click.tracking_speed = 7.0;
@@ -142,5 +432,304 @@ mod tests {
         normalize(&mut s);
         assert_eq!(s.point_click.tracking_speed, 1.0);
         assert_eq!(s.dragging.start_distance_mm, 2.0);
+    }
+
+    #[test]
+    fn unit_fields_clamp_at_both_ends_and_default_on_nan_or_infinity() {
+        type Field = fn(&mut Settings) -> &mut f32;
+        let cases: [(&str, Field); 6] = [
+            ("tracking_speed", |s| &mut s.point_click.tracking_speed),
+            ("acceleration", |s| &mut s.point_click.acceleration),
+            ("haptic_intensity", |s| &mut s.point_click.haptic_intensity),
+            ("scroll_speed", |s| &mut s.scroll_zoom.scroll_speed),
+            ("cursor_speed", |s| &mut s.dragging.cursor_speed),
+            ("cursor_acceleration", |s| {
+                &mut s.dragging.cursor_acceleration
+            }),
+        ];
+        for (name, field) in cases {
+            for (input, want) in [
+                (-3.0, 0.0),
+                (0.0, 0.0),
+                (1.0, 1.0),
+                (1.5, 1.0),
+                (f32::NAN, 0.5),
+                (f32::INFINITY, 0.5),
+                (f32::NEG_INFINITY, 0.5),
+            ] {
+                let mut s = Settings::default();
+                *field(&mut s) = input;
+                normalize(&mut s);
+                assert_eq!(*field(&mut s), want, "{name} from {input}");
+            }
+        }
+    }
+
+    #[test]
+    fn release_delay_clamps_to_two_seconds_and_keeps_zero() {
+        let mut s = Settings::default();
+        s.dragging.release_delay_ms = 2001;
+        normalize(&mut s);
+        assert_eq!(s.dragging.release_delay_ms, 2000);
+        s.dragging.release_delay_ms = 0;
+        normalize(&mut s);
+        assert_eq!(s.dragging.release_delay_ms, 0, "0 means drop immediately");
+        s.dragging.release_delay_ms = u32::MAX;
+        normalize(&mut s);
+        assert_eq!(s.dragging.release_delay_ms, 2000);
+    }
+
+    #[test]
+    fn start_distance_bounds_are_inclusive() {
+        for (input, want) in [
+            (0.1, 0.5),
+            (0.5, 0.5),
+            (10.0, 10.0),
+            (10.5, 10.0),
+            (f32::NAN, 2.0),
+        ] {
+            let mut s = Settings::default();
+            s.dragging.start_distance_mm = input;
+            normalize(&mut s);
+            assert_eq!(s.dragging.start_distance_mm, want, "from {input}");
+        }
+    }
+
+    #[test]
+    fn max_jump_zero_is_off_and_bounded_above_by_thirty() {
+        for (input, want) in [
+            (-1.0, 0.0),
+            (0.0, 0.0),
+            (30.0, 30.0),
+            (31.0, 30.0),
+            (f32::NAN, 0.0),
+        ] {
+            let mut s = Settings::default();
+            s.dragging.max_jump_mm = input;
+            normalize(&mut s);
+            assert_eq!(s.dragging.max_jump_mm, want, "from {input}");
+        }
+    }
+
+    #[test]
+    fn smoothing_frames_bounded_one_to_ten() {
+        for (input, want) in [(0u8, 1u8), (1, 1), (10, 10), (11, 10), (255, 10)] {
+            let mut s = Settings::default();
+            s.dragging.smoothing_frames = input;
+            normalize(&mut s);
+            assert_eq!(s.dragging.smoothing_frames, want, "from {input}");
+        }
+    }
+
+    #[test]
+    fn device_overrides_clamp_and_nan_means_inherit() {
+        let mut s = Settings::default();
+        let key = mp_core::DeviceKey::new(1, 2, "a");
+        s.devices.insert(
+            key.clone(),
+            DeviceOverrides {
+                name: None,
+                enabled: true,
+                tracking_speed: Some(f32::NAN),
+                dragging_cursor_speed: Some(3.0),
+            },
+        );
+        normalize(&mut s);
+        let dev = &s.devices[&key];
+        assert_eq!(dev.tracking_speed, None, "NaN is no override");
+        assert_eq!(dev.dragging_cursor_speed, Some(1.0));
+    }
+
+    #[test]
+    fn device_overrides_within_range_are_untouched() {
+        let mut s = Settings::default();
+        let key = mp_core::DeviceKey::new(1, 2, "a");
+        s.devices.insert(
+            key.clone(),
+            DeviceOverrides {
+                name: Some("x".into()),
+                enabled: false,
+                tracking_speed: Some(0.25),
+                dragging_cursor_speed: None,
+            },
+        );
+        let before = s.clone();
+        assert!(normalize(&mut s).is_empty());
+        assert_eq!(s, before);
+    }
+
+    #[test]
+    fn advanced_fine_tuning_clamps_to_its_bounds() {
+        let mut s = Settings::default();
+        let a = &mut s.advanced;
+        a.tap_max_duration_ms = 10;
+        a.tap_max_travel_mm = 9.0;
+        a.double_tap_window_ms = 2000;
+        a.finger_settle_ms = 999;
+        a.swipe_min_distance_mm = 0.0;
+        a.swipe_direction_ratio = 0.5;
+        a.edge_zone_mm = f32::NAN;
+        a.pinch_min_scale = 0.0;
+        a.rotate_min_deg = 200.0;
+        a.thumb_zone_mm = -4.0;
+        a.gesture_cooldown_ms = u32::MAX;
+        normalize(&mut s);
+        let a = &s.advanced;
+        assert_eq!(a.tap_max_duration_ms, 50);
+        assert_eq!(a.tap_max_travel_mm, 5.0);
+        assert_eq!(a.double_tap_window_ms, 800);
+        assert_eq!(a.finger_settle_ms, 200);
+        assert_eq!(a.swipe_min_distance_mm, 3.0);
+        assert_eq!(a.swipe_direction_ratio, 1.0);
+        assert_eq!(a.edge_zone_mm, 6.0);
+        assert_eq!(a.pinch_min_scale, 0.02);
+        assert_eq!(a.rotate_min_deg, 90.0);
+        assert_eq!(a.thumb_zone_mm, 0.0);
+        assert_eq!(a.gesture_cooldown_ms, 2000);
+    }
+
+    #[test]
+    fn advanced_defaults_are_inside_their_bounds() {
+        let mut s = Settings::default();
+        assert!(normalize(&mut s).is_empty());
+        let a = &s.advanced;
+        assert_eq!(a.tap_max_duration_ms, 180);
+        assert_eq!(a.double_tap_window_ms, 300);
+        assert_eq!(a.gesture_cooldown_ms, 350);
+    }
+
+    // ───────────── button, hotkey, language, app rules ─────────────
+
+    #[test]
+    fn drag_button_outside_the_spec_maps_to_primary() {
+        for b in [MouseButton::X1, MouseButton::X2] {
+            let mut s = Settings::default();
+            s.dragging.button = b;
+            normalize(&mut s);
+            assert_eq!(s.dragging.button, MouseButton::Left, "{b:?}");
+        }
+        for b in [MouseButton::Right, MouseButton::Middle] {
+            let mut s = Settings::default();
+            s.dragging.button = b;
+            normalize(&mut s);
+            assert_eq!(s.dragging.button, b);
+        }
+    }
+
+    #[test]
+    fn blank_pause_hotkey_becomes_none_and_padding_is_trimmed() {
+        let mut s = Settings::default();
+        s.general.pause_hotkey = Some(KeyChord::new("   "));
+        normalize(&mut s);
+        assert_eq!(s.general.pause_hotkey, None);
+
+        s.general.pause_hotkey = Some(KeyChord::new("  Ctrl+Alt+P "));
+        normalize(&mut s);
+        assert_eq!(s.general.pause_hotkey, Some(KeyChord::new("Ctrl+Alt+P")));
+
+        s.general.pause_hotkey = Some(KeyChord::new("None"));
+        normalize(&mut s);
+        assert_eq!(s.general.pause_hotkey, None);
+    }
+
+    #[test]
+    fn language_accepts_system_and_basic_tags() {
+        for (input, want) in [
+            ("system", "system"),
+            ("System", "system"),
+            (" system ", "system"),
+            ("en-US", "en-US"),
+            ("fr-FR", "fr-FR"),
+            ("ja", "ja"),
+            ("zh-Hant-TW", "zh-Hant-TW"),
+            ("  de-DE  ", "de-DE"),
+        ] {
+            assert_eq!(normalize_language(input), want, "{input:?}");
+        }
+    }
+
+    #[test]
+    fn language_rejects_malformed_tags_and_resets_to_system() {
+        for input in [
+            "",
+            "e",
+            "english",
+            "en_US",
+            "en--US",
+            "-en",
+            "en-",
+            "en-US-",
+            "1a",
+            "en-abcdefghi",
+            "x".repeat(40).as_str(),
+        ] {
+            assert_eq!(normalize_language(input), "system", "{input:?}");
+        }
+    }
+
+    #[test]
+    fn language_tag_shape_matches_bcp47_basics() {
+        assert!(is_language_tag("sr-Latn-RS"));
+        assert!(is_language_tag("en-419"));
+        assert!(
+            !is_language_tag("en-US-abcdefghi"),
+            "subtags are at most 8 characters"
+        );
+    }
+
+    #[test]
+    fn app_rules_drop_blank_processes_and_unknown_binding_keys() {
+        let mut s = Settings::default();
+        let mut keep = AppRule {
+            process: "  photoshop.exe ".into(),
+            disable_all: true,
+            ..AppRule::default()
+        };
+        keep.bindings.insert("look_up".into(), Action::None);
+        keep.bindings.insert("made_up_gesture".into(), Action::None);
+        s.app_rules = vec![
+            AppRule {
+                process: "   ".into(),
+                ..AppRule::default()
+            },
+            keep,
+        ];
+        normalize(&mut s);
+        assert_eq!(s.app_rules.len(), 1);
+        assert_eq!(s.app_rules[0].process, "photoshop.exe");
+        assert!(s.app_rules[0].disable_all);
+        assert_eq!(
+            s.app_rules[0].bindings.keys().collect::<Vec<_>>(),
+            vec!["look_up"]
+        );
+    }
+
+    #[test]
+    fn app_rule_overrides_may_disable_a_binding_with_none() {
+        let mut s = Settings::default();
+        let mut rule = AppRule {
+            process: "x.exe".into(),
+            ..AppRule::default()
+        };
+        rule.bindings.insert("launchpad".into(), Action::None);
+        s.app_rules.push(rule.clone());
+        normalize(&mut s);
+        assert_eq!(s.app_rules, vec![rule]);
+    }
+
+    #[test]
+    fn app_rule_with_a_system_override_survives() {
+        let mut s = Settings::default();
+        let mut rule = AppRule {
+            process: "x.exe".into(),
+            ..AppRule::default()
+        };
+        rule.bindings.insert(
+            "show_desktop".into(),
+            Action::system(SystemAction::TaskView),
+        );
+        s.app_rules.push(rule.clone());
+        normalize(&mut s);
+        assert_eq!(s.app_rules, vec![rule]);
     }
 }

@@ -1,23 +1,69 @@
 //! Load/save `settings.toml`. Only the agent uses this (single-writer rule, ARCHITECTURE.md §2).
+//!
+//! Content problems never fail startup (ARCHITECTURE.md §7, docs/SETTINGS_SPEC.md §10):
+//! - missing file: defaults, written out;
+//! - unreadable or not-UTF-8 or invalid TOML or invalid values: the file is moved to
+//!   `settings.toml.bad` (never over an earlier backup), defaults are used, a warning is shown;
+//! - newer `version`: the file is left byte-for-byte, defaults are used, saving is refused so
+//!   the newer file is never overwritten;
+//! - unwritable folder: the settings are used in memory and a warning is shown.
+//!
+//! Unknown keys survive a rewrite: keys that the schema does not know are copied back into the
+//! file on every save. Keys inside `[[app_rules]]` entries are the exception; see [`unknown_keys`].
 
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
+use toml::{Table, Value};
+
+use crate::migrate::{self, MigrateError};
+use crate::paths::atomic_write;
 use crate::schema::Settings;
 use crate::validate::{normalize, Warning};
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
     #[error("io error at {path}: {source}")]
-    Io { path: PathBuf, source: std::io::Error },
+    Io { path: PathBuf, source: io::Error },
     #[error("cannot serialize settings: {0}")]
     Serialize(#[from] toml::ser::Error),
     #[error("no config directory available")]
     NoConfigDir,
+    /// The file was written by a newer MacPadify. It is not overwritten.
+    #[error("{path} was written by a newer MacPadify (settings version {found}); not overwritten")]
+    NewerVersion { path: PathBuf, found: i64 },
 }
+
+/// Warning ids shown by the UI (`crates/mp-settings/i18n/*.ftl`).
+const WARN_RESET: &str = "warn-settings-reset";
+const WARN_UNWRITABLE: &str = "warn-settings-unwritable";
+const WARN_UNREADABLE: &str = "warn-settings-unreadable";
+const WARN_NEWER: &str = "warn-settings-newer";
+
+/// A migration step over the raw table; see [`crate::migrate::migrate`].
+type Migrator = fn(&mut Table) -> Result<bool, MigrateError>;
 
 pub struct SettingsStore {
     path: PathBuf,
+}
+
+/// What the file on disk currently holds.
+enum Disk {
+    Missing,
+    Unreadable(io::Error),
+    Newer(i64),
+    /// Bad bytes, bad TOML, bad `version`, or values the schema rejects.
+    Corrupt(String),
+    Valid {
+        /// Parsed and migrated, before clamping and conflict resolution. Boxed: `Settings` is
+        /// large and the other variants are small.
+        settings: Box<Settings>,
+        /// Keys the schema ignored. Copied back on every rewrite.
+        unknown: Table,
+        /// The migration changed the file, so it should be rewritten at the current version.
+        migrated: bool,
+    },
 }
 
 impl SettingsStore {
@@ -35,91 +81,910 @@ impl SettingsStore {
         &self.path
     }
 
-    /// Missing file ⇒ defaults (and saved). Corrupt file ⇒ backed up as `settings.toml.bad`,
-    /// defaults returned with a warning. Never fails the agent startup for content problems.
+    /// Reads the settings, applying the rules in the module docs. Returns `Ok` for every content
+    /// or I/O problem: the error case is reserved for future use and is never produced today, so
+    /// the agent can always start.
     pub fn load(&self) -> Result<(Settings, Vec<Warning>), StoreError> {
-        let text = match fs::read_to_string(&self.path) {
-            Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                let mut s = Settings::default();
-                let w = normalize(&mut s);
-                self.save(&s)?;
-                return Ok((s, w));
+        self.load_with(migrate::migrate)
+    }
+
+    /// [`SettingsStore::load`] with an injected migration, so tests can exercise a rewrite.
+    fn load_with(&self, migrate: Migrator) -> Result<(Settings, Vec<Warning>), StoreError> {
+        let mut warnings = Vec::new();
+        let settings = match self.read_disk(migrate) {
+            Disk::Missing => {
+                let s = Settings::default();
+                self.write_or_warn(&s, None, &mut warnings);
+                s
             }
-            Err(source) => return Err(StoreError::Io { path: self.path.clone(), source }),
-        };
-
-        let parsed = text.parse::<toml::Table>().ok().and_then(|mut table| {
-            let migrated = crate::migrate::migrate(&mut table);
-            toml::Value::Table(table).try_into::<Settings>().ok().map(|s| (s, migrated))
-        });
-
-        match parsed {
-            Some((mut s, migrated)) => {
-                let w = normalize(&mut s);
-                if migrated {
-                    self.save(&s)?;
+            Disk::Unreadable(e) => {
+                log::error!("cannot read {} ({e}); using defaults", self.path.display());
+                warnings.push(warning(WARN_UNREADABLE));
+                Settings::default()
+            }
+            Disk::Newer(found) => {
+                log::warn!(
+                    "{} is from a newer version ({found}); using defaults, file left unchanged",
+                    self.path.display()
+                );
+                warnings.push(warning(WARN_NEWER));
+                Settings::default()
+            }
+            Disk::Corrupt(reason) => {
+                log::warn!("settings file is unreadable ({reason}); backing up and using defaults");
+                warnings.push(warning(WARN_RESET));
+                match self.back_up() {
+                    Ok(bad) => {
+                        log::warn!("corrupt settings moved to {}", bad.display());
+                        self.write_or_warn(&Settings::default(), None, &mut warnings);
+                    }
+                    Err(e) => log::error!(
+                        "cannot back up corrupt settings ({e}); keeping the file, using defaults"
+                    ),
                 }
-                Ok((s, w))
+                Settings::default()
             }
-            None => {
-                log::warn!("settings file unreadable, backing up and using defaults");
-                let bad = self.path.with_extension("toml.bad");
-                fs::rename(&self.path, &bad).map_err(|source| StoreError::Io { path: bad, source })?;
-                let mut s = Settings::default();
-                let mut w = normalize(&mut s);
-                w.push(Warning { key: "general".into(), message_id: "warn-settings-reset".into() });
-                self.save(&s)?;
-                Ok((s, w))
+            Disk::Valid {
+                settings,
+                unknown,
+                migrated,
+            } => {
+                let mut settings = *settings;
+                let names = key_paths(&unknown);
+                if !names.is_empty() {
+                    log::warn!(
+                        "settings: ignoring unknown keys (kept on save): {}",
+                        names.join(", ")
+                    );
+                }
+                warnings.extend(normalize(&mut settings));
+                if migrated {
+                    self.write_or_warn(&settings, Some(&unknown), &mut warnings);
+                }
+                settings
+            }
+        };
+        // Defaults are already normal; the valid branch normalized above.
+        Ok((settings, warnings))
+    }
+
+    /// Writes `s` to disk, keeping unknown keys from the existing file. Clamps and resolves
+    /// conflicts first, so the file never holds out-of-range values. Refuses to overwrite a newer
+    /// file, and refuses to overwrite a file it cannot read.
+    pub fn save(&self, s: &Settings) -> Result<(), StoreError> {
+        let mut s = s.clone();
+        normalize(&mut s);
+        match self.read_disk(migrate::migrate) {
+            Disk::Missing => self.write(&s, None),
+            Disk::Valid { unknown, .. } => self.write(&s, Some(&unknown)),
+            Disk::Newer(found) => Err(StoreError::NewerVersion {
+                path: self.path.clone(),
+                found,
+            }),
+            Disk::Unreadable(source) => Err(self.io_error(source)),
+            Disk::Corrupt(reason) => {
+                log::warn!("settings file was corrupted while running ({reason}); backing it up");
+                self.back_up().map_err(|e| self.io_error(e))?;
+                self.write(&s, None)
             }
         }
     }
 
-    /// Atomic and durable (`crate::atomic_write`). The agent debounces calls (ARCHITECTURE.md §7).
-    pub fn save(&self, s: &Settings) -> Result<(), StoreError> {
-        let text = toml::to_string_pretty(s)?;
-        crate::atomic_write(&self.path, text.as_bytes()).map_err(|source| StoreError::Io { path: self.path.clone(), source })
+    /// Reads and classifies the file. Never fails: every outcome is a [`Disk`] variant.
+    fn read_disk(&self, migrate: Migrator) -> Disk {
+        let bytes = match fs::read(&self.path) {
+            Ok(b) => b,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Disk::Missing,
+            Err(e) => return Disk::Unreadable(e),
+        };
+        let text = match decode(&bytes) {
+            Ok(t) => t,
+            Err(e) => return Disk::Corrupt(format!("not UTF-8: {e}")),
+        };
+        let mut table: Table = match text.parse() {
+            Ok(t) => t,
+            Err(e) => return Disk::Corrupt(format!("invalid TOML: {e}")),
+        };
+        let migrated = match migrate(&mut table) {
+            Ok(changed) => changed,
+            Err(MigrateError::NewerVersion { found }) => return Disk::Newer(found),
+            Err(e @ MigrateError::InvalidVersion) => return Disk::Corrupt(e.to_string()),
+        };
+        let settings: Settings = match Value::Table(table.clone()).try_into() {
+            Ok(s) => s,
+            Err(e) => return Disk::Corrupt(format!("invalid value: {e}")),
+        };
+        let typed = match Table::try_from(&settings) {
+            Ok(t) => t,
+            Err(e) => return Disk::Corrupt(format!("cannot re-serialize: {e}")),
+        };
+        Disk::Valid {
+            settings: Box::new(settings),
+            unknown: unknown_keys(&typed, &table),
+            migrated,
+        }
     }
+
+    /// Writes `s`, adding back `unknown` keys that the new table does not already have.
+    fn write(&self, s: &Settings, unknown: Option<&Table>) -> Result<(), StoreError> {
+        let mut table = Table::try_from(s)?;
+        if let Some(unknown) = unknown {
+            merge_missing(&mut table, unknown);
+        }
+        let text = toml::to_string_pretty(&table)?;
+        atomic_write(&self.path, text.as_bytes()).map_err(|e| self.io_error(e))
+    }
+
+    fn write_or_warn(&self, s: &Settings, unknown: Option<&Table>, warnings: &mut Vec<Warning>) {
+        if let Err(e) = self.write(s, unknown) {
+            log::error!("cannot write settings: {e}; using them in memory only");
+            warnings.push(warning(WARN_UNWRITABLE));
+        }
+    }
+
+    /// Moves the current file to the first free `settings.toml.bad[.N]` name, so an earlier
+    /// backup is never overwritten.
+    fn back_up(&self) -> io::Result<PathBuf> {
+        let name = self.path.file_name().map_or_else(
+            || "settings.toml".into(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        let dir = self.path.parent().unwrap_or_else(|| Path::new("."));
+        let mut target = dir.join(format!("{name}.bad"));
+        for n in 1..100 {
+            if !target.exists() {
+                break;
+            }
+            target = dir.join(format!("{name}.bad.{n}"));
+        }
+        fs::rename(&self.path, &target)?;
+        Ok(target)
+    }
+
+    fn io_error(&self, source: io::Error) -> StoreError {
+        StoreError::Io {
+            path: self.path.clone(),
+            source,
+        }
+    }
+}
+
+fn warning(message_id: &str) -> Warning {
+    Warning {
+        key: "general".into(),
+        message_id: message_id.into(),
+    }
+}
+
+/// Strips a UTF-8 byte-order mark (Notepad writes one) and checks the bytes are UTF-8.
+fn decode(bytes: &[u8]) -> Result<&str, std::str::Utf8Error> {
+    std::str::from_utf8(bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes))
+}
+
+/// The part of `raw` that `known` does not contain, with the same nesting. Tables are compared
+/// recursively; arrays and scalars are compared as a whole.
+fn unknown_keys(known: &Table, raw: &Table) -> Table {
+    let mut out = Table::new();
+    for (key, raw_value) in raw {
+        match (known.get(key), raw_value) {
+            (None, _) => {
+                out.insert(key.clone(), raw_value.clone());
+            }
+            (Some(Value::Table(k)), Value::Table(r)) => {
+                let sub = unknown_keys(k, r);
+                if !sub.is_empty() {
+                    out.insert(key.clone(), Value::Table(sub));
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Inserts every key of `extra` that `table` lacks, recursing into shared tables.
+fn merge_missing(table: &mut Table, extra: &Table) {
+    for (key, value) in extra {
+        if !table.contains_key(key) {
+            table.insert(key.clone(), value.clone());
+        } else if let (Some(Value::Table(t)), Value::Table(e)) = (table.get_mut(key), value) {
+            merge_missing(t, e);
+        }
+    }
+}
+
+/// Dotted paths of every leaf in `t`, for logs.
+fn key_paths(t: &Table) -> Vec<String> {
+    fn walk(t: &Table, prefix: &str, out: &mut Vec<String>) {
+        for (k, v) in t {
+            let path = if prefix.is_empty() {
+                k.clone()
+            } else {
+                format!("{prefix}.{k}")
+            };
+            match v {
+                Value::Table(sub) => walk(sub, &path, out),
+                _ => out.push(path),
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(t, "", &mut out);
+    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::action::{Action, KeyChord, MouseButton, MouseClickKind, SystemAction};
+    use crate::schema::{AppRule, DeviceOverrides, DragStyle, Engine, FingerChoice, PageSwipe};
+    use mp_core::DeviceKey;
+    use std::sync::atomic::{AtomicU64, Ordering};
 
-    fn temp_store(name: &str) -> SettingsStore {
-        let dir = std::env::temp_dir().join(format!("macpadify-test-{name}-{}", std::process::id()));
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+
+    /// A fresh directory for one test. The file is `settings.toml` inside it; the directory
+    /// itself is not created, so tests can exercise missing-directory creation.
+    fn fixture(name: &str) -> (PathBuf, SettingsStore) {
+        let dir = std::env::temp_dir().join(format!(
+            "macpadify-store-{name}-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
         let _ = fs::remove_dir_all(&dir);
-        SettingsStore::new(dir.join("settings.toml"))
+        let store = SettingsStore::new(dir.join("settings.toml"));
+        (dir, store)
     }
+
+    fn write_raw(store: &SettingsStore, text: &str) {
+        fs::create_dir_all(store.path().parent().unwrap()).unwrap();
+        fs::write(store.path(), text).unwrap();
+    }
+
+    fn has(warnings: &[Warning], id: &str) -> bool {
+        warnings.iter().any(|w| w.message_id == id)
+    }
+
+    fn bad_path(store: &SettingsStore) -> PathBuf {
+        store.path().with_file_name("settings.toml.bad")
+    }
+
+    fn cleanup(dir: PathBuf) {
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    // ───────────── load: missing, partial, valid ─────────────
 
     #[test]
     fn roundtrip_defaults() {
-        let store = temp_store("roundtrip");
-        let (first, _) = store.load().unwrap();
+        let (dir, store) = fixture("roundtrip");
+        let (first, w) = store.load().unwrap();
+        assert!(w.is_empty());
         assert!(store.path().exists());
         let (second, w) = store.load().unwrap();
         assert_eq!(first, second);
         assert!(w.is_empty());
+        cleanup(dir);
+    }
+
+    #[test]
+    fn missing_file_is_created_with_defaults_and_creates_the_folder() {
+        let (dir, store) = fixture("missing");
+        assert!(!dir.exists());
+        let (s, w) = store.load().unwrap();
+        assert_eq!(s, Settings::default());
+        assert!(w.is_empty());
+        let on_disk: Settings = toml::from_str(&fs::read_to_string(store.path()).unwrap()).unwrap();
+        assert_eq!(on_disk, Settings::default());
+        cleanup(dir);
     }
 
     #[test]
     fn partial_file_fills_defaults() {
-        let store = temp_store("partial");
-        fs::create_dir_all(store.path().parent().unwrap()).unwrap();
-        fs::write(store.path(), "version = 1\n[dragging]\nrelease_delay_ms = 0\n").unwrap();
-        let (s, _) = store.load().unwrap();
+        let (dir, store) = fixture("partial");
+        write_raw(&store, "version = 1\n[dragging]\nrelease_delay_ms = 0\n");
+        let (s, w) = store.load().unwrap();
         assert_eq!(s.dragging.release_delay_ms, 0);
         assert_eq!(s.point_click, Settings::default().point_click);
+        assert!(w.is_empty());
+        cleanup(dir);
     }
 
     #[test]
-    fn corrupt_file_is_backed_up() {
-        let store = temp_store("corrupt");
-        fs::create_dir_all(store.path().parent().unwrap()).unwrap();
-        fs::write(store.path(), "this is = = not toml").unwrap();
+    fn empty_file_is_a_valid_all_defaults_file() {
+        let (dir, store) = fixture("empty");
+        write_raw(&store, "");
         let (s, w) = store.load().unwrap();
         assert_eq!(s, Settings::default());
-        assert!(w.iter().any(|w| w.message_id == "warn-settings-reset"));
-        assert!(store.path().with_extension("toml.bad").exists());
+        assert!(w.is_empty());
+        assert!(!bad_path(&store).exists());
+        cleanup(dir);
+    }
+
+    #[test]
+    fn file_without_version_loads_and_is_not_rewritten() {
+        let (dir, store) = fixture("noversion");
+        let raw = "[general]\nenabled = false\n";
+        write_raw(&store, raw);
+        let (s, w) = store.load().unwrap();
+        assert!(!s.general.enabled);
+        assert!(w.is_empty());
+        assert_eq!(
+            fs::read_to_string(store.path()).unwrap(),
+            raw,
+            "a current-version file is left byte-for-byte"
+        );
+        cleanup(dir);
+    }
+
+    #[test]
+    fn utf8_byte_order_mark_is_accepted() {
+        let (dir, store) = fixture("bom");
+        fs::create_dir_all(&dir).unwrap();
+        let mut bytes = vec![0xEF, 0xBB, 0xBF];
+        bytes.extend_from_slice(b"[general]\nenabled = false\n");
+        fs::write(store.path(), bytes).unwrap();
+        let (s, w) = store.load().unwrap();
+        assert!(!s.general.enabled);
+        assert!(w.is_empty());
+        cleanup(dir);
+    }
+
+    #[test]
+    fn out_of_range_values_on_disk_are_clamped_in_memory_only() {
+        let (dir, store) = fixture("clampload");
+        let raw = "[point_click]\ntracking_speed = 7.0\n";
+        write_raw(&store, raw);
+        let (s, _) = store.load().unwrap();
+        assert_eq!(s.point_click.tracking_speed, 1.0);
+        assert_eq!(
+            fs::read_to_string(store.path()).unwrap(),
+            raw,
+            "clamping alone does not rewrite the file"
+        );
+        cleanup(dir);
+    }
+
+    #[test]
+    fn conflicts_on_disk_are_resolved_and_reported() {
+        let (dir, store) = fixture("conflict");
+        // Drag off, so rule 1 (three-finger drag) does not run first and hide rule 2.
+        write_raw(&store, "[dragging]\nstyle = \"off\"\n[gestures]\nswipe_between_desktops = \"three\"\nswipe_between_pages = \"three\"\n");
+        let (s, w) = store.load().unwrap();
+        assert_eq!(s.gestures.swipe_between_pages, PageSwipe::TwoFingerScroll);
+        assert!(has(&w, "warn-pages-conflict-desktops"));
+        cleanup(dir);
+    }
+
+    // ───────────── load: corrupt content ─────────────
+
+    #[test]
+    fn corrupt_file_is_backed_up_and_defaults_are_written() {
+        let (dir, store) = fixture("corrupt");
+        write_raw(&store, "this is = = not toml");
+        let (s, w) = store.load().unwrap();
+        assert_eq!(s, Settings::default());
+        assert!(has(&w, WARN_RESET));
+        assert_eq!(
+            fs::read_to_string(bad_path(&store)).unwrap(),
+            "this is = = not toml"
+        );
+        let on_disk: Settings = toml::from_str(&fs::read_to_string(store.path()).unwrap()).unwrap();
+        assert_eq!(
+            on_disk,
+            Settings::default(),
+            "defaults replace the corrupt file"
+        );
+        cleanup(dir);
+    }
+
+    #[test]
+    fn second_corrupt_file_does_not_overwrite_the_first_backup() {
+        let (dir, store) = fixture("corrupt2");
+        write_raw(&store, "first = = bad");
+        store.load().unwrap();
+        write_raw(&store, "second = = bad");
+        let (_, w) = store.load().unwrap();
+        assert!(has(&w, WARN_RESET));
+        assert_eq!(
+            fs::read_to_string(bad_path(&store)).unwrap(),
+            "first = = bad"
+        );
+        assert_eq!(
+            fs::read_to_string(store.path().with_file_name("settings.toml.bad.1")).unwrap(),
+            "second = = bad"
+        );
+        cleanup(dir);
+    }
+
+    #[test]
+    fn non_utf8_file_is_treated_as_corrupt() {
+        let (dir, store) = fixture("latin1");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(store.path(), [0x5b, 0x67, 0xff, 0xfe, 0x5d]).unwrap();
+        let (s, w) = store.load().unwrap();
+        assert_eq!(s, Settings::default());
+        assert!(has(&w, WARN_RESET));
+        cleanup(dir);
+    }
+
+    #[test]
+    fn schema_type_error_is_treated_as_corrupt() {
+        let (dir, store) = fixture("typeerr");
+        write_raw(&store, "[point_click]\ntap_to_click = \"yes\"\n");
+        let (s, w) = store.load().unwrap();
+        assert_eq!(s, Settings::default());
+        assert!(has(&w, WARN_RESET));
+        cleanup(dir);
+    }
+
+    #[test]
+    fn unknown_enum_value_is_treated_as_corrupt() {
+        let (dir, store) = fixture("badenum");
+        write_raw(&store, "[scroll_zoom]\nmomentum = \"medium\"\n");
+        let (_, w) = store.load().unwrap();
+        assert!(has(&w, WARN_RESET));
+        cleanup(dir);
+    }
+
+    #[test]
+    fn invalid_version_type_is_treated_as_corrupt() {
+        for text in ["version = \"1\"\n", "version = 0\n", "version = 1.5\n"] {
+            let (dir, store) = fixture("badver");
+            write_raw(&store, text);
+            let (s, w) = store.load().unwrap();
+            assert_eq!(s, Settings::default(), "{text:?}");
+            assert!(has(&w, WARN_RESET), "{text:?}");
+            cleanup(dir);
+        }
+    }
+
+    #[test]
+    fn corrupt_file_that_cannot_be_backed_up_is_kept_and_not_overwritten() {
+        // Every backup name is occupied by a directory, so the rename must fail.
+        let (dir, store) = fixture("corruptkeep");
+        write_raw(&store, "broken = = ");
+        fs::create_dir_all(dir.join("settings.toml.bad")).unwrap();
+        for n in 1..100 {
+            fs::create_dir_all(dir.join(format!("settings.toml.bad.{n}"))).unwrap();
+        }
+        let (s, w) = store.load().unwrap();
+        assert_eq!(s, Settings::default());
+        assert!(has(&w, WARN_RESET));
+        assert_eq!(
+            fs::read_to_string(store.path()).unwrap(),
+            "broken = = ",
+            "nothing may be lost"
+        );
+        cleanup(dir);
+    }
+
+    // ───────────── load: newer / unreadable / unwritable ─────────────
+
+    #[test]
+    fn newer_version_runs_on_defaults_and_leaves_the_file_untouched() {
+        let (dir, store) = fixture("newer");
+        let raw = "version = 99\n[general]\nenabled = false\nfuture_setting = \"x\"\n";
+        write_raw(&store, raw);
+        let (s, w) = store.load().unwrap();
+        assert_eq!(s, Settings::default());
+        assert!(has(&w, WARN_NEWER));
+        assert!(!has(&w, WARN_RESET));
+        assert_eq!(fs::read_to_string(store.path()).unwrap(), raw);
+        assert!(
+            !bad_path(&store).exists(),
+            "a newer file is not a corrupt file"
+        );
+        cleanup(dir);
+    }
+
+    #[test]
+    fn save_refuses_to_overwrite_a_newer_file() {
+        let (dir, store) = fixture("newersave");
+        let raw = "version = 99\n[general]\nenabled = false\n";
+        write_raw(&store, raw);
+        let (s, _) = store.load().unwrap();
+        let mut changed = s.clone();
+        changed.general.enabled = true;
+        match store.save(&changed) {
+            Err(StoreError::NewerVersion { found, .. }) => assert_eq!(found, 99),
+            other => panic!("expected NewerVersion, got {other:?}"),
+        }
+        assert_eq!(fs::read_to_string(store.path()).unwrap(), raw);
+        cleanup(dir);
+    }
+
+    #[test]
+    fn unreadable_path_runs_on_defaults_and_save_does_not_clobber_it() {
+        // A directory at the settings path is "unreadable as a file" on every platform.
+        let (dir, store) = fixture("unreadable");
+        fs::create_dir_all(store.path()).unwrap();
+        let (s, w) = store.load().unwrap();
+        assert_eq!(s, Settings::default());
+        assert!(has(&w, WARN_UNREADABLE));
+        assert!(
+            store.path().is_dir(),
+            "the unreadable entry is left in place"
+        );
+        assert!(matches!(store.save(&s), Err(StoreError::Io { .. })));
+        assert!(store.path().is_dir());
+        cleanup(dir);
+    }
+
+    #[test]
+    fn parent_that_is_a_file_runs_on_defaults_without_failing() {
+        // The folder cannot exist, so the file cannot be read or written.
+        let (dir, _) = fixture("parentfile");
+        fs::create_dir_all(&dir).unwrap();
+        let blocker = dir.join("not-a-dir");
+        fs::write(&blocker, b"x").unwrap();
+        let store = SettingsStore::new(blocker.join("settings.toml"));
+        let (s, w) = store
+            .load()
+            .expect("content and I/O problems must not fail startup");
+        assert_eq!(s, Settings::default());
+        assert!(has(&w, WARN_UNREADABLE));
+        assert!(matches!(store.save(&s), Err(StoreError::Io { .. })));
+        cleanup(dir);
+    }
+
+    #[test]
+    fn failed_write_becomes_an_unwritable_warning_not_an_error() {
+        // A directory at the settings path makes the final rename fail on every platform.
+        let (dir, store) = fixture("writefail");
+        fs::create_dir_all(store.path()).unwrap();
+        let mut w = Vec::new();
+        store.write_or_warn(&Settings::default(), None, &mut w);
+        assert!(has(&w, WARN_UNWRITABLE));
+        assert!(store.path().is_dir());
+        cleanup(dir);
+    }
+
+    // ───────────── save ─────────────
+
+    #[test]
+    fn save_then_load_returns_the_same_settings() {
+        let (dir, store) = fixture("savecycle");
+        let mut s = Settings::default();
+        s.point_click.tracking_speed = 0.8;
+        s.scroll_zoom.momentum = crate::schema::Momentum::Long;
+        s.general.pause_hotkey = Some(KeyChord::new("Ctrl+Shift+P"));
+        store.save(&s).unwrap();
+        let (back, w) = store.load().unwrap();
+        assert_eq!(back, s);
+        assert!(w.is_empty());
+        cleanup(dir);
+    }
+
+    #[test]
+    fn save_creates_missing_folder_and_leaves_no_temp_files() {
+        let (dir, store) = fixture("savefolder");
+        store.save(&Settings::default()).unwrap();
+        store.save(&Settings::default()).unwrap();
+        let names: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec!["settings.toml".to_string()]);
+        cleanup(dir);
+    }
+
+    #[test]
+    fn save_clamps_and_resolves_before_writing() {
+        let (dir, store) = fixture("savenormal");
+        let mut s = Settings::default();
+        s.point_click.tracking_speed = 9.0;
+        s.dragging.release_delay_ms = 99_999;
+        s.gestures.swipe_between_desktops = FingerChoice::Three;
+        s.gestures.swipe_between_pages = PageSwipe::Three;
+        store.save(&s).unwrap();
+        let (back, _) = store.load().unwrap();
+        assert_eq!(back.point_click.tracking_speed, 1.0);
+        assert_eq!(back.dragging.release_delay_ms, 2000);
+        assert_eq!(
+            back.gestures.swipe_between_pages,
+            PageSwipe::TwoFingerScroll
+        );
+        cleanup(dir);
+    }
+
+    #[test]
+    fn save_over_corrupt_file_backs_it_up_first() {
+        let (dir, store) = fixture("savecorrupt");
+        write_raw(&store, "garbage = = ");
+        let mut s = Settings::default();
+        s.general.enabled = false;
+        store.save(&s).unwrap();
+        assert_eq!(
+            fs::read_to_string(bad_path(&store)).unwrap(),
+            "garbage = = "
+        );
+        assert!(!store.load().unwrap().0.general.enabled);
+        cleanup(dir);
+    }
+
+    #[test]
+    fn save_writes_the_spec_spelling_for_drag_button() {
+        let (dir, store) = fixture("dragspell");
+        let mut s = Settings::default();
+        s.dragging.button = MouseButton::Right;
+        store.save(&s).unwrap();
+        let text = fs::read_to_string(store.path()).unwrap();
+        assert!(text.contains("button = \"secondary\""), "{text}");
+        assert_eq!(store.load().unwrap().0.dragging.button, MouseButton::Right);
+        cleanup(dir);
+    }
+
+    #[test]
+    fn pause_hotkey_none_survives_a_save() {
+        let (dir, store) = fixture("hotkeynone");
+        let mut s = Settings::default();
+        s.general.pause_hotkey = None;
+        store.save(&s).unwrap();
+        assert!(fs::read_to_string(store.path())
+            .unwrap()
+            .contains("pause_hotkey = \"none\""));
+        assert_eq!(store.load().unwrap().0.general.pause_hotkey, None);
+        cleanup(dir);
+    }
+
+    #[test]
+    fn pause_hotkey_absent_from_file_keeps_the_default_chord() {
+        let (dir, store) = fixture("hotkeyabsent");
+        write_raw(&store, "[general]\nenabled = true\n");
+        assert_eq!(
+            store.load().unwrap().0.general.pause_hotkey,
+            Some(KeyChord::new("Ctrl+Alt+Shift+T"))
+        );
+        cleanup(dir);
+    }
+
+    #[test]
+    fn devices_and_app_rules_roundtrip() {
+        let (dir, store) = fixture("devrules");
+        let mut s = Settings::default();
+        let key = DeviceKey::new(0x046d, 0xc52b, "\\\\?\\HID#VID_046D");
+        s.devices.insert(
+            key.clone(),
+            DeviceOverrides {
+                name: Some("Mouse pad".into()),
+                enabled: false,
+                tracking_speed: Some(0.9),
+                dragging_cursor_speed: None,
+            },
+        );
+        let mut rule = AppRule {
+            process: "photoshop.exe".into(),
+            disable_all: false,
+            ..AppRule::default()
+        };
+        rule.bindings.insert(
+            "look_up".into(),
+            Action::Keys {
+                chord: KeyChord::new("Ctrl+Shift+Esc"),
+            },
+        );
+        rule.bindings.insert(
+            "launchpad".into(),
+            Action::Launch {
+                path: "C:\\x.exe".into(),
+                args: vec!["-a".into()],
+            },
+        );
+        s.app_rules.push(rule);
+        s.bindings.tap_three = Action::Mouse {
+            button: MouseButton::X1,
+            kind: MouseClickKind::DoubleClick,
+        };
+        s.scroll_zoom.scroll_engine = Engine::Macpadify;
+        s.dragging.style = DragStyle::DoubleTapLock;
+        store.save(&s).unwrap();
+        let (back, _) = store.load().unwrap();
+        assert_eq!(back.devices.get(&key), s.devices.get(&key));
+        assert_eq!(back.app_rules, s.app_rules);
+        assert_eq!(back.bindings.tap_three, s.bindings.tap_three);
+        assert_eq!(back, s);
+        cleanup(dir);
+    }
+
+    #[test]
+    fn every_system_action_survives_a_save() {
+        let (dir, store) = fixture("sysactions");
+        let mut s = Settings::default();
+        s.bindings.tap_four = Action::None;
+        for (i, action) in SystemAction::ALL.iter().enumerate() {
+            let slot = match i % 3 {
+                0 => &mut s.bindings.swipe_up_four,
+                1 => &mut s.bindings.swipe_down_four,
+                _ => &mut s.bindings.swipe_left_four,
+            };
+            *slot = Action::system(*action);
+        }
+        store.save(&s).unwrap();
+        assert_eq!(store.load().unwrap().0, s);
+        cleanup(dir);
+    }
+
+    // ───────────── migration and unknown keys ─────────────
+
+    /// Test migration: pretend the schema is at version 2 and rename `dragging.release_ms`.
+    fn migrate_v1_to_v2(t: &mut Table) -> Result<bool, MigrateError> {
+        fn step(t: &mut Table) {
+            if let Some(Value::Table(d)) = t.get_mut("dragging") {
+                if let Some(v) = d.remove("release_ms") {
+                    d.insert("release_delay_ms".into(), v);
+                }
+            }
+        }
+        crate::migrate::migrate_with(t, &[step], 2)
+    }
+
+    #[test]
+    fn migration_rewrites_the_file_at_the_new_version() {
+        let (dir, store) = fixture("migrate");
+        write_raw(&store, "version = 1\n[dragging]\nrelease_ms = 123\n");
+        let (s, w) = store.load_with(migrate_v1_to_v2).unwrap();
+        assert_eq!(s.dragging.release_delay_ms, 123);
+        assert!(w.is_empty());
+        let text = fs::read_to_string(store.path()).unwrap();
+        assert!(text.contains("version = 2"), "{text}");
+        assert!(
+            !text.contains("release_ms"),
+            "the migrated-away key is not resurrected: {text}"
+        );
+        cleanup(dir);
+    }
+
+    #[test]
+    fn migration_is_not_repeated_after_the_rewrite() {
+        let (dir, store) = fixture("migrateonce");
+        write_raw(&store, "version = 1\n[dragging]\nrelease_ms = 5\n");
+        store.load_with(migrate_v1_to_v2).unwrap();
+        let first = fs::read_to_string(store.path()).unwrap();
+        store.load_with(migrate_v1_to_v2).unwrap();
+        assert_eq!(fs::read_to_string(store.path()).unwrap(), first);
+        cleanup(dir);
+    }
+
+    #[test]
+    fn unknown_keys_are_ignored_on_load_and_kept_on_save() {
+        let (dir, store) = fixture("unknownkeep");
+        write_raw(
+            &store,
+            "version = 1\nfuture_top = 1\n[general]\nenabled = false\nfuture_flag = true\n[bindings.look_up]\ntype = \"none\"\nextra = \"x\"\n[future_section]\nvalue = 3\n",
+        );
+        let (mut s, w) = store.load().unwrap();
+        assert!(!s.general.enabled);
+        assert!(w.is_empty());
+        s.general.enabled = true;
+        store.save(&s).unwrap();
+        let text = fs::read_to_string(store.path()).unwrap();
+        assert!(text.contains("future_top = 1"), "{text}");
+        assert!(text.contains("future_flag = true"), "{text}");
+        assert!(text.contains("extra = \"x\""), "{text}");
+        assert!(text.contains("[future_section]"), "{text}");
+        assert!(text.contains("enabled = true"), "{text}");
+        cleanup(dir);
+    }
+
+    #[test]
+    fn unknown_keys_are_not_duplicated_on_repeated_saves() {
+        let (dir, store) = fixture("unknownonce");
+        write_raw(&store, "[future]\nkeep = 1\n");
+        let (s, _) = store.load().unwrap();
+        store.save(&s).unwrap();
+        store.save(&s).unwrap();
+        let text = fs::read_to_string(store.path()).unwrap();
+        assert_eq!(text.matches("keep = 1").count(), 1, "{text}");
+        cleanup(dir);
+    }
+
+    #[test]
+    fn schema_value_overrides_a_stale_copy_of_a_known_key() {
+        let (dir, store) = fixture("known");
+        write_raw(&store, "[general]\nenabled = false\n");
+        let (mut s, _) = store.load().unwrap();
+        s.general.enabled = true;
+        store.save(&s).unwrap();
+        let text = fs::read_to_string(store.path()).unwrap();
+        assert!(text.contains("enabled = true"));
+        assert!(!text.contains("enabled = false"));
+        cleanup(dir);
+    }
+
+    #[test]
+    fn nan_device_override_is_not_resurrected_from_unknown_keys() {
+        // NaN is clamped to "inherit" (None). That key is known to the schema, so it must not
+        // come back as an unknown key on save.
+        let (dir, store) = fixture("nanresurrect");
+        write_raw(
+            &store,
+            "[devices.\"046d:c52b:0000000000000001\"]\ntracking_speed = nan\n",
+        );
+        let (s, _) = store.load().unwrap();
+        store.save(&s).unwrap();
+        let on_disk: Table = fs::read_to_string(store.path()).unwrap().parse().unwrap();
+        let device = on_disk["devices"]["046d:c52b:0000000000000001"]
+            .as_table()
+            .unwrap();
+        assert!(!device.contains_key("tracking_speed"), "{device:?}");
+        cleanup(dir);
+    }
+
+    #[test]
+    fn unknown_key_helper_reports_only_schema_gaps() {
+        let known: Table = "[a]\nx = 1\n".parse().unwrap();
+        let raw: Table = "[a]\nx = 1\ny = 2\n[b]\nz = 3\n".parse().unwrap();
+        let got = unknown_keys(&known, &raw);
+        assert_eq!(key_paths(&got), vec!["a.y".to_string(), "b.z".to_string()]);
+    }
+
+    #[test]
+    fn merge_missing_keeps_schema_values_and_fills_gaps() {
+        let mut table: Table = "[a]\nx = 1\n".parse().unwrap();
+        let extra: Table = "[a]\nx = 99\ny = 2\n[c]\nz = 3\n".parse().unwrap();
+        merge_missing(&mut table, &extra);
+        assert_eq!(table["a"]["x"].as_integer(), Some(1));
+        assert_eq!(table["a"]["y"].as_integer(), Some(2));
+        assert_eq!(table["c"]["z"].as_integer(), Some(3));
+    }
+
+    // ───────────── concurrency ─────────────
+
+    #[test]
+    fn concurrent_saves_leave_one_complete_valid_file() {
+        let (dir, store) = fixture("concurrent");
+        store.save(&Settings::default()).unwrap();
+        let store = std::sync::Arc::new(store);
+        let mut handles = Vec::new();
+        for i in 0..4 {
+            let store = store.clone();
+            handles.push(std::thread::spawn(move || {
+                for j in 0..10 {
+                    let mut s = Settings::default();
+                    s.point_click.tracking_speed = (i as f32 * 0.1) + (j as f32 * 0.01);
+                    let _ = store.save(&s);
+                }
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+        let (s, w) = store.load().unwrap();
+        assert!(w.is_empty(), "{w:?}");
+        assert!((0.0..=1.0).contains(&s.point_click.tracking_speed));
+        cleanup(dir);
+    }
+
+    // ───────────── helpers ─────────────
+
+    #[test]
+    fn decode_strips_bom_and_rejects_invalid_utf8() {
+        assert_eq!(decode(b"\xEF\xBB\xBFa=1").unwrap(), "a=1");
+        assert_eq!(decode(b"a=1").unwrap(), "a=1");
+        assert!(decode(&[0xff]).is_err());
+    }
+
+    #[test]
+    fn back_up_moves_the_file_and_reports_its_new_name() {
+        let (dir, store) = fixture("backupname");
+        write_raw(&store, "x");
+        let moved = store.back_up().unwrap();
+        assert_eq!(moved, bad_path(&store));
+        assert!(!store.path().exists());
+        cleanup(dir);
+    }
+
+    #[test]
+    fn store_error_messages_name_the_file() {
+        let e = StoreError::NewerVersion {
+            path: PathBuf::from("/x/settings.toml"),
+            found: 7,
+        };
+        let msg = e.to_string();
+        assert!(
+            msg.contains("/x/settings.toml") && msg.contains('7'),
+            "{msg}"
+        );
     }
 }
