@@ -129,24 +129,34 @@ fn write_and_sync(tmp: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 /// Windows can refuse a rename while another process has the destination open (antivirus
-/// scanners, indexers). A few short retries make that transient case invisible.
+/// scanners, indexers). A few short retries make that transient case invisible. At most
+/// `ATTEMPTS` renames are tried in total.
 fn rename_replace(from: &Path, to: &Path) -> io::Result<()> {
     const ATTEMPTS: u32 = 5;
     let mut attempt = 1;
     loop {
         match fs::rename(from, to) {
             Ok(()) => return Ok(()),
-            Err(e)
-                if cfg!(windows)
-                    && attempt < ATTEMPTS
-                    && e.kind() == io::ErrorKind::PermissionDenied =>
-            {
+            Err(e) if cfg!(windows) && attempt < ATTEMPTS && is_transient_busy(&e) => {
                 attempt += 1;
                 std::thread::sleep(std::time::Duration::from_millis(10 * u64::from(attempt)));
             }
             Err(e) => return Err(e),
         }
     }
+}
+
+/// Windows error codes for "file in use" (`ERROR_ACCESS_DENIED`, `ERROR_SHARING_VIOLATION`,
+/// `ERROR_LOCK_VIOLATION`). The raw code is checked as well as the kind, because the `ErrorKind`
+/// that the sharing codes map to depends on the Rust version.
+#[cfg(windows)]
+fn is_transient_busy(e: &io::Error) -> bool {
+    e.kind() == io::ErrorKind::PermissionDenied || matches!(e.raw_os_error(), Some(5 | 32 | 33))
+}
+
+#[cfg(not(windows))]
+fn is_transient_busy(_: &io::Error) -> bool {
+    false
 }
 
 /// Best-effort directory fsync (POSIX only; Windows cannot open a directory for this). Failure
@@ -272,16 +282,43 @@ mod tests {
         let dir = scratch("race");
         let file = dir.join("settings.toml");
         let payloads: Vec<Vec<u8>> = (0..4u8).map(|i| vec![b'a' + i; 64 * 1024]).collect();
+        let done = std::sync::atomic::AtomicBool::new(false);
         std::thread::scope(|s| {
-            for p in &payloads {
-                let file = file.clone();
-                s.spawn(move || {
-                    for _ in 0..20 {
-                        // Renames may race; each individual write must still be whole.
-                        let _ = atomic_write(&file, p);
+            // A reader runs alongside the writers. Any read that succeeds must be exactly one
+            // writer's payload; a read may fail while a rename is in progress (Windows), which is
+            // fine.
+            let reader = s.spawn(|| {
+                let mut reads = 0u32;
+                while !done.load(Ordering::Acquire) {
+                    if let Ok(bytes) = fs::read(&file) {
+                        assert!(
+                            payloads.contains(&bytes),
+                            "torn read: {} bytes match no writer",
+                            bytes.len()
+                        );
+                        reads += 1;
                     }
-                });
+                    std::thread::yield_now();
+                }
+                reads
+            });
+            let writers: Vec<_> = payloads
+                .iter()
+                .map(|p| {
+                    let file = file.clone();
+                    s.spawn(move || {
+                        for _ in 0..20 {
+                            // Renames may race and fail; the write that succeeds must be whole.
+                            let _ = atomic_write(&file, p);
+                        }
+                    })
+                })
+                .collect();
+            for w in writers {
+                w.join().unwrap();
             }
+            done.store(true, Ordering::Release);
+            reader.join().unwrap();
         });
         let got = fs::read(&file).unwrap();
         assert!(

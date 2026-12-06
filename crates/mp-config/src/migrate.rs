@@ -19,13 +19,17 @@ pub type Step = fn(&mut Table);
 /// One entry per schema bump, in order. Empty while the schema is at version 1.
 const STEPS: &[Step] = &[];
 
-/// Why a raw table cannot be migrated. Both variants leave the file untouched.
+/// Why a raw table cannot be migrated. Every variant leaves the file untouched.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MigrateError {
     /// Written by a newer MacPadify; this build must not read it as its own schema.
     NewerVersion { found: i64 },
     /// `version` is present but is not a positive integer.
     InvalidVersion,
+    /// No step is registered for the bump from `from` to `from + 1`. This is a build error
+    /// (a schema bump without its `STEPS` entry), so it fails loudly instead of stamping the
+    /// version over an unmigrated table.
+    MissingStep { from: i64 },
 }
 
 impl std::fmt::Display for MigrateError {
@@ -40,6 +44,12 @@ impl std::fmt::Display for MigrateError {
             MigrateError::InvalidVersion => {
                 f.write_str("settings version is not a positive integer")
             }
+            MigrateError::MissingStep { from } => {
+                write!(
+                    f,
+                    "no migration step registered from settings version {from}"
+                )
+            }
         }
     }
 }
@@ -51,6 +61,8 @@ pub fn migrate(table: &mut Table) -> Result<bool, MigrateError> {
 }
 
 /// [`migrate`] with an explicit step list and target version, so tests can exercise the chain.
+/// Checks that every bump has a step before running any of them, so a missing step leaves the
+/// table as it was.
 pub fn migrate_with(table: &mut Table, steps: &[Step], current: u32) -> Result<bool, MigrateError> {
     let found = match table.get("version") {
         None => 1,
@@ -64,14 +76,22 @@ pub fn migrate_with(table: &mut Table, steps: &[Step], current: u32) -> Result<b
     if found == current {
         return Ok(false);
     }
+    // Version `v` → `v + 1` is `steps[v - 1]`; `v >= 1` here, so the index cannot underflow.
+    if let Some(v) = (found..current).find(|v| step_index(*v).is_none_or(|i| i >= steps.len())) {
+        return Err(MigrateError::MissingStep { from: v });
+    }
     for v in found..current {
-        // Version `v` → `v + 1` is `steps[v - 1]`; `v >= 1` here, so the index cannot underflow.
-        if let Some(step) = usize::try_from(v - 1).ok().and_then(|i| steps.get(i)) {
+        if let Some(step) = step_index(v).and_then(|i| steps.get(i)) {
             step(table);
         }
     }
     table.insert("version".into(), Value::Integer(current));
     Ok(true)
+}
+
+/// Index into `STEPS` of the bump from version `v`, or `None` when `v` is not a valid version.
+fn step_index(v: i64) -> Option<usize> {
+    usize::try_from(v - 1).ok()
 }
 
 #[cfg(test)]
@@ -196,11 +216,26 @@ mod tests {
     }
 
     #[test]
-    fn missing_step_still_stamps_the_version() {
-        // The registry test below guards against this; here we check the loop stays total.
-        let mut t = table("version = 1\n");
-        assert_eq!(migrate_with(&mut t, &[], 3), Ok(true));
-        assert_eq!(t["version"].as_integer(), Some(3));
+    fn missing_step_is_an_error_and_the_table_is_left_unstamped() {
+        let mut t = table("version = 1\n[dragging]\nrelease_ms = 7\n");
+        let before = t.clone();
+        assert_eq!(
+            migrate_with(&mut t, &[rename_release_ms], 3),
+            Err(MigrateError::MissingStep { from: 2 }),
+            "steps cover 1→2 only; 2→3 is missing"
+        );
+        assert_eq!(t, before, "a failed migration must not touch the table");
+        assert_eq!(
+            migrate_with(&mut t, &[], 3),
+            Err(MigrateError::MissingStep { from: 1 })
+        );
+        assert_eq!(t, before);
+    }
+
+    #[test]
+    fn missing_step_error_names_the_version() {
+        let msg = MigrateError::MissingStep { from: 2 }.to_string();
+        assert!(msg.contains('2'), "{msg}");
     }
 
     #[test]

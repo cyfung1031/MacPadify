@@ -2,8 +2,9 @@
 //!
 //! Content problems never fail startup (ARCHITECTURE.md §7, docs/SETTINGS_SPEC.md §10):
 //! - missing file: defaults, written out;
-//! - unreadable or not-UTF-8 or invalid TOML or invalid values: the file is moved to
-//!   `settings.toml.bad` (never over an earlier backup), defaults are used, a warning is shown;
+//! - not-UTF-8 or invalid TOML or invalid values: the file is moved to `settings.toml.bad`
+//!   (never over an earlier backup), defaults are used, a warning is shown;
+//! - unreadable (I/O error): the file is left alone, defaults are used, a warning is shown;
 //! - newer `version`: the file is left byte-for-byte, defaults are used, saving is refused so
 //!   the newer file is never overwritten;
 //! - unwritable folder: the settings are used in memory and a warning is shown.
@@ -19,7 +20,7 @@ use toml::{Table, Value};
 
 use crate::migrate::{self, MigrateError};
 use crate::paths::atomic_write;
-use crate::schema::Settings;
+use crate::schema::{Settings, CURRENT_VERSION};
 use crate::validate::{normalize, Warning};
 
 #[derive(Debug, thiserror::Error)]
@@ -40,6 +41,9 @@ const WARN_RESET: &str = "warn-settings-reset";
 const WARN_UNWRITABLE: &str = "warn-settings-unwritable";
 const WARN_UNREADABLE: &str = "warn-settings-unreadable";
 const WARN_NEWER: &str = "warn-settings-newer";
+
+/// Numbered backups tried after `settings.toml.bad` (`.bad.1` … `.bad.MAX_BACKUPS`).
+const MAX_BACKUPS: u32 = 99;
 
 /// A migration step over the raw table; see [`crate::migrate::migrate`].
 type Migrator = fn(&mut Table) -> Result<bool, MigrateError>;
@@ -183,12 +187,23 @@ impl SettingsStore {
         };
         let mut table: Table = match text.parse() {
             Ok(t) => t,
-            Err(e) => return Disk::Corrupt(format!("invalid TOML: {e}")),
+            Err(e) => {
+                // A newer build may write TOML this build cannot parse. Its version line still
+                // tells us the file is not ours, so it must not be moved aside as corrupt.
+                return match peek_newer_version(text) {
+                    Some(found) => Disk::Newer(found),
+                    None => Disk::Corrupt(format!("invalid TOML: {e}")),
+                };
+            }
         };
         let migrated = match migrate(&mut table) {
             Ok(changed) => changed,
             Err(MigrateError::NewerVersion { found }) => return Disk::Newer(found),
             Err(e @ MigrateError::InvalidVersion) => return Disk::Corrupt(e.to_string()),
+            // A build error, not a content error: leave the file alone and run on defaults.
+            Err(e @ MigrateError::MissingStep { .. }) => {
+                return Disk::Unreadable(io::Error::other(e.to_string()))
+            }
         };
         let settings: Settings = match Value::Table(table.clone()).try_into() {
             Ok(s) => s,
@@ -223,20 +238,23 @@ impl SettingsStore {
     }
 
     /// Moves the current file to the first free `settings.toml.bad[.N]` name, so an earlier
-    /// backup is never overwritten.
+    /// backup is never overwritten. Fails (leaving the file in place) when all names are taken.
     fn back_up(&self) -> io::Result<PathBuf> {
         let name = self.path.file_name().map_or_else(
             || "settings.toml".into(),
             |n| n.to_string_lossy().into_owned(),
         );
         let dir = self.path.parent().unwrap_or_else(|| Path::new("."));
-        let mut target = dir.join(format!("{name}.bad"));
-        for n in 1..100 {
-            if !target.exists() {
-                break;
-            }
-            target = dir.join(format!("{name}.bad.{n}"));
-        }
+        let target = std::iter::once(format!("{name}.bad"))
+            .chain((1..=MAX_BACKUPS).map(|n| format!("{name}.bad.{n}")))
+            .map(|file| dir.join(file))
+            .find(|candidate| !candidate.exists())
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "all settings backup names are taken",
+                )
+            })?;
         fs::rename(&self.path, &target)?;
         Ok(target)
     }
@@ -259,6 +277,39 @@ fn warning(message_id: &str) -> Warning {
 /// Strips a UTF-8 byte-order mark (Notepad writes one) and checks the bytes are UTF-8.
 fn decode(bytes: &[u8]) -> Result<&str, std::str::Utf8Error> {
     std::str::from_utf8(bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes))
+}
+
+/// Best-effort version check for text that does not parse as TOML. Scans the top-level lines
+/// (those before the first `[table]` header) for `version = N` and returns `N` when it is a
+/// positive integer newer than [`CURRENT_VERSION`]. Returns `None` for anything else, so the
+/// caller falls back to treating the file as corrupt.
+fn peek_newer_version(text: &str) -> Option<i64> {
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            break;
+        }
+        let Some(rest) = line.strip_prefix("version") else {
+            continue;
+        };
+        let Some(value) = rest.trim_start().strip_prefix('=') else {
+            continue;
+        };
+        let digits: &str = value.trim_start();
+        let end = digits
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(digits.len());
+        let (num, tail) = digits.split_at(end);
+        let tail = tail.trim_start();
+        if !tail.is_empty() && !tail.starts_with('#') {
+            return None;
+        }
+        return match num.parse::<i64>() {
+            Ok(n) if n > i64::from(CURRENT_VERSION) => Some(n),
+            _ => None,
+        };
+    }
+    None
 }
 
 /// The part of `raw` that `known` does not contain, with the same nesting. Tables are compared
@@ -559,6 +610,55 @@ mod tests {
         cleanup(dir);
     }
 
+    #[test]
+    fn last_free_backup_slot_is_checked_and_earlier_backups_survive() {
+        // Every name up to .bad.99 holds an earlier backup file; none may be overwritten.
+        let (dir, store) = fixture("corruptlast");
+        write_raw(&store, "fresh = = bad");
+        fs::write(bad_path(&store), "backup 0").unwrap();
+        for n in 1..=MAX_BACKUPS {
+            fs::write(
+                store
+                    .path()
+                    .with_file_name(format!("settings.toml.bad.{n}")),
+                format!("backup {n}"),
+            )
+            .unwrap();
+        }
+        let (s, w) = store.load().unwrap();
+        assert_eq!(s, Settings::default());
+        assert!(has(&w, WARN_RESET));
+        assert_eq!(
+            fs::read_to_string(store.path().with_file_name("settings.toml.bad.99")).unwrap(),
+            "backup 99",
+            "the last numbered backup must not be overwritten"
+        );
+        assert_eq!(
+            fs::read_to_string(store.path()).unwrap(),
+            "fresh = = bad",
+            "with no free name the corrupt file stays where it is"
+        );
+        cleanup(dir);
+    }
+
+    #[test]
+    fn legacy_left_and_right_drag_button_spellings_still_load() {
+        let (dir, store) = fixture("legacybutton");
+        for (text, want) in [
+            ("primary", MouseButton::Left),
+            ("left", MouseButton::Left),
+            ("secondary", MouseButton::Right),
+            ("right", MouseButton::Right),
+            ("middle", MouseButton::Middle),
+        ] {
+            write_raw(&store, &format!("[dragging]\nbutton = \"{text}\"\n"));
+            let (s, w) = store.load().unwrap();
+            assert_eq!(s.dragging.button, want, "{text}");
+            assert!(w.is_empty(), "{text}: {w:?}");
+        }
+        cleanup(dir);
+    }
+
     // ───────────── load: newer / unreadable / unwritable ─────────────
 
     #[test]
@@ -575,6 +675,68 @@ mod tests {
             !bad_path(&store).exists(),
             "a newer file is not a corrupt file"
         );
+        cleanup(dir);
+    }
+
+    #[test]
+    fn newer_file_this_build_cannot_parse_is_left_in_place_not_backed_up() {
+        // The TOML is broken for this build, but the version line says the file is newer.
+        let (dir, store) = fixture("newerbroken");
+        let raw = "version = 99\n[general\nenabled = = \n";
+        write_raw(&store, raw);
+        let (s, w) = store.load().unwrap();
+        assert_eq!(s, Settings::default());
+        assert!(has(&w, WARN_NEWER));
+        assert!(!has(&w, WARN_RESET));
+        assert_eq!(fs::read_to_string(store.path()).unwrap(), raw);
+        assert!(
+            !bad_path(&store).exists(),
+            "a newer file is never moved aside"
+        );
+        assert!(matches!(
+            store.save(&s),
+            Err(StoreError::NewerVersion { found: 99, .. })
+        ));
+        assert_eq!(fs::read_to_string(store.path()).unwrap(), raw);
+        cleanup(dir);
+    }
+
+    #[test]
+    fn version_peek_only_reports_newer_positive_integers() {
+        let cases = [
+            ("version = 2\n[general\n", Some(2)),
+            ("version=99 # later build\n[x", Some(99)),
+            ("  version = 3  \n= = bad", Some(3)),
+            ("version = 1\n[x\n", None),
+            ("version = 0\n", None),
+            ("version = -4\n", None),
+            ("version = \"9\"\n", None),
+            ("version = 9.5\n", None),
+            ("version = 9x\n", None),
+            ("[general]\nversion = 9\n", None),
+            ("versions = 9\n", None),
+            ("name = 1\n", None),
+            ("", None),
+        ];
+        for (text, want) in cases {
+            assert_eq!(peek_newer_version(text), want, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn step_missing_for_a_bump_fails_loudly_and_leaves_the_file_alone() {
+        // Pretend the schema bumped to 2 without a step: the store must not stamp or rewrite.
+        fn no_step(t: &mut Table) -> Result<bool, MigrateError> {
+            crate::migrate::migrate_with(t, &[], 2)
+        }
+        let (dir, store) = fixture("nostep");
+        let raw = "version = 1\n[dragging]\nrelease_ms = 3\n";
+        write_raw(&store, raw);
+        let (s, w) = store.load_with(no_step).unwrap();
+        assert_eq!(s, Settings::default());
+        assert!(has(&w, WARN_UNREADABLE));
+        assert_eq!(fs::read_to_string(store.path()).unwrap(), raw);
+        assert!(!bad_path(&store).exists());
         cleanup(dir);
     }
 

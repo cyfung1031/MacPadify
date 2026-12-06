@@ -346,10 +346,12 @@ mod drag_button {
         })
     }
 
+    /// `left` and `right` are accepted as well: they were this field's spelling before the spec
+    /// settled on `primary` and `secondary`, and a file that uses them should still load.
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<MouseButton, D::Error> {
         match String::deserialize(d)?.as_str() {
-            "primary" => Ok(MouseButton::Left),
-            "secondary" => Ok(MouseButton::Right),
+            "primary" | "left" => Ok(MouseButton::Left),
+            "secondary" | "right" => Ok(MouseButton::Right),
             "middle" => Ok(MouseButton::Middle),
             other => Err(D::Error::custom(format!(
                 "unknown drag button {other:?}; expected primary, secondary or middle"

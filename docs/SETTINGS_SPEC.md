@@ -151,8 +151,8 @@ swipe_min_distance_mm 3‥50, swipe_direction_ratio 1‥5, edge_zone_mm 1‥20, 
 
 Applied after every load and every edit; each forced change returns a `Warning` the UI shows
 inline under the affected row (never a modal). Values are clamped, never rejected. Device
-overrides that are NaN become "inherit", and app rules with no process name or an unknown
-binding key are dropped (logged only).
+overrides that are NaN become "inherit". An app rule with no process name is dropped; an unknown
+binding key is dropped from its rule, not the whole rule (both logged only).
 
 1. `dragging.style = three_finger` ⇒ every `FingerChoice` set to `three` becomes `four`;
    `swipe_between_pages = three | two_or_three` becomes `two_finger_scroll`;
@@ -183,7 +183,9 @@ binding key are dropped (logged only).
   deserialization. The file is rewritten at the current version once, after the migration.
 - **Newer versions** (`version` greater than this build's): the file is never read as this
   schema, never rewritten and never downgraded. The app runs on defaults with a warning
-  (`warn-settings-newer`), and saving is refused so the newer file is not overwritten.
+  (`warn-settings-newer`), and saving is refused so the newer file is not overwritten. If the
+  file is not valid TOML for this build, a top-level `version = N` line is still looked for, so
+  a newer file is recognised even when its body is unreadable here.
 - **Unknown keys** are ignored on load (forward compatibility: a newer build may add keys to the
   same version) and kept on every rewrite. Keys inside `[[app_rules]]` entries are dropped on
   rewrite, because array elements are not merged.
