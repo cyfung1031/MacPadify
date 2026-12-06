@@ -1,0 +1,7 @@
+# Static C runtime: macpadify.exe runs on a clean Windows install without the
+# Visual C++ Redistributable (portable, no installer; ARCHITECTURE.md §2).
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

@@ -1,0 +1,72 @@
+// Scroll & Zoom — SETTINGS_SPEC.md §3.
+import { Bridge } from "../bridge.slint";
+import { ScrollView, VerticalBox } from "std-widgets.slint";
+import { Row, Disclosure } from "../components/row.slint";
+import { Toggle, Choice, TickSlider, Number } from "common.slint";
+
+export component ScrollZoomPane inherits ScrollView {
+    VerticalBox {
+        alignment: start;
+        Row {
+            title: "Natural scrolling";
+            subtitle: "Content tracks finger movement";
+            key: "scroll_zoom.natural_scrolling";
+            preview: "scroll-v";
+            Toggle { checked <=> Bridge.natural-scrolling; }
+        }
+        Row {
+            title: "Zoom in or out";
+            subtitle: "Pinch with two fingers";
+            key: "scroll_zoom.zoom_in_out";
+            preview: "pinch";
+            Toggle { checked <=> Bridge.zoom-in-out; }
+        }
+        Row {
+            title: "Smart zoom";
+            subtitle: "Double-tap with two fingers (preview)";
+            key: "scroll_zoom.smart_zoom";
+            preview: "smart-zoom";
+            Toggle { checked <=> Bridge.smart-zoom; }
+        }
+        Row {
+            title: "Rotate";
+            subtitle: "Rotate with two fingers";
+            key: "scroll_zoom.rotate";
+            preview: "rotate";
+            Toggle { checked <=> Bridge.rotate; }
+        }
+        Disclosure {
+            Row {
+                title: "Scroll engine";
+                subtitle: "MacPadify adds macOS-style momentum";
+                key: "scroll_zoom.scroll_engine";
+                Choice { model: Bridge.engine-options; current-index <=> Bridge.scroll-engine; }
+            }
+            if Bridge.scroll-engine == 1: Row {
+                title: "Scrolling speed";
+                key: "scroll_zoom.scroll_speed";
+                TickSlider { low: "Slow"; high: "Fast"; value <=> Bridge.scroll-speed; }
+            }
+            if Bridge.scroll-engine == 1: Row {
+                title: "Momentum";
+                key: "scroll_zoom.momentum";
+                Choice { model: Bridge.momentum-options; current-index <=> Bridge.momentum; }
+            }
+            Row {
+                title: "Pinch threshold";
+                key: "advanced.pinch_min_scale";
+                TickSlider { low: "Sensitive"; high: "Firm"; minimum: 0.02; maximum: 1; value <=> Bridge.pinch-min-scale; }
+            }
+            Row {
+                title: "Rotate threshold (°)";
+                key: "advanced.rotate_min_deg";
+                TickSlider { low: "5°"; high: "90°"; minimum: 5; maximum: 90; value <=> Bridge.rotate-min-deg; }
+            }
+            Row {
+                title: "Double-tap window (ms)";
+                key: "advanced.double_tap_window_ms";
+                Number { minimum: 100; maximum: 800; value <=> Bridge.double-tap-window-ms; }
+            }
+        }
+    }
+}

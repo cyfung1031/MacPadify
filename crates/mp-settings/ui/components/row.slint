@@ -1,0 +1,93 @@
+// One option row: title, subtitle, trailing control (@children), inline warning.
+// Hovering a row selects its gesture preview (UI_DESIGN.md §2, §6).
+// Capability-gated rows are wrapped in `if Bridge.cap-…:` by the pane.
+import { Bridge } from "../bridge.slint";
+import { Palette } from "std-widgets.slint";
+
+export component Row inherits Rectangle {
+    in property <string> title;
+    in property <string> subtitle;
+    in property <string> key;            // TOML key, for warnings
+    in property <string> preview;        // preview id
+
+    hover := TouchArea {
+        changed has-hover => {
+            if self.has-hover && root.preview != "" {
+                Bridge.preview = root.preview;
+            }
+        }
+    }
+
+    VerticalLayout {
+        padding-top: 8px;
+        padding-bottom: 8px;
+        spacing: 2px;
+        HorizontalLayout {
+            spacing: 12px;
+            VerticalLayout {
+                alignment: center;
+                Text {
+                    text: root.title;
+                    font-size: 13px;
+                    color: Palette.foreground;
+                }
+                if root.subtitle != "": Text {
+                    text: root.subtitle;
+                    font-size: 11px;
+                    color: Palette.foreground.with-alpha(0.6);
+                    wrap: word-wrap;
+                }
+            }
+            HorizontalLayout {
+                alignment: end;
+                @children
+            }
+        }
+        if Bridge.warning-for(root.key, Bridge.warnings-serial) != "": Text {
+            text: "ⓘ " + Bridge.warning-for(root.key, Bridge.warnings-serial);
+            font-size: 11px;
+            color: #c77700;
+            wrap: word-wrap;
+        }
+        Rectangle {
+            height: 1px;
+            background: Palette.border;
+        }
+    }
+}
+
+// "▸ Fine tuning" expander.
+export component Disclosure inherits VerticalLayout {
+    in property <string> title: "Fine tuning";
+    in-out property <bool> open: false;
+    spacing: 4px;
+    Rectangle {
+        height: 32px;
+        TouchArea {
+            clicked => { root.open = !root.open; }
+        }
+        HorizontalLayout {
+            alignment: start;
+            Text {
+                text: (root.open ? "▾ " : "▸ ") + root.title;
+                font-size: 13px;
+                color: Palette.accent-background;
+                vertical-alignment: center;
+            }
+        }
+    }
+    Rectangle {
+        clip: true;
+        height: root.open ? inner.preferred-height : 0px;
+        inner := VerticalLayout {
+            @children
+        }
+    }
+}
+
+// Section heading inside a pane.
+export component Heading inherits Text {
+    font-size: 11px;
+    font-weight: 600;
+    color: Palette.foreground.with-alpha(0.55);
+}

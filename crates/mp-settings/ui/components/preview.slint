@@ -1,0 +1,76 @@
+// Animated trackpad illustration driven by a PreviewSpec (UI_DESIGN.md §6).
+import { Bridge, PreviewSpec } from "../bridge.slint";
+import { Palette } from "std-widgets.slint";
+
+export component GesturePreview inherits VerticalLayout {
+    in property <PreviewSpec> spec;
+    // Loop: 0‥0.15 rest, 0.15‥0.75 motion, 0.75‥1 hold. Reduce-motion: TODO [P6] freeze at 0.
+    property <float> t: mod(animation-tick() / 2400ms, 1.0);
+    property <float> k: clamp((t - 0.15) / 0.6, 0, 1);
+    property <float> ease: k * k * (3 - 2 * k);
+    property <float> tap-alpha: root.spec.taps == 0 ? 1 : (mod(t * root.spec.taps * 2, 1.0) < 0.5 ? 1 : 0.35);
+    spacing: 12px;
+    alignment: center;
+
+    pad := Rectangle {
+        width: 220px;
+        height: 150px;
+        border-radius: 12px;
+        background: Palette.alternate-background;
+        border-width: 1px;
+        border-color: Palette.border;
+        clip: true;
+
+        for i in root.spec.fingers: Rectangle {
+            property <float> offset: i - (root.spec.fingers - 1) / 2;
+            property <float> gap: 0.12 * (1 + root.spec.spread * root.ease);
+            property <angle> a: root.spec.rotate * root.ease * 1deg;
+            property <float> base-x: root.spec.from-right-edge ? 0.92 : 0.5;
+            property <float> fx: base-x + offset * gap * cos(a) + root.spec.dx * root.ease;
+            property <float> fy: 0.4 + offset * gap * sin(a) + root.spec.dy * root.ease;
+            width: 18px;
+            height: 18px;
+            border-radius: 9px;
+            x: pad.width * fx - 9px;
+            y: pad.height * fy - 9px;
+            background: Palette.accent-background.with-alpha(root.tap-alpha * (root.spec.pressed && root.k > 0.5 ? 1 : 0.8));
+        }
+        if root.spec.thumb: Rectangle {
+            width: 22px;
+            height: 22px;
+            border-radius: 11px;
+            x: pad.width * 0.3 - 11px + root.spec.spread * root.ease * -20px;
+            y: pad.height * 0.82 - 11px;
+            background: Palette.accent-background.with-alpha(0.55);
+        }
+    }
+    Text {
+        text: root.spec.caption;
+        horizontal-alignment: center;
+        wrap: word-wrap;
+        font-size: 12px;
+        color: Palette.foreground.with-alpha(0.7);
+    }
+}
+
+// Live contacts from the agent (UI_DESIGN.md §4 TouchpadLive).
+export component TouchpadLive inherits Rectangle {
+    border-radius: 12px;
+    background: Palette.alternate-background;
+    border-width: 1px;
+    border-color: Palette.border;
+    clip: true;
+    for c in Bridge.live-contacts: Rectangle {
+        property <length> d: 14px + 20px * c.size;
+        width: d;
+        height: d;
+        border-radius: d / 2;
+        x: parent.width * c.x - d / 2;
+        y: parent.height * c.y - d / 2;
+        background: c.kind == 0 ? Palette.accent-background : c.kind == 1 ? #7a5cff : #999999;
+    }
+    if !Bridge.touchpad-present: Text {
+        text: "No precision touchpad";
+        color: Palette.foreground.with-alpha(0.5);
+    }
+}

@@ -1,0 +1,360 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MacPadify Settings Design</title>
+<style>
+/* VOICE work: a product spec that designers and developers both build from
+   IDEA the shipped Windows 11 settings window, sitting on a real desktop with its tray icon
+   PICTURE a working mockup of the settings window (macpadify --settings): tabs, rows, live gesture preview, warnings, tray menu
+   COLOUR Windows 11 itself: mica grey surfaces, accent blue #005FB8 (night #60CDFF), bloom-blue wallpaper
+   TYPE Segoe UI Variable (the platform face) for everything
+   LAYOUT title + state controls across the top, desktop band full width beneath; guide sections below. Phone: window stacks, preview under rows */
+:root{color-scheme:light dark;
+--bg:light-dark(#ffffff,#141414);--ink:light-dark(#1a1a1a,#f3f3f3);--ink2:light-dark(#5d5d5d,#c5c5c5);
+--mica:light-dark(#f3f3f3,#202020);--card:light-dark(#fbfbfb,#2b2b2b);--line:light-dark(#e5e5e5,#3a3a3a);
+--ctl:light-dark(#ffffff,#2d2d2d);--ctlline:light-dark(#d1d1d1,#4a4a4a);--acc:light-dark(#005fb8,#60cdff);--onacc:light-dark(#ffffff,#000000);
+--warn:light-dark(#9d5d00,#fce100);--pad:light-dark(#eceef2,#262a30);--wall1:light-dark(#4f8be8,#0f2a5c);--wall2:light-dark(#b9d6ff,#16305e);--wall3:light-dark(#e9f1ff,#0a1630)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.55 "Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(28px,4vw,56px);padding-inline:max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+h1{font-size:clamp(32px,4.4vw,46px);line-height:1.05;letter-spacing:-.02em;margin:0 0 8px;text-wrap:balance;font-weight:600}
+h2{font-size:28px;line-height:1.15;letter-spacing:-.01em;margin:0 0 6px;font-weight:600}
+.lede{color:var(--ink2);max-width:68ch;margin:0}
+.top{display:flex;flex-wrap:wrap;gap:16px 32px;align-items:end;justify-content:space-between}
+.ctrls{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.seg{display:inline-flex;border:1px solid var(--ctlline);border-radius:6px;overflow:hidden;background:var(--ctl)}
+.seg button{font:inherit;font-size:14px;border:0;background:none;color:var(--ink);padding:0 14px;min-height:40px;cursor:pointer}
+.seg button[aria-pressed=true]{background:var(--acc);color:var(--onacc)}
+.chk{display:inline-flex;gap:8px;align-items:center;font-size:14px;min-height:40px;cursor:pointer}
+.chk input{width:18px;height:18px;accent-color:var(--acc)}
+button:focus-visible,select:focus-visible,input:focus-visible,[tabindex]:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+/* desktop band */
+.desk{background:radial-gradient(120% 90% at 85% 10%,var(--wall2),transparent 60%),radial-gradient(90% 80% at 10% 100%,var(--wall1),transparent 65%),var(--wall3);padding:clamp(20px,4vw,48px) max(3vw,12px) 0;display:flex;flex-direction:column;align-items:center}
+.win{width:min(100%,940px);background:var(--mica);border:1px solid var(--line);border-radius:8px;box-shadow:0 18px 48px rgba(0,20,60,.28);overflow:hidden;position:relative;font-size:14px}
+.cap{display:flex;align-items:center;height:32px;padding-left:12px;gap:8px;font-size:12px}
+.cap .ico{width:16px;height:16px;border-radius:4px;background:var(--acc)}
+.cap .sp{flex:1}
+.cap span.b{width:46px;height:32px;display:grid;place-items:center}
+.cap svg{width:10px;height:10px;stroke:var(--ink);stroke-width:1}
+.hdr{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;padding:6px 20px 10px}
+.hdr b{font-size:20px;font-weight:600}
+.hdr .r{display:flex;gap:16px;align-items:center;flex-wrap:wrap}
+.tabs{display:flex;gap:4px;padding:0 16px;overflow-x:auto;border-bottom:1px solid var(--line)}
+.tab{flex:none;font:inherit;font-size:14px;background:none;border:0;color:var(--ink2);padding:10px 12px 12px;position:relative;cursor:pointer;white-space:nowrap;min-height:44px}
+.tab[aria-selected=true]{color:var(--ink);font-weight:600}
+.tab[aria-selected=true]::after{content:"";position:absolute;left:30%;right:30%;bottom:4px;height:3px;border-radius:2px;background:var(--acc)}
+.body{display:grid;grid-template-columns:minmax(0,1fr) 260px;height:440px}
+.pane{overflow-y:auto;padding:12px 20px 20px}
+.side{border-left:1px solid var(--line);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:16px}
+.file{font-size:12px;color:var(--ink2);margin:0 0 6px}
+.row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 12px;align-items:center;padding:8px 0;border-bottom:1px solid var(--line)}
+.row .t{font-size:13px}
+.row .s{font-size:11px;color:var(--ink2)}
+.row .k{font:11px ui-monospace,Consolas,monospace;color:var(--acc);overflow-wrap:anywhere}
+.row .w{grid-column:1/-1;font-size:11px;color:var(--warn)}
+.row.hl{background:color-mix(in srgb,var(--acc) 8%,transparent);margin-inline:-8px;padding-inline:8px;border-radius:4px}
+.cap-tag{font-size:10px;border:1px solid var(--ctlline);border-radius:3px;padding:0 4px;margin-left:6px;color:var(--ink2)}
+.head{font-size:11px;font-weight:600;color:var(--ink2);margin:16px 0 0}
+.disc{font:inherit;font-size:13px;color:var(--acc);background:none;border:0;padding:8px 0;cursor:pointer;min-height:36px}
+.sw{width:40px;height:20px;border-radius:10px;border:1px solid var(--ink2);background:none;position:relative;cursor:pointer;padding:0}
+.sw::after{content:"";position:absolute;width:12px;height:12px;border-radius:50%;background:var(--ink2);top:3px;left:4px;transition:left .15s}
+.sw[aria-checked=true]{background:var(--acc);border-color:var(--acc)}
+.sw[aria-checked=true]::after{left:22px;background:var(--onacc)}
+.dd{font:inherit;font-size:13px;color:var(--ink);background:var(--ctl);border:1px solid var(--ctlline);border-bottom-color:color-mix(in srgb,var(--ink) 40%,var(--ctlline));border-radius:4px;height:32px;padding:0 8px;min-width:220px;max-width:100%}
+.num{font:inherit;font-size:13px;color:var(--ink);background:var(--ctl);border:1px solid var(--ctlline);border-radius:4px;height:32px;width:110px;padding:0 8px}
+.sl{display:flex;gap:8px;align-items:center;font-size:11px;color:var(--ink2);min-width:min(260px,100%)}
+.sl input{flex:1;accent-color:var(--acc)}
+.status{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;padding:8px 20px;border-top:1px solid var(--line);font-size:12px;color:var(--ink2)}
+.btn{font:inherit;font-size:13px;color:var(--ink);background:var(--ctl);border:1px solid var(--ctlline);border-radius:4px;min-height:32px;padding:0 14px;cursor:pointer}
+.btn.p{background:var(--acc);color:var(--onacc);border-color:var(--acc)}
+.off .pane,.off .side{opacity:.45;pointer-events:none}
+.padbox{width:220px;height:150px;border-radius:12px;background:var(--pad);border:1px solid var(--line);position:relative;overflow:hidden}
+.dot{position:absolute;width:18px;height:18px;border-radius:50%;background:var(--acc)}
+.dot.th{width:22px;height:22px;opacity:.55}
+.cap2{font-size:12px;color:var(--ink2);text-align:center;max-width:220px}
+.task{width:100%;height:44px;margin-top:clamp(20px,3vw,40px);background:color-mix(in srgb,var(--mica) 82%,transparent);border-top:1px solid var(--line);display:flex;align-items:center;justify-content:flex-end;gap:14px;padding:0 16px;font-size:12px;position:relative}
+.tray{width:28px;height:28px;border-radius:4px;border:0;background:none;display:grid;place-items:center;cursor:pointer}
+.tray:hover,.tray[aria-expanded=true]{background:color-mix(in srgb,var(--ink) 10%,transparent)}
+.menu{position:absolute;bottom:50px;right:60px;background:var(--mica);border:1px solid var(--line);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.25);padding:4px;min-width:250px;font-size:13px}
+.menu div{padding:8px 12px;border-radius:4px;display:flex;justify-content:space-between;gap:16px}
+.menu div:hover{background:color-mix(in srgb,var(--ink) 7%,transparent)}
+.menu hr{border:0;border-top:1px solid var(--line);margin:4px 0}
+.sheet{position:absolute;inset:32px 0 0;background:var(--mica);display:grid;grid-template-rows:auto minmax(0,1fr) auto;gap:12px;padding:16px 20px}
+.sheet .grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px}
+.card2{border:1px solid var(--line);border-radius:12px;background:var(--card);padding:16px;font-size:13px}
+.log{border:1px solid var(--line);border-radius:8px;background:var(--card);font-size:12px}
+.log div{display:flex;justify-content:space-between;gap:12px;padding:6px 12px;border-bottom:1px solid var(--line)}
+.log .x{color:var(--acc)}.log .m{color:var(--ink2)}
+.note{font-size:13px;color:var(--ink2);margin:10px 0 0;text-align:center}
+/* guide */
+.cols{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:clamp(20px,4vw,48px);align-items:start;margin-top:20px}
+.anat{background:var(--mica);border:1px solid var(--line);border-radius:8px;padding:28px 20px 20px;position:relative}
+.anat .row{border-bottom-style:dashed}
+.call{position:absolute;font-size:12px;color:var(--acc);white-space:nowrap}
+.spec{list-style:none;margin:0;padding:0;font-size:15px}
+.spec li{padding:8px 0;border-bottom:1px solid var(--line)}
+.spec b{font-weight:600}
+table{border-collapse:collapse;width:100%;font-size:14px}
+th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-weight:600;color:var(--ink2);font-size:13px}
+td code,.spec code,p code{font:13px ui-monospace,Consolas,monospace;overflow-wrap:anywhere}
+.sw2{display:inline-block;width:14px;height:14px;border-radius:3px;border:1px solid var(--line);vertical-align:-2px;margin-right:6px}
+.tag{font-size:12px;padding:1px 7px;border-radius:10px;white-space:nowrap;border:1px solid var(--ctlline)}
+.tag.d{background:var(--acc);color:var(--onacc);border-color:var(--acc)}
+.scroll{overflow-x:auto}
+.rules{columns:2 340px;column-gap:48px;margin:20px 0 0;padding-left:20px}
+.rules li{break-inside:avoid;margin-bottom:10px}
+@media(max-width:760px){.body{grid-template-columns:minmax(0,1fr);height:auto}.pane{max-height:420px}.side{border-left:0;border-top:1px solid var(--line)}.sheet .grid{grid-template-columns:minmax(0,1fr)}.menu{right:8px}}
+@media(max-width:600px){.cols{grid-template-columns:minmax(0,1fr)}.row{grid-template-columns:minmax(0,1fr)}.dd{min-width:0;width:100%}.call{display:none}table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--line)}.stack td{display:flex;justify-content:space-between;gap:12px;border:0;padding:3px 0}.stack td::before{content:attr(data-l);color:var(--ink2);flex:none}}
+@media(prefers-reduced-motion:reduce){.sw::after{transition:none}}
+</style>
+</head>
+<body>
+<section class="band"><div class="wrap top">
+  <div>
+    <h1>MacPadify settings window</h1>
+    <p class="lede">The interactive target for <code>crates/mp-settings</code>. Hover a row to see its gesture, change options to see conflict notes, click the tray icon. Turn on annotations to see each row's settings key and Slint file.</p>
+  </div>
+  <div class="ctrls">
+    <div class="seg" role="group" aria-label="Window state" id="modes"></div>
+    <label class="chk"><input type="checkbox" id="annot"> Developer annotations</label>
+  </div>
+</div></section>
+
+<section class="desk" aria-label="Mockup on a Windows desktop">
+  <div class="win" id="win"></div>
+  <div class="task">
+    <span>ENG</span>
+    <button class="tray" id="tray" aria-expanded="false" aria-label="MacPadify tray icon"><svg width="18" height="18" viewBox="0 0 18 18"><rect x="1.5" y="3.5" width="15" height="11" rx="2.5" fill="none" stroke="currentColor"/><circle cx="6" cy="9" r="1.4" fill="currentColor"/><circle cx="9" cy="9" r="1.4" fill="currentColor"/><circle cx="12" cy="9" r="1.4" fill="currentColor"/></svg></button>
+    <span>10:42</span>
+    <div class="menu" id="menu" hidden>
+      <div><span>Open MacPadify settings</span></div>
+      <div><span>Pause gestures</span><span class="m">Ctrl+Alt+Shift+T</span></div>
+      <hr><div><span>Quit MacPadify</span></div>
+    </div>
+  </div>
+</section>
+<p class="note band" style="padding-block:10px 0">Device names, the app rule and gesture-log entries are sample data.</p>
+
+<section class="band"><div class="wrap">
+  <h2>Every option is one row</h2>
+  <p class="lede">The <code>Row</code> component (<code>ui/components/row.slint</code>) is the whole design system: title, optional subtitle, a trailing control, an inline note, a hairline divider. Nothing else sits in the panes except section headings and the Fine tuning disclosure.</p>
+  <div class="cols">
+    <div class="anat" aria-label="Row anatomy">
+      <div class="row" style="margin-top:8px">
+        <div><div class="t">Mission Control</div><div class="s">Swipe up — opens Task View</div></div>
+        <select class="dd" aria-label="Sample"><option>Swipe with four fingers</option></select>
+        <div class="w">ⓘ Set to four fingers because Three finger drag uses three.</div>
+      </div>
+      <span class="call" style="top:6px;left:20px">padding 8 px top and bottom</span>
+      <span class="call" style="top:6px;right:20px">control: right-aligned, min 220 px</span>
+      <span class="call" style="bottom:2px;left:20px">warning: 11 px, Bridge.warning-for(key)</span>
+    </div>
+    <ul class="spec">
+      <li><b>Title</b> 13 px, Palette.foreground. Plain macOS wording, never a setting key.</li>
+      <li><b>Subtitle</b> 11 px at 60 % opacity. Says the gesture: "Swipe up with four fingers".</li>
+      <li><b>Control</b> Toggle, Choice (dropdown), TickSlider (labelled ends), Number (ms), or an action picker.</li>
+      <li><b>Note</b> appears only when the agent returns a warning for this row's key. Never a dialog.</li>
+      <li><b>Hover</b> sets <code>Bridge.preview</code>; the right panel animates that gesture.</li>
+      <li><b>Hardware-gated rows</b> (marked CAP) are omitted with <code>if Bridge.cap-…</code> when the touchpad can't do them.</li>
+    </ul>
+  </div>
+</div></section>
+
+<section class="band" style="padding-top:0"><div class="wrap">
+  <h2>Tokens</h2>
+  <p class="lede">Use Slint's fluent <code>Palette</code>; these are the values it resolves to, so mockup and app match.</p>
+  <div class="scroll" style="margin-top:16px"><table class="stack"><thead><tr><th>Token</th><th>Light</th><th>Dark</th><th>Used for</th></tr></thead><tbody id="tok"></tbody></table></div>
+  <p class="lede" style="margin-top:16px">Type: Segoe UI Variable, sizes 20 (window title), 13 (row title, controls), 12 (captions, status), 11 (subtitles, notes, headings). Window 820 × 600, minimum 720 × 520; preview column 260 px; pad drawing 220 × 150, 12 px radius.</p>
+</div></section>
+
+<section class="band" style="padding-top:0"><div class="wrap">
+  <h2>Component map</h2>
+  <p class="lede">Where each piece of this page lives in the code, and what is still to build.</p>
+  <div class="scroll" style="margin-top:16px"><table class="stack"><thead><tr><th>Component</th><th>File</th><th>Purpose</th><th>Status</th></tr></thead><tbody id="comp"></tbody></table></div>
+</div></section>
+
+<section class="band" style="padding-top:0"><div class="wrap">
+  <h2>Behaviour rules</h2>
+  <ol class="rules">
+    <li><b>Changes apply instantly.</b> Every control calls <code>Bridge.edited()</code>; <code>vm.rs</code> sends <code>SetSettings</code>; the agent's <code>SettingsApplied</code> replaces the UI copy. No Save button.</li>
+    <li><b>The UI never decides conflicts.</b> It renders the agent's warnings. Example: with Three finger drag on, choosing three fingers for Mission Control comes back as four, with a note (try it above).</li>
+    <li><b>Dropdown order lives in Rust.</b> Labels come from the option tables in <code>vm.rs</code>; the markup never hard-codes choices.</li>
+    <li><b>Fine tuning hides, never removes.</b> Each tab has one disclosure with the millimetre and millisecond knobs from <code>advanced.*</code>.</li>
+    <li><b>Dependent rows hide.</b> Drag rows show only for Three finger drag; acceleration, scroll speed and momentum only when their engine is MacPadify.</li>
+    <li><b>Offline is calm.</b> If the agent isn't running, controls dim and the status bar offers Start. Nothing is editable offline.</li>
+    <li><b>Try it is safe.</b> In the sandbox, system actions (Task View, desktops, Start, Show Desktop, Notification Center) are logged as "would run" unless "Perform system actions" is ticked.</li>
+    <li><b>Gestures work here.</b> The settings window is a separate process from the gesture engine, so dragging and scrolling inside it behave like anywhere else.</li>
+    <li><b>Keyboard and screen readers.</b> Every control has an accessible label and is reachable with Tab, arrows and Space.</li>
+    <li><b>Reduce motion</b> freezes the preview on its first frame.</li>
+  </ol>
+</div></section>
+
+<script>
+{
+const LOOK=["Off","Tap with three fingers","Force click with one finger"],
+SEC=["Off","Click or tap with two fingers","Click in bottom right corner","Click in bottom left corner"],
+ENG=["Windows","MacPadify"],PRESS=["Light","Medium","Firm"],MOM=["Off","Short","Natural","Long"],
+PAGE=["Off","Scroll left or right with two fingers","Swipe with three fingers","Swipe with two or three fingers"],
+FING=["Off","Swipe with three fingers","Swipe with four fingers"],
+DRAG=["Off","Three finger drag","Double-tap and drag","Double-tap and drag with drag lock"],
+BTN=["Primary","Secondary","Middle"],PALM=["Off","Normal","Strict"],LOG=["Off","Errors","Warnings","Info","Debug","Trace"],
+ACT=["None","Task View (Win+Tab)","Show Desktop (Win+D)","Start Menu (Win)","Notification Center (Win+N)","Next Desktop (Ctrl+Win+Right)","Prev Desktop (Ctrl+Win+Left)","Browser Back","Browser Forward","Zoom Reset (Ctrl+0)","Look Up","Show App Windows (Win+Tab)","Middle click","Custom…"];
+const ch=(o,v)=>({k:"choice",o,v}),tg=v=>({k:"toggle",v}),sl=(lo,hi,v)=>({k:"slider",lo,hi,v}),nm=(v,mn,mx)=>({k:"num",v,mn,mx});
+const R=(t,s,key,c,p,x={})=>({t,s,key,c,p,...x});
+const TABS=[
+{id:"point",name:"Point & Click",file:"ui/panes/point_click.slint",rows:[
+ R("Look up & data detectors","","point_click.look_up",ch(LOOK,1),"tap3"),
+ R("Secondary click","","point_click.secondary_click",ch(SEC,1),"twofinger-tap"),
+ R("Tap to click","Tap with one finger","point_click.tap_to_click",tg(true),"tap1"),
+ R("Tracking speed","","point_click.tracking_speed",sl("Slow","Fast",50),"tap1"),
+ R("Click","","point_click.click_pressure",ch(PRESS,1),"",{cap:1}),
+ R("Force Click and haptic feedback","","point_click.force_click_haptics",tg(true),"",{cap:1}),
+ R("Haptic intensity","","point_click.haptic_intensity",sl("Light","Strong",50),"",{cap:1})],
+ fine:[R("Pointer engine","MacPadify uses a macOS-like acceleration curve","point_click.pointer_engine",ch(ENG,0),""),
+ R("Acceleration","","point_click.acceleration",sl("Linear","Strong",50),"",{when:()=>val("point_click.pointer_engine")==1}),
+ R("Ignore touchpad when a mouse is connected","","point_click.ignore_when_mouse_present",tg(false),""),
+ R("Tap duration limit (ms)","","advanced.tap_max_duration_ms",nm(180,50,500),"tap1"),
+ R("Tap movement limit (mm)","","advanced.tap_max_travel_mm",sl("0.2","5",30),"tap1"),
+ R("Palm rejection","","advanced.palm_rejection",ch(PALM,1),"")]},
+{id:"scroll",name:"Scroll & Zoom",file:"ui/panes/scroll_zoom.slint",rows:[
+ R("Natural scrolling","Content tracks finger movement","scroll_zoom.natural_scrolling",tg(true),"scroll-v"),
+ R("Zoom in or out","Pinch with two fingers","scroll_zoom.zoom_in_out",tg(true),"pinch"),
+ R("Smart zoom","Double-tap with two fingers (preview)","scroll_zoom.smart_zoom",tg(true),"smart-zoom"),
+ R("Rotate","Rotate with two fingers","scroll_zoom.rotate",tg(false),"rotate")],
+ fine:[R("Scroll engine","MacPadify adds macOS-style momentum","scroll_zoom.scroll_engine",ch(ENG,0),"scroll-v"),
+ R("Scrolling speed","","scroll_zoom.scroll_speed",sl("Slow","Fast",50),"scroll-v",{when:()=>val("scroll_zoom.scroll_engine")==1}),
+ R("Momentum","","scroll_zoom.momentum",ch(MOM,2),"scroll-v",{when:()=>val("scroll_zoom.scroll_engine")==1}),
+ R("Pinch threshold","","advanced.pinch_min_scale",sl("Sensitive","Firm",12),"pinch"),
+ R("Rotate threshold (°)","","advanced.rotate_min_deg",sl("5°","90°",18),"rotate"),
+ R("Double-tap window (ms)","","advanced.double_tap_window_ms",nm(300,100,800),"smart-zoom")]},
+{id:"gest",name:"More Gestures",file:"ui/panes/gestures.slint",rows:[
+ R("Swipe between pages","","gestures.swipe_between_pages",ch(PAGE,1),"swipe2-h"),
+ R("Swipe between desktops","Swipe left or right","gestures.swipe_between_desktops",ch(FING,2),"swipe4-h"),
+ R("Notification Center","Swipe left from the right edge with two fingers","gestures.notification_center",tg(true),"edge-right"),
+ R("Mission Control","Swipe up — opens Task View","gestures.mission_control",ch(FING,2),"swipe4-up"),
+ R("App Exposé","Swipe down","gestures.app_expose",ch(FING,2),"swipe4-down"),
+ R("Launchpad","Pinch with thumb and three fingers — opens Start","gestures.launchpad",tg(true),"thumb-pinch-in"),
+ R("Show Desktop","Spread with thumb and three fingers","gestures.show_desktop",tg(true),"thumb-spread"),
+ {head:"Actions"},
+ R("Look up","","bindings.look_up",ch(ACT,10),"tap3"),
+ R("Swipe pages right","","bindings.swipe_pages_right",ch(ACT,7),"swipe2-h"),
+ R("Swipe pages left","","bindings.swipe_pages_left",ch(ACT,8),"swipe2-h"),
+ R("Mission Control","","bindings.mission_control",ch(ACT,1),"swipe4-up"),
+ R("App Exposé","","bindings.app_expose",ch(ACT,11),"swipe4-down"),
+ R("Launchpad","","bindings.launchpad",ch(ACT,3),"thumb-pinch-in"),
+ R("Show Desktop","","bindings.show_desktop",ch(ACT,2),"thumb-spread")],
+ fine:[R("Three-finger click","","bindings.click_three",ch(ACT,12),""),
+ R("Four-finger tap","","bindings.tap_four",ch(ACT,0),""),
+ R("Four-finger swipe left","","bindings.swipe_left_four",ch(ACT,0),"swipe4-h"),
+ R("Swipe distance (mm)","","advanced.swipe_min_distance_mm",sl("3","50",19),"swipe4-h"),
+ R("Direction strictness","","advanced.swipe_direction_ratio",sl("Loose","Strict",15),"swipe4-up"),
+ R("Edge zone (mm)","","advanced.edge_zone_mm",sl("1","20",26),"edge-right"),
+ R("Cooldown between gestures (ms)","","advanced.gesture_cooldown_ms",nm(350,0,2000),"")]},
+{id:"drag",name:"Dragging",file:"ui/panes/dragging.slint",rows:[
+ R("Dragging style","","dragging.style",ch(DRAG,1),"drag3"),
+ R("Drag button","","dragging.button",ch(BTN,0),"drag3",{dep:1}),
+ R("Keep holding after lifting fingers (ms)","Lift and re-place fingers without dropping. 0 = drop immediately","dragging.release_delay_ms",nm(500,0,2000),"drag3",{dep:1}),
+ R("Drag speed","","dragging.cursor_speed",sl("Slow","Fast",50),"drag3",{dep:1}),
+ R("Drag acceleration","","dragging.cursor_acceleration",sl("Linear","Strong",50),"drag3",{dep:1}),
+ R("Continue with two fingers","","dragging.continue_with_two_fingers",tg(true),"drag3",{dep:1})],
+ fine:[R("Start distance (mm)","","dragging.start_distance_mm",sl("0.5","10",16),"drag3",{dep:1}),
+ R("Ignore jumps above (mm, 0 = off)","","dragging.max_jump_mm",sl("0","30",0),"drag3",{dep:1}),
+ R("Smoothing (frames)","","dragging.smoothing_frames",nm(1,1,10),"drag3",{dep:1}),
+ R("Finger settle time (ms)","","advanced.finger_settle_ms",nm(40,0,200),"drag3",{dep:1})]},
+{id:"gen",name:"General",file:"ui/panes/general.slint",rows:[
+ R("Launch at login","","general.launch_at_login",tg(true),""),
+ R("Work with administrator apps","Needs one administrator approval","general.work_with_admin_apps",tg(false),""),
+ R("Manage Windows gestures","Turn off Windows gestures that conflict with MacPadify","general.manage_windows_gestures",tg(true),""),
+ R("Restore Windows gestures on exit","","general.restore_windows_gestures_on_exit",tg(true),""),
+ R("Show icon in the taskbar tray","","general.show_tray_icon",tg(true),""),
+ R("Pause shortcut","","general.pause_hotkey",{k:"text",v:"Ctrl+Alt+Shift+T"},""),
+ {head:"Devices"},
+ R("Built-in Touchpad","ELAN 04F3:3282 · 105 × 68 mm","devices",tg(true),""),
+ {head:"App rules"},
+ R("photoshop.exe","All gestures off in this app","app_rules",{k:"btn",v:"Edit"},""),
+ R("Add an app rule","","app_rules",{k:"btn",v:"Add…"},"")],
+ fine:[R("Log level","","general.log_level",ch(LOG,3),""),
+ R("Logs","","",{k:"btn",v:"Open folder"},""),
+ R("Record a gesture","Saves a .mprec file for bug reports","",{k:"btn",v:"Record"},"")]}];
+const ALL=TABS.flatMap(t=>[...t.rows,...t.fine]).filter(r=>r.key);
+const V={};ALL.forEach(r=>{if(!(r.key in V))V[r.key]=r.c.v});
+const val=k=>V[k];
+const S={tab:"point",mode:"normal",annot:false,fine:{},preview:"tap3",warn:{},sheet:false};
+const MODES=[["normal","Normal"],["conflict","Conflict note"],["cap","Haptic touchpad"],["offline","Agent offline"],["try","Try it"]];
+const P={tap1:[1,0,0,0,0,1,"Tap with one finger to click"],tap3:[3,0,0,0,0,1,"Tap with three fingers to look up"],"twofinger-tap":[2,0,0,0,0,1,"Click or tap with two fingers"],"scroll-v":[2,0,.35,0,0,0,"Slide two fingers to scroll"],pinch:[2,0,0,1.2,0,0,"Spread or pinch two fingers to zoom"],rotate:[2,0,0,0,60,0,"Rotate two fingers"],"smart-zoom":[2,0,0,0,0,2,"Double-tap with two fingers"],"swipe2-h":[2,-.3,0,0,0,0,"Scroll left or right with two fingers"],"swipe4-h":[4,-.3,0,0,0,0,"Swipe left or right between desktops"],"swipe4-up":[4,0,-.3,0,0,0,"Swipe up to see all windows"],"swipe4-down":[4,0,.3,0,0,0,"Swipe down to see this app's windows"],"edge-right":[2,-.3,0,0,0,0,"Swipe left from the right edge",1],"thumb-pinch-in":[3,0,0,-.6,0,0,"Pinch thumb and three fingers",0,1],"thumb-spread":[3,0,0,1,0,0,"Spread thumb and three fingers",0,1],drag3:[3,.25,.2,0,0,0,"Drag with three fingers"]};
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const ctl=r=>{const c=r.c,v=V[r.key]??c.v,id='c-'+r.key.replace(/\W/g,'-')+'-'+esc(r.t).length;
+ if(c.k=="toggle")return `<button class="sw" role="switch" aria-checked="${v}" aria-label="${esc(r.t)}" data-k="${r.key}"></button>`;
+ if(c.k=="choice")return `<select class="dd" aria-label="${esc(r.t)}" data-k="${r.key}">${c.o.map((o,i)=>`<option value="${i}"${i==v?" selected":""}>${esc(o)}</option>`).join("")}</select>`;
+ if(c.k=="slider")return `<span class="sl">${esc(c.lo)}<input type="range" aria-label="${esc(r.t)}" value="${v}" data-k="${r.key}">${esc(c.hi)}</span>`;
+ if(c.k=="num")return `<input class="num" type="number" aria-label="${esc(r.t)}" min="${c.mn}" max="${c.mx}" value="${v}" data-k="${r.key}">`;
+ if(c.k=="text")return `<input class="num" style="width:200px" aria-label="${esc(r.t)}" value="${esc(v)}" data-k="${r.key}">`;
+ return `<button class="btn">${esc(c.v)}</button>`};
+const visible=r=>{if(r.head)return true;if(r.cap&&S.mode!="cap")return false;if(r.dep&&val("dragging.style")!=1)return false;return!r.when||r.when()};
+const row=r=>r.head?`<p class="head">${esc(r.head)}</p>`:`<div class="row${S.preview==r.p&&r.p?" hl":""}" data-p="${r.p}"><div><div class="t">${esc(r.t)}${r.cap?'<span class="cap-tag">CAP</span>':""}</div>${r.s?`<div class="s">${esc(r.s)}</div>`:""}${S.annot&&r.key?`<div class="k">${esc(r.key)}</div>`:""}</div>${ctl(r)}${S.warn[r.key]?`<div class="w">ⓘ ${esc(S.warn[r.key])}</div>`:""}</div>`;
+const LOGROWS=[["Swipe 4 ↑","would run: Task View (Win+Tab)",1],["Drag 3 · Change","Primary button held, moving",0],["Tap 3","Look up — no Windows action yet",0],["Edge swipe from right","would run: Notification Center",1]];
+const win=document.getElementById("win");
+function render(){
+ const t=TABS.find(x=>x.id==S.tab),off=S.mode=="offline",open=S.fine[S.tab];
+ win.className="win"+(off?" off":"");
+ win.innerHTML=`<div class="cap"><span class="ico"></span>MacPadify<span class="sp"></span><span class="b"><svg viewBox="0 0 10 10"><path d="M0 5h10"/></svg></span><span class="b"><svg viewBox="0 0 10 10"><rect x=".5" y=".5" width="9" height="9" fill="none"/></svg></span><span class="b"><svg viewBox="0 0 10 10"><path d="M0 0l10 10M10 0L0 10"/></svg></span></div>
+ <div class="hdr"><b>MacPadify</b><div class="r"><select class="dd" aria-label="Touchpad"><option>Built-in Touchpad</option></select><span style="display:flex;gap:8px;align-items:center">${V["general.enabled"]===false?"Off":"On"}<button class="sw" role="switch" aria-checked="${V["general.enabled"]!==false}" aria-label="MacPadify on" data-k="general.enabled"></button></span></div></div>
+ <div class="tabs" role="tablist">${TABS.map(x=>`<button class="tab" role="tab" aria-selected="${x.id==S.tab}" data-tab="${x.id}">${esc(x.name)}</button>`).join("")}</div>
+ <div class="body"><div class="pane" id="pane">${S.annot?`<p class="file">${esc(t.file)}</p>`:""}${t.rows.filter(visible).map(row).join("")}
+ <button class="disc" data-fine aria-expanded="${!!open}">${open?"▾":"▸"} ${S.tab=="gen"?"Diagnostics":"Fine tuning"}</button>${open?t.fine.filter(visible).map(row).join(""):""}</div>
+ <div class="side"><div class="padbox" id="pad"></div><div class="cap2" id="cap2"></div>${S.annot?'<div class="file">components/preview.slint · src/previews.rs</div>':""}</div></div>
+ <div class="status"><span>${off?"MacPadify isn't running":"Active · Built-in Touchpad · v0.1.0"}</span><span style="display:flex;gap:8px">${off?'<button class="btn p" data-start>Start</button>':'<button class="btn" data-try>Try it</button>'}</span></div>
+ ${S.sheet?`<div class="sheet"><div style="display:flex;flex-wrap:wrap;gap:12px;justify-content:space-between;align-items:center"><b style="font-size:20px">Try it</b><span style="display:flex;gap:12px;align-items:center;flex-wrap:wrap"><label class="chk" style="font-size:13px"><input type="checkbox"> Perform system actions</label><button class="btn" data-done>Done</button></span></div>
+ <div class="grid"><div class="padbox" style="width:100%;height:100%;min-height:150px"><span class="dot" style="left:38%;top:40%"></span><span class="dot" style="left:50%;top:36%"></span><span class="dot" style="left:62%;top:41%"></span><span class="dot th" style="left:20%;top:78%;background:#7a5cff"></span></div>
+ <div class="card2"><b>Drag me with three fingers.</b><p style="margin:6px 0 0">Select this sentence, scroll this card, pinch the picture. Gestures here behave exactly as in other apps.</p></div></div>
+ <div class="log">${LOGROWS.map(l=>`<div><span>${esc(l[0])}</span><span class="${l[2]?"m":"x"}">${esc(l[1])}</span></div>`).join("")}</div></div>`:""}`;
+ document.getElementById("modes").innerHTML=MODES.map(m=>`<button aria-pressed="${S.mode==m[0]}" data-mode="${m[0]}">${m[1]}</button>`).join("");
+ drawStatic();
+}
+function setMode(m){S.mode=m;S.sheet=m=="try";S.warn={};
+ if(m=="conflict"){S.tab="gest";S.preview="swipe4-up";S.warn["gestures.mission_control"]="Set to four fingers because Three finger drag uses three."}
+ if(m=="cap")S.tab="point";render()}
+function change(k,v){V[k]=v;delete S.warn[k];
+ const three=["gestures.swipe_between_desktops","gestures.mission_control","gestures.app_expose"];
+ if(val("dragging.style")==1){three.forEach(x=>{if(V[x]==1){V[x]=2;S.warn[x]="Set to four fingers because Three finger drag uses three."}});
+  if(V["gestures.swipe_between_pages"]>=2){V["gestures.swipe_between_pages"]=1;S.warn["gestures.swipe_between_pages"]="Set to two fingers because Three finger drag uses three."}}
+ render()}
+win.addEventListener("click",e=>{const b=e.target.closest("button");if(!b)return;
+ if(b.dataset.tab){S.tab=b.dataset.tab;render()}
+ else if(b.dataset.k&&b.classList.contains("sw"))change(b.dataset.k,b.getAttribute("aria-checked")!="true");
+ else if("fine" in b.dataset){S.fine[S.tab]=!S.fine[S.tab];render()}
+ else if("try" in b.dataset){S.sheet=true;render()}
+ else if("done" in b.dataset){S.sheet=false;if(S.mode=="try")S.mode="normal";render()}
+ else if("start" in b.dataset)setMode("normal")});
+win.addEventListener("change",e=>{const k=e.target.dataset.k;if(!k)return;const v=e.target.type=="range"||e.target.tagName=="SELECT"||e.target.type=="number"?+e.target.value:e.target.value;
+ if(e.target.type=="range"){V[k]=v;return}change(k,v)});
+win.addEventListener("mouseover",e=>{const r=e.target.closest(".row");if(r&&r.dataset.p&&r.dataset.p!=S.preview){S.preview=r.dataset.p;document.querySelectorAll("#pane .row").forEach(x=>x.classList.toggle("hl",x.dataset.p==S.preview));drawStatic()}});
+win.addEventListener("focusin",e=>{const r=e.target.closest(".row");if(r&&r.dataset.p){S.preview=r.dataset.p;drawStatic()}});
+document.getElementById("modes").addEventListener("click",e=>{const b=e.target.closest("button");if(b)setMode(b.dataset.mode)});
+document.getElementById("annot").addEventListener("change",e=>{S.annot=e.target.checked;render()});
+const tray=document.getElementById("tray"),menu=document.getElementById("menu");
+tray.addEventListener("click",()=>{menu.hidden=!menu.hidden;tray.setAttribute("aria-expanded",!menu.hidden)});
+const reduce=matchMedia("(prefers-reduced-motion: reduce)").matches;
+function drawStatic(){const c=document.getElementById("cap2");if(c)c.textContent=(P[S.preview]||[0,0,0,0,0,0,"Hover an option to see the gesture"])[6];frame(reduce?0:performance.now())}
+function frame(now){const pad=document.getElementById("pad");if(!pad)return;
+ const p=P[S.preview]||[0,0,0,0,0,0,""],[n,dx,dy,sp,rot,taps,,edge,thumb]=p,W=220,H=150;
+ const t=(now%2400)/2400,k=Math.min(Math.max((t-.15)/.6,0),1),e=k*k*(3-2*k);
+ const alpha=taps?((t*taps*2)%1<.5?1:.35):1,a=rot*e*Math.PI/180,gap=.12*(1+sp*e),bx=edge?.92:.5;
+ let h="";for(let i=0;i<n;i++){const o=i-(n-1)/2;const fx=bx+o*gap*Math.cos(a)+dx*e,fy=.4+o*gap*Math.sin(a)+dy*e;h+=`<span class="dot" style="left:${W*fx-9}px;top:${H*fy-9}px;opacity:${alpha}"></span>`}
+ if(thumb)h+=`<span class="dot th" style="left:${W*.3-11-sp*e*20}px;top:${H*.82-11}px"></span>`;pad.innerHTML=h}
+const loop=now=>{frame(now);requestAnimationFrame(loop)};if(!reduce)requestAnimationFrame(loop);
+const TOK=[["Window surface (mica)","#f3f3f3","#202020","Palette.background"],["Card / pad","#fbfbfb","#2b2b2b","Palette.alternate-background"],["Divider","#e5e5e5","#3a3a3a","Palette.border"],["Text","#1a1a1a","#f3f3f3","Palette.foreground"],["Secondary text","#5d5d5d","#c5c5c5","foreground at 60 %"],["Accent","#005fb8","#60cdff","Palette.accent-background (follows Windows accent)"],["Note","#9d5d00","#fce100","Row warning line"],["Thumb contact","#7a5cff","#7a5cff","TouchpadLive kind 1"]];
+document.getElementById("tok").innerHTML=TOK.map(r=>`<tr><td data-l="Token">${r[0]}</td><td data-l="Light"><span class="sw2" style="background:${r[1]}"></span>${r[1]}</td><td data-l="Dark"><span class="sw2" style="background:${r[2]}"></span>${r[2]}</td><td data-l="Used for">${r[3]}</td></tr>`).join("");
+const COMP=[["Row, Disclosure, Heading","ui/components/row.slint","One option; Fine tuning expander; section label","done"],["Toggle, Choice, TickSlider, Number","ui/panes/common.slint","Controls that call Bridge.edited()","done"],["GesturePreview","ui/components/preview.slint + src/previews.rs","Animated pad for the hovered row","done"],["TouchpadLive","ui/components/preview.slint","Live contacts in Try it","done"],["GestureLog","ui/components/gesture_log.slint","Recognized gestures and their actions","done"],["Header, StatusBar, Sandbox","ui/app.slint","Window chrome, agent status, Try it sheet","done"],["BindingPicker","ui/panes/gestures.slint","Action dropdown per gesture","done"],["Bridge","ui/bridge.slint","Every property and callback Rust sees","done"],["View-model","src/vm.rs","Settings ⇄ Bridge, option tables","done"],["Dragging style cards","ui/panes/dragging.slint","Three illustrated cards instead of a dropdown","P6"],["ShortcutRecorder","—","Capture a chord for Custom… and the pause shortcut","P3"],["Try it playground","ui/app.slint","Draggable card, scrollable text, zoomable image","P3"],["Devices and app rules editors","ui/panes/general.slint","Rename, per-device speed, per-app overrides","P5"],["Fluent strings","i18n/*.ftl","Five languages","P6"]];
+document.getElementById("comp").innerHTML=COMP.map(r=>`<tr><td data-l="Component">${r[0]}</td><td data-l="File"><code>${r[1]}</code></td><td data-l="Purpose">${r[2]}</td><td data-l="Status"><span class="tag${r[3]=="done"?" d":""}">${r[3]=="done"?"in skeleton":"to build "+r[3]}</span></td></tr>`).join("");
+render();
+}
+</script>
+</body>
+</html>

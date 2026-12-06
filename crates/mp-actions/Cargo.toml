@@ -1,0 +1,13 @@
+[package]
+name = "mp-actions"
+description = "GestureEvent × Settings → OutputCommand: bindings, app rules, key chords, transfer curves"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+mp-core.workspace = true
+mp-config.workspace = true
+mp-engine.workspace = true
+thiserror.workspace = true
+log.workspace = true

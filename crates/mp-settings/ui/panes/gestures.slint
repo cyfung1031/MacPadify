@@ -1,0 +1,106 @@
+// More Gestures — SETTINGS_SPEC.md §4 and §6 (action pickers).
+import { Bridge } from "../bridge.slint";
+import { ComboBox, ScrollView, VerticalBox } from "std-widgets.slint";
+import { Row, Disclosure, Heading } from "../components/row.slint";
+import { Toggle, Choice, TickSlider, Number } from "common.slint";
+
+component BindingPicker inherits ComboBox {
+    in property <string> binding-key;
+    model: Bridge.action-options;
+    min-width: 220px;
+    selected => { Bridge.set-binding(root.binding-key, self.current-index); }
+}
+
+export component GesturesPane inherits ScrollView {
+    VerticalBox {
+        alignment: start;
+        Row {
+            title: "Swipe between pages";
+            key: "gestures.swipe_between_pages";
+            preview: "swipe2-h";
+            Choice { model: Bridge.page-swipe-options; current-index <=> Bridge.swipe-between-pages; }
+        }
+        Row {
+            title: "Swipe between desktops";
+            subtitle: "Swipe left or right";
+            key: "gestures.swipe_between_desktops";
+            preview: "swipe4-h";
+            Choice { model: Bridge.finger-options; current-index <=> Bridge.swipe-between-desktops; }
+        }
+        Row {
+            title: "Notification Center";
+            subtitle: "Swipe left from the right edge with two fingers";
+            key: "gestures.notification_center";
+            preview: "edge-right";
+            Toggle { checked <=> Bridge.notification-center; }
+        }
+        Row {
+            title: "Mission Control";
+            subtitle: "Swipe up — opens Task View";
+            key: "gestures.mission_control";
+            preview: "swipe4-up";
+            Choice { model: Bridge.finger-options; current-index <=> Bridge.mission-control; }
+        }
+        Row {
+            title: "App Exposé";
+            subtitle: "Swipe down";
+            key: "gestures.app_expose";
+            preview: "swipe4-down";
+            Choice { model: Bridge.finger-options; current-index <=> Bridge.app-expose; }
+        }
+        Row {
+            title: "Launchpad";
+            subtitle: "Pinch with thumb and three fingers — opens Start";
+            key: "gestures.launchpad";
+            preview: "thumb-pinch-in";
+            Toggle { checked <=> Bridge.launchpad; }
+        }
+        Row {
+            title: "Show Desktop";
+            subtitle: "Spread with thumb and three fingers";
+            key: "gestures.show_desktop";
+            preview: "thumb-spread";
+            Toggle { checked <=> Bridge.show-desktop; }
+        }
+
+        Heading { text: "ACTIONS"; }
+        for b in Bridge.bindings: Row {
+            title: b.title;
+            key: "bindings." + b.key;
+            BindingPicker { binding-key: b.key; current-index: b.action; }
+        }
+
+        Disclosure {
+            for b in Bridge.extra-bindings: Row {
+                title: b.title;
+                key: "bindings." + b.key;
+                BindingPicker { binding-key: b.key; current-index: b.action; }
+            }
+            Row {
+                title: "Swipe distance (mm)";
+                key: "advanced.swipe_min_distance_mm";
+                TickSlider { low: "3"; high: "50"; minimum: 3; maximum: 50; value <=> Bridge.swipe-min-distance-mm; }
+            }
+            Row {
+                title: "Direction strictness";
+                key: "advanced.swipe_direction_ratio";
+                TickSlider { low: "Loose"; high: "Strict"; minimum: 1; maximum: 5; value <=> Bridge.swipe-direction-ratio; }
+            }
+            Row {
+                title: "Edge zone (mm)";
+                key: "advanced.edge_zone_mm";
+                TickSlider { low: "1"; high: "20"; minimum: 1; maximum: 20; value <=> Bridge.edge-zone-mm; }
+            }
+            Row {
+                title: "Thumb zone (mm)";
+                key: "advanced.thumb_zone_mm";
+                TickSlider { low: "0"; high: "40"; minimum: 0; maximum: 40; value <=> Bridge.thumb-zone-mm; }
+            }
+            Row {
+                title: "Cooldown between gestures (ms)";
+                key: "advanced.gesture_cooldown_ms";
+                Number { minimum: 0; maximum: 2000; value <=> Bridge.gesture-cooldown-ms; }
+            }
+        }
+    }
+}

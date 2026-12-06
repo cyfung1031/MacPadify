@@ -1,0 +1,124 @@
+// Settings window (`macpadify --settings`) — UI_DESIGN.md §2.
+import { Bridge, BindingRow, LiveContact, LogRow, PreviewSpec } from "bridge.slint";
+import { Button, ComboBox, Palette, Switch, TabWidget, VerticalBox, HorizontalBox, CheckBox } from "std-widgets.slint";
+import { GesturePreview, TouchpadLive } from "components/preview.slint";
+import { GestureLog } from "components/gesture_log.slint";
+import { PointClickPane } from "panes/point_click.slint";
+import { ScrollZoomPane } from "panes/scroll_zoom.slint";
+import { GesturesPane } from "panes/gestures.slint";
+import { DraggingPane } from "panes/dragging.slint";
+import { GeneralPane } from "panes/general.slint";
+
+export { Bridge, BindingRow, LiveContact, LogRow, PreviewSpec }
+
+component Header inherits HorizontalBox {
+    alignment: space-between;
+    Text {
+        text: "MacPadify";
+        font-size: 20px;
+        font-weight: 600;
+        vertical-alignment: center;
+    }
+    HorizontalLayout {
+        spacing: 16px;
+        alignment: end;
+        ComboBox {
+            model: Bridge.devices;
+            current-index <=> Bridge.device-index;
+            min-width: 200px;
+            selected => { Bridge.set-device(self.current-index); }
+        }
+        Switch {
+            text: Bridge.enabled ? "On" : "Off";
+            checked <=> Bridge.enabled;
+            toggled => { Bridge.edited(); }
+        }
+    }
+}
+
+component StatusBar inherits HorizontalBox {
+    Text {
+        text: !Bridge.connected ? "MacPadify isn't running" : Bridge.status-text;
+        font-size: 12px;
+        vertical-alignment: center;
+        color: Palette.foreground.with-alpha(0.7);
+    }
+    if !Bridge.connected: Button { text: "Start"; clicked => { Bridge.start-agent(); } }
+    HorizontalLayout {
+        alignment: end;
+        spacing: 8px;
+        Button {
+            text: "Try it";
+            enabled: Bridge.connected;
+            clicked => { Bridge.open-sandbox(true); }
+        }
+    }
+}
+
+// Try-it sheet — UI_DESIGN.md §5.
+component Sandbox inherits Rectangle {
+    background: Palette.background;
+    VerticalBox {
+        HorizontalLayout {
+            alignment: space-between;
+            Text { text: "Try it"; font-size: 20px; font-weight: 600; }
+            HorizontalLayout {
+                spacing: 12px;
+                CheckBox {
+                    text: "Perform system actions";
+                    checked <=> Bridge.sandbox-perform-system;
+                    toggled => { Bridge.open-sandbox(true); }
+                }
+                Button { text: "Done"; clicked => { Bridge.open-sandbox(false); } }
+            }
+        }
+        HorizontalLayout {
+            spacing: 16px;
+            TouchpadLive { min-width: 280px; min-height: 190px; }
+            // TODO [P3]: draggable card, selectable paragraph, scrollable text, zoomable image.
+            Rectangle {
+                border-radius: 12px;
+                border-width: 1px;
+                border-color: Palette.border;
+                Text {
+                    text: "Drag me with three fingers, select this text, scroll, pinch.";
+                    wrap: word-wrap;
+                }
+            }
+        }
+        GestureLog { min-height: 160px; }
+    }
+}
+
+export component AppWindow inherits Window {
+    title: "MacPadify";
+    preferred-width: 820px;
+    preferred-height: 600px;
+    min-width: 720px;
+    min-height: 520px;
+
+    VerticalLayout {
+        Header { }
+        HorizontalLayout {
+            TabWidget {
+                horizontal-stretch: 1;
+                Tab { title: "Point & Click"; PointClickPane { } }
+                Tab { title: "Scroll & Zoom"; ScrollZoomPane { } }
+                Tab { title: "More Gestures"; GesturesPane { } }
+                Tab { title: "Dragging"; DraggingPane { } }
+                Tab { title: "General"; GeneralPane { } }
+            }
+            VerticalBox {
+                width: 260px;
+                alignment: center;
+                GesturePreview { spec: Bridge.preview-spec(Bridge.preview); }
+            }
+        }
+        StatusBar { }
+    }
+
+    if Bridge.sandbox-open: Sandbox {
+        width: parent.width;
+        height: parent.height;
+    }
+}

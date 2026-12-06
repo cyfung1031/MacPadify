@@ -1,0 +1,133 @@
+//! Settings compiled into engine units once per settings change (GESTURE_ENGINE.md §7).
+//! The engine never reads `mp_config::Settings` directly.
+
+use mp_config::{DragStyle, Engine as EngineKind, FingerChoice, LookUp, Momentum, PageSwipe, PalmRejection, SecondaryClick, Settings};
+use mp_core::{DeviceInfo, Micros, Vec2};
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct EngineConfig {
+    pub pad_size_mm: Vec2,
+
+    // Tracker
+    pub settle: Micros,
+    pub palm_rejection: PalmRejection,
+    pub thumb_zone_mm: f32,
+
+    // Recognizer enables (a disabled recognizer is never constructed)
+    pub pointer: bool,
+    pub tap_three_finger: bool,
+    pub tap_four_finger: bool,
+    pub smart_zoom: bool,
+    pub secondary_click_bottom_left: bool,
+    pub middle_click_three: bool,
+    pub force_click_look_up: bool,
+    pub scroll: bool,
+    pub pinch: bool,
+    pub rotate: bool,
+    pub page_swipe_two: bool,
+    pub page_swipe_three: bool,
+    /// Finger counts on which `Swipe` listens (3 and/or 4).
+    pub swipe_fingers: Vec<u8>,
+    pub edge_swipe: bool,
+    pub thumb_pinch: bool,
+    pub three_finger_drag: bool,
+
+    // Thresholds
+    pub tap_max_duration: Micros,
+    pub tap_max_travel_mm: f32,
+    pub double_tap_window: Micros,
+    pub swipe_min_distance_mm: f32,
+    pub swipe_direction_ratio: f32,
+    pub edge_zone_mm: f32,
+    pub pinch_min_scale: f32,
+    pub rotate_min_deg: f32,
+    pub cooldown: Micros,
+    /// Momentum decay time constant; `None` = momentum off.
+    pub momentum_tau: Option<Micros>,
+
+    // Three-finger drag
+    pub drag_start_mm: f32,
+    pub drag_release_delay: Micros,
+    pub drag_continue_with_two: bool,
+    pub drag_max_jump_mm: f32,
+}
+
+impl EngineConfig {
+    pub fn compile(s: &Settings, device: &DeviceInfo) -> EngineConfig {
+        let a = &s.advanced;
+        let g = &s.gestures;
+        let mut swipe_fingers: Vec<u8> = [g.swipe_between_desktops, g.mission_control, g.app_expose]
+            .into_iter()
+            .filter_map(FingerChoice::fingers)
+            .collect();
+        if matches!(g.swipe_between_pages, PageSwipe::Three | PageSwipe::TwoOrThree) {
+            swipe_fingers.push(3);
+        }
+        swipe_fingers.sort_unstable();
+        swipe_fingers.dedup();
+
+        let macpadify_scroll = s.scroll_zoom.scroll_engine == EngineKind::Macpadify;
+        let look_up_tap = s.point_click.look_up == LookUp::ThreeFingerTap;
+
+        EngineConfig {
+            pad_size_mm: device.size_mm(),
+            settle: Micros::from_ms(a.finger_settle_ms.into()),
+            palm_rejection: a.palm_rejection,
+            thumb_zone_mm: a.thumb_zone_mm,
+
+            pointer: s.point_click.pointer_engine == EngineKind::Macpadify,
+            tap_three_finger: look_up_tap || s.bindings.tap_three != mp_config::Action::None,
+            tap_four_finger: s.bindings.tap_four != mp_config::Action::None,
+            smart_zoom: s.scroll_zoom.smart_zoom,
+            secondary_click_bottom_left: s.point_click.secondary_click == SecondaryClick::BottomLeft,
+            middle_click_three: s.bindings.click_three != mp_config::Action::None,
+            force_click_look_up: s.point_click.look_up == LookUp::ForceClick,
+            scroll: macpadify_scroll,
+            pinch: macpadify_scroll && s.scroll_zoom.zoom_in_out,
+            rotate: s.scroll_zoom.rotate,
+            page_swipe_two: macpadify_scroll
+                && matches!(g.swipe_between_pages, PageSwipe::TwoFingerScroll | PageSwipe::TwoOrThree),
+            page_swipe_three: matches!(g.swipe_between_pages, PageSwipe::Three | PageSwipe::TwoOrThree),
+            swipe_fingers,
+            edge_swipe: g.notification_center,
+            thumb_pinch: g.launchpad || g.show_desktop,
+            three_finger_drag: s.dragging.style == DragStyle::ThreeFinger,
+
+            tap_max_duration: Micros::from_ms(a.tap_max_duration_ms.into()),
+            tap_max_travel_mm: a.tap_max_travel_mm,
+            double_tap_window: Micros::from_ms(a.double_tap_window_ms.into()),
+            swipe_min_distance_mm: a.swipe_min_distance_mm,
+            swipe_direction_ratio: a.swipe_direction_ratio,
+            edge_zone_mm: a.edge_zone_mm,
+            pinch_min_scale: a.pinch_min_scale,
+            rotate_min_deg: a.rotate_min_deg,
+            cooldown: Micros::from_ms(a.gesture_cooldown_ms.into()),
+            momentum_tau: match s.scroll_zoom.momentum {
+                Momentum::Off => None,
+                Momentum::Short => Some(Micros::from_ms(120)),
+                Momentum::Natural => Some(Micros::from_ms(325)),
+                Momentum::Long => Some(Micros::from_ms(600)),
+            },
+
+            drag_start_mm: s.dragging.start_distance_mm,
+            drag_release_delay: Micros::from_ms(s.dragging.release_delay_ms.into()),
+            drag_continue_with_two: s.dragging.continue_with_two_fingers,
+            drag_max_jump_mm: s.dragging.max_jump_mm,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_compile_to_macos_like_set() {
+        let c = EngineConfig::compile(&Settings::default(), &DeviceInfo::mock());
+        assert!(c.three_finger_drag);
+        assert_eq!(c.swipe_fingers, vec![4]);
+        assert!(c.tap_three_finger, "look up via three-finger tap is the macOS default");
+        assert!(!c.scroll && !c.pointer, "Windows owns pointer and scroll by default");
+        assert!(c.edge_swipe && c.thumb_pinch);
+    }
+}

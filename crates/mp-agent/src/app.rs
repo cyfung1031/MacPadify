@@ -1,0 +1,453 @@
+//! Main thread: owns settings (single writer), clients, status; routes everything via channels.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use crossbeam_channel::{bounded, unbounded, Receiver, RecvTimeoutError, Sender, TrySendError};
+use mp_config::{normalize, KeyChord, Paths, Settings, SettingsStore, SystemPlan, Warning};
+use mp_core::{DeviceInfo, OutputCommand};
+use mp_ipc::{AgentState, AgentStatus, AgentToUi, Capabilities, UiToAgent, PROTOCOL_VERSION};
+use mp_platform::{
+    Autostart, AutostartMode, Elevation, Hotkeys, Platform, SingleInstance, SuppressPolicy, Suppressor,
+    SystemTouchpad, Tray, TrayCommand,
+};
+
+use crate::engine_thread::EngineThread;
+use crate::msg::{AgentMsg, ClientId, EngineCtl};
+use crate::system::Originals;
+
+/// Bursts of edits (a slider drag) become one disk write.
+const SAVE_DEBOUNCE: Duration = Duration::from_millis(500);
+/// Per-client outgoing queue. Streaming messages (frames, gestures) are dropped when it is full;
+/// a client that cannot take a control message is disconnected and reconnects to a fresh `Welcome`.
+pub(crate) const CLIENT_QUEUE: usize = 64;
+/// Engine → output thread. Backpressure instead of unbounded growth if `SendInput` stalls.
+const OUTPUT_QUEUE: usize = 256;
+
+struct Client {
+    tx: Sender<AgentToUi>,
+    /// Sent `Hello`, i.e. a settings window (a one-shot launcher never does).
+    window: bool,
+    frames: bool,
+    gestures: bool,
+}
+
+/// What was last pushed to the OS, so an edit only touches the parts it changed
+/// (no registry writes or hook reinstalls while a slider is dragged).
+#[derive(Clone, PartialEq)]
+struct Applied {
+    plan: SystemPlan,
+    autostart: AutostartMode,
+    hotkey: Option<KeyChord>,
+    tray: bool,
+    policy: SuppressPolicy,
+    enabled: bool,
+}
+
+pub struct App {
+    store: SettingsStore,
+    originals: Originals,
+    settings: Arc<Settings>,
+    warnings: Vec<Warning>,
+    devices: Vec<DeviceInfo>,
+    status: AgentStatus,
+    capabilities: Capabilities,
+    clients: HashMap<ClientId, Client>,
+    engine: Sender<EngineCtl>,
+    /// Engine first, then output: joined in that order so the final release-all is sent.
+    threads: Vec<JoinHandle<()>>,
+    applied: Option<Applied>,
+    save_due: Option<Instant>,
+    system_touchpad: Box<dyn SystemTouchpad>,
+    autostart: Box<dyn Autostart>,
+    elevation: Box<dyn Elevation>,
+    suppressor: Box<dyn Suppressor>,
+    hotkeys: Box<dyn Hotkeys>,
+    tray: Box<dyn Tray>,
+    input: Option<Box<dyn mp_platform::InputHandle>>,
+    /// Holds the single-instance mutex for the life of the process.
+    _instance: Box<dyn SingleInstance>,
+}
+
+impl App {
+    /// Wire every thread (ARCHITECTURE.md §2). The caller has already claimed the instance.
+    /// Returns the app and the channel it drains.
+    pub fn start(platform: Platform, paths: Paths) -> Result<(App, Receiver<AgentMsg>), String> {
+        let Platform {
+            input,
+            mut output,
+            suppressor,
+            system_touchpad,
+            autostart,
+            elevation,
+            foreground,
+            displays,
+            hotkeys,
+            instance,
+            tray_factory,
+        } = platform;
+
+        let store = SettingsStore::new(paths.settings());
+        // A read-only or broken data folder must not stop gestures: run on defaults in memory.
+        let (settings, warnings) = store.load().unwrap_or_else(|e| {
+            log::error!("cannot load settings ({e}); using defaults");
+            let mut s = Settings::default();
+            let mut w = normalize(&mut s);
+            w.push(Warning { key: "general".into(), message_id: "warn-settings-unwritable".into() });
+            (s, w)
+        });
+        let settings = Arc::new(settings);
+        let (agent_tx, agent_rx) = unbounded::<AgentMsg>();
+
+        // output thread: ends (after releasing every button) when the engine thread drops its sender
+        let (out_tx, out_rx) = bounded::<Vec<OutputCommand>>(OUTPUT_QUEUE);
+        let output_thread = std::thread::Builder::new()
+            .name("output".into())
+            .spawn(move || {
+                mp_platform::perf::boost_current_thread();
+                for cmds in out_rx {
+                    if let Err(e) = output.send(&cmds) {
+                        log::warn!("output failed: {e}");
+                    }
+                }
+                let _ = output.release_all();
+            })
+            .map_err(|e| e.to_string())?;
+
+        // input + engine threads
+        let (in_tx, in_rx) = bounded(256);
+        let input_handle = input.start(in_tx).map_err(|e| e.to_string())?;
+        let (ctl_tx, ctl_rx) = unbounded();
+        let engine_thread =
+            EngineThread::spawn(settings.clone(), in_rx, ctl_rx, out_tx, agent_tx.clone(), foreground, displays);
+
+        // ipc + tray
+        crate::ipc_server::spawn(agent_tx.clone()).map_err(|e| format!("ipc: {e}"))?;
+        let (tray_tx, tray_rx) = unbounded::<TrayCommand>();
+        let tray = tray_factory(tray_tx).map_err(|e| e.to_string())?;
+        let fwd = agent_tx;
+        std::thread::spawn(move || {
+            for c in tray_rx {
+                if fwd.send(AgentMsg::Tray(c)).is_err() {
+                    break;
+                }
+            }
+        });
+
+        let capabilities = system_touchpad
+            .capabilities()
+            .map(|c| Capabilities { haptics: c.haptics, click_force: c.click_force, live_system_settings: c.live_apply })
+            .unwrap_or_default();
+        let status = AgentStatus {
+            paused: !settings.general.enabled,
+            touchpad_present: false,
+            elevated: elevation.is_elevated(),
+            hook_active: false,
+            version: env!("CARGO_PKG_VERSION").into(),
+        };
+        let mut app = App {
+            store,
+            originals: Originals::load(&paths),
+            settings,
+            warnings,
+            devices: Vec::new(),
+            status,
+            capabilities,
+            clients: HashMap::new(),
+            engine: ctl_tx,
+            threads: vec![engine_thread, output_thread],
+            applied: None,
+            save_due: None,
+            system_touchpad,
+            autostart,
+            elevation,
+            suppressor,
+            hotkeys,
+            tray,
+            input: Some(input_handle),
+            _instance: instance,
+        };
+        app.apply_side_effects();
+        Ok((app, agent_rx))
+    }
+
+    pub fn run(mut self, rx: Receiver<AgentMsg>) {
+        loop {
+            let msg = match self.save_due {
+                Some(due) => match rx.recv_timeout(due.saturating_duration_since(Instant::now())) {
+                    Ok(m) => m,
+                    Err(RecvTimeoutError::Timeout) => {
+                        self.flush_save();
+                        continue;
+                    }
+                    Err(RecvTimeoutError::Disconnected) => break,
+                },
+                None => match rx.recv() {
+                    Ok(m) => m,
+                    Err(_) => break,
+                },
+            };
+            if !self.on_msg(msg) {
+                break;
+            }
+        }
+        self.shutdown();
+    }
+
+    /// Returns false when the agent should quit.
+    fn on_msg(&mut self, msg: AgentMsg) -> bool {
+        match msg {
+            AgentMsg::ClientConnected { client, tx } => {
+                self.clients.insert(client, Client { tx, window: false, frames: false, gestures: false });
+            }
+            AgentMsg::ClientGone { client } => {
+                self.clients.remove(&client);
+                self.update_tees();
+            }
+            AgentMsg::Ui { client, msg } => return self.on_ui(client, msg),
+            AgentMsg::Tray(cmd) => return self.on_tray(cmd),
+            AgentMsg::Devices(devices) => {
+                self.status.touchpad_present = !devices.is_empty();
+                self.devices = devices.clone();
+                self.broadcast(|_| Some(AgentToUi::Devices { devices: devices.clone() }));
+                self.broadcast_status();
+            }
+            AgentMsg::Frame(frame) => {
+                self.broadcast(|c| c.frames.then(|| AgentToUi::Frame { frame: frame.clone() }))
+            }
+            AgentMsg::Gesture(entry) => {
+                self.broadcast(|c| c.gestures.then(|| AgentToUi::Gesture { entry: entry.clone() }))
+            }
+            AgentMsg::EnginePanicked(detail) => self.broadcast(|_| {
+                Some(AgentToUi::Error { message_id: "err-engine-recovered".into(), detail: detail.clone() })
+            }),
+        }
+        true
+    }
+
+    fn on_tray(&mut self, cmd: TrayCommand) -> bool {
+        match cmd {
+            TrayCommand::OpenSettings => self.open_settings(),
+            TrayCommand::TogglePaused => self.set_paused(!self.status.paused),
+            TrayCommand::Quit | TrayCommand::EndSession => return false,
+            // Nothing may stay pressed across a lock screen or sleep; pads re-enumerate on resume.
+            TrayCommand::SessionLocked | TrayCommand::Suspend | TrayCommand::Resume => {
+                let _ = self.engine.send(EngineCtl::Reset);
+            }
+            TrayCommand::SessionUnlocked => {}
+        }
+        true
+    }
+
+    /// Returns false when the agent should quit.
+    fn on_ui(&mut self, client: ClientId, msg: UiToAgent) -> bool {
+        match msg {
+            UiToAgent::Hello { protocol } => {
+                if let Some(c) = self.clients.get_mut(&client) {
+                    c.window = true;
+                }
+                let reply = if protocol == PROTOCOL_VERSION {
+                    AgentToUi::Welcome { protocol: PROTOCOL_VERSION, state: Box::new(self.state()) }
+                } else {
+                    AgentToUi::Error { message_id: "err-protocol-mismatch".into(), detail: format!("agent {PROTOCOL_VERSION}, ui {protocol}") }
+                };
+                self.send(client, reply);
+            }
+            UiToAgent::SetSettings { settings } => self.set_settings(*settings),
+            UiToAgent::SubscribeFrames { enabled } => {
+                if let Some(c) = self.clients.get_mut(&client) {
+                    c.frames = enabled;
+                }
+                self.update_tees();
+            }
+            UiToAgent::SubscribeGestures { enabled } => {
+                if let Some(c) = self.clients.get_mut(&client) {
+                    c.gestures = enabled;
+                }
+                self.update_tees();
+            }
+            UiToAgent::SetSandbox { enabled, perform_system_actions } => {
+                let _ = self.engine.send(EngineCtl::Sandbox { enabled, perform_system_actions });
+            }
+            UiToAgent::SetPaused { paused } => self.set_paused(paused),
+            UiToAgent::SetWorkWithAdminApps { enabled } => {
+                let arg = if enabled { "--apply-elevation=on" } else { "--apply-elevation=off" };
+                if let Err(e) = self.elevation.relaunch_elevated(&[arg]) {
+                    self.send(client, AgentToUi::Error { message_id: "err-elevation".into(), detail: e.to_string() });
+                }
+            }
+            UiToAgent::Record { .. } => self.not_yet(client, "[P2] recording raw reports to .mprec"),
+            UiToAgent::OpenLogsFolder => self.not_yet(client, "[P2] open logs folder"),
+            UiToAgent::OpenSettings => self.open_settings(),
+            UiToAgent::Quit => return false,
+        }
+        true
+    }
+
+    /// One settings window per session: focus the open one, else start one.
+    fn open_settings(&mut self) {
+        let windows: Vec<ClientId> = self.clients.iter().filter(|(_, c)| c.window).map(|(id, _)| *id).collect();
+        if windows.is_empty() {
+            crate::launch_settings_ui();
+        }
+        for id in windows {
+            self.send(id, AgentToUi::Activate);
+        }
+    }
+
+    fn set_settings(&mut self, mut s: Settings) {
+        self.warnings = normalize(&mut s);
+        self.settings = Arc::new(s);
+        self.save_due = Some(Instant::now() + SAVE_DEBOUNCE);
+        let _ = self.engine.send(EngineCtl::Settings(self.settings.clone()));
+        self.apply_side_effects();
+        let settings = Box::new((*self.settings).clone());
+        let warnings = self.warnings.clone();
+        self.broadcast(|_| Some(AgentToUi::SettingsApplied { settings: settings.clone(), warnings: warnings.clone() }));
+    }
+
+    fn flush_save(&mut self) {
+        if self.save_due.take().is_none() {
+            return;
+        }
+        if let Err(e) = self.store.save(&self.settings) {
+            log::error!("saving settings failed: {e}");
+            let detail = e.to_string();
+            self.broadcast(|_| Some(AgentToUi::Error { message_id: "err-settings-save".into(), detail: detail.clone() }));
+        }
+    }
+
+    /// Push settings into the OS-facing pieces, only where they changed. Failures are logged,
+    /// never fatal. The first call always runs (it also repairs a moved portable exe's autostart).
+    fn apply_side_effects(&mut self) {
+        let g = &self.settings.general;
+        let want = Applied {
+            plan: SystemPlan::from_settings(&self.settings),
+            autostart: match (g.launch_at_login, g.work_with_admin_apps) {
+                (false, _) => AutostartMode::Off,
+                (true, false) => AutostartMode::User,
+                (true, true) => AutostartMode::Elevated,
+            },
+            hotkey: g.pause_hotkey.clone(),
+            tray: g.show_tray_icon,
+            policy: crate::suppress_policy(&self.settings),
+            enabled: g.enabled,
+        };
+        let prev = self.applied.take();
+        let changed = |f: fn(&Applied, &Applied) -> bool| prev.as_ref().is_none_or(|p| f(p, &want));
+
+        if changed(|p, w| p.plan != w.plan) {
+            if let Err(e) = self.originals.apply_plan(self.system_touchpad.as_mut(), &want.plan) {
+                log::warn!("applying Windows touchpad settings failed: {e}");
+            }
+        }
+        if changed(|p, w| p.autostart != w.autostart) && self.autostart.mode().ok() != Some(want.autostart) {
+            if let Err(e) = self.autostart.set_mode(want.autostart) {
+                log::warn!("autostart: {e}");
+            }
+        }
+        if changed(|p, w| p.hotkey != w.hotkey) {
+            if let Err(e) = self.hotkeys.set_pause_hotkey(want.hotkey.as_ref()) {
+                log::warn!("pause hotkey: {e}");
+            }
+        }
+        if changed(|p, w| p.tray != w.tray) {
+            if let Err(e) = self.tray.show(want.tray) {
+                log::warn!("tray: {e}");
+            }
+        }
+        if changed(|p, w| p.policy != w.policy) {
+            if let Err(e) = self.suppressor.set_policy(want.policy) {
+                log::warn!("suppressor: {e} (falls back to Windows engines, SETTINGS_SPEC.md §9.5)");
+            }
+            self.status.hook_active = self.suppressor.is_active();
+        }
+        let enabled_changed = changed(|p, w| p.enabled != w.enabled);
+        let enabled = want.enabled;
+        self.applied = Some(want);
+        if enabled_changed {
+            self.set_paused(!enabled);
+        }
+    }
+
+    fn set_paused(&mut self, paused: bool) {
+        self.status.paused = paused;
+        let _ = self.engine.send(EngineCtl::Paused(paused));
+        let _ = self.tray.set_paused(paused);
+        self.broadcast_status();
+    }
+
+    fn update_tees(&mut self) {
+        let frames = self.clients.values().any(|c| c.frames);
+        let gestures = self.clients.values().any(|c| c.gestures);
+        let _ = self.engine.send(EngineCtl::TeeFrames(frames));
+        let _ = self.engine.send(EngineCtl::TeeGestures(gestures));
+    }
+
+    fn state(&self) -> AgentState {
+        AgentState {
+            settings: (*self.settings).clone(),
+            warnings: self.warnings.clone(),
+            devices: self.devices.clone(),
+            status: self.status.clone(),
+            capabilities: self.capabilities,
+        }
+    }
+
+    fn send(&mut self, client: ClientId, msg: AgentToUi) {
+        let full = match self.clients.get(&client) {
+            Some(c) => matches!(c.tx.try_send(msg), Err(TrySendError::Full(_))),
+            None => false,
+        };
+        if full {
+            log::warn!("ipc client {client} is not reading; disconnecting it");
+            self.clients.remove(&client);
+        }
+    }
+
+    fn broadcast(&mut self, f: impl Fn(&Client) -> Option<AgentToUi>) {
+        let mut stuck = Vec::new();
+        for (id, c) in &self.clients {
+            let Some(msg) = f(c) else { continue };
+            let streaming = matches!(msg, AgentToUi::Frame { .. } | AgentToUi::Gesture { .. });
+            if let Err(TrySendError::Full(_)) = c.tx.try_send(msg) {
+                if !streaming {
+                    stuck.push(*id);
+                }
+            }
+        }
+        for id in stuck {
+            log::warn!("ipc client {id} is not reading; disconnecting it");
+            self.clients.remove(&id);
+        }
+    }
+
+    fn broadcast_status(&mut self) {
+        let status = self.status.clone();
+        self.broadcast(|_| Some(AgentToUi::Status { status: status.clone() }));
+    }
+
+    fn not_yet(&mut self, client: ClientId, what: &str) {
+        log::warn!("not implemented yet: {what}");
+        self.send(client, AgentToUi::Error { message_id: "err-not-implemented".into(), detail: what.into() });
+    }
+
+    /// Persist, stop input, let the engine and output threads finish (the output thread's final
+    /// `release_all` is the stuck-button guard), then restore Windows gestures if configured.
+    fn shutdown(mut self) {
+        self.flush_save();
+        self.input = None;
+        let _ = self.engine.send(EngineCtl::Shutdown);
+        for t in self.threads.drain(..) {
+            let _ = t.join();
+        }
+        if self.settings.general.restore_windows_gestures_on_exit {
+            log::info!("restoring original Windows touchpad settings");
+            self.originals.restore(self.system_touchpad.as_mut());
+        }
+        let _ = self.suppressor.set_policy(SuppressPolicy::default());
+        let _ = self.tray.show(false);
+    }
+}

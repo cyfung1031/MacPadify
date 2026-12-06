@@ -1,0 +1,71 @@
+# MacPadify — Testing (including developing without Windows)
+
+## 1. What runs where
+
+| Crate | macOS/Linux | Windows |
+|---|---|---|
+| mp-core, mp-config, mp-engine, mp-actions, mp-ipc | build + test | build + test |
+| mp-platform (mock) | build + test | build + test |
+| mp-platform (windows) | `cargo check --target x86_64-pc-windows-msvc` only | build + test |
+| mp-agent | runs with mock platform (scripted input, logged output) | real |
+| mp-settings | runs, connects to mock agent over local socket | real |
+| macpadify (bin) | `macpadify --mock` = agent + settings window; lifecycle commands | real |
+| mp-replay | full | full (+ `record`) |
+
+Commands:
+
+```bash
+cargo test --workspace
+cargo check --workspace --target x86_64-pc-windows-msvc
+MACPADIFY_CONFIG_DIR=/tmp/tf cargo run -p macpadify -- --mock --script fixtures/demo.mprec --loop
+MACPADIFY_CONFIG_DIR=/tmp/tf cargo run -p macpadify -- --mock --background   # agent only
+cargo run -p macpadify -- --settings                           # a second window against it
+cargo run -p mp-replay -- run fixtures/three_finger_drag_basic.mprec
+```
+
+Lifecycle checks that run on macOS with the mock (no Windows needed):
+- a second `macpadify --mock --background` exits 0 while the first keeps running;
+- `macpadify --uninstall` makes the running agent quit cleanly (log shows `ReleaseAll`, then
+  restore and tray removal) and exits 0;
+- with a `MacPadifyData` folder next to the binary, `settings.toml` and `logs/` land there.
+
+## 6. Release checks (Windows CI, P6)
+
+- `cargo build --release -p macpadify` for `x86_64-pc-windows-msvc` and
+  `aarch64-pc-windows-msvc`; fail if `macpadify.exe` exceeds the budget in ARCHITECTURE.md §11.
+- `dumpbin /dependents macpadify.exe` lists only system DLLs: no `VCRUNTIME140.dll` and no
+  `opengl32.dll`.
+- Run from a fresh VM with no runtimes installed, from a read-only folder (defaults + warning),
+  and from a folder with `MacPadifyData` (nothing written to %APPDATA%).
+- Soak test: 24 h of the replay script in a loop; private bytes flat; no handle growth.
+
+## 2. Recording format `.mprec` (JSON Lines, `mp-core/src/record.rs`)
+
+```
+{"mprec":1,"device":{...DeviceInfo...},"created":"2026-12-06T10:00:00Z","note":"..."}
+{"device":1,"t":1203,"scan_time":12,"contact_count":2,"contacts":[{"id":0,"x":412,"y":233,"tip":true,"confidence":true,"width":null,"height":null},…],"button":false}
+...
+```
+Raw (pre-assembler) reports are stored so the assembler is covered by replay too.
+
+## 3. Golden tests
+
+`mp-engine/tests/replay.rs` (to create in P2, once fixtures exist) iterates `fixtures/*.mprec`; for each, runs
+assembler → engine → mapper with `fixtures/<name>.settings.toml` (or defaults) and compares
+the event+command stream to `fixtures/<name>.events` (one `Debug` line per event).
+`MP_BLESS=1 cargo test` rewrites goldens; review diffs in PRs.
+
+Fixtures to record on hardware first (ROADMAP phase 2):
+`tap1`, `tap2`, `tap3`, `twofinger_doubletap`, `scroll_v_fling`, `pinch_in_out`,
+`three_finger_drag_basic`, `three_finger_drag_lift_replace`, `three_finger_drag_to_two`,
+`swipe4_up/down/left/right`, `edge_right`, `thumb_pinch_in/out`, `palm_while_typing`,
+`hybrid_mode_device` (a pad that sends partial reports).
+
+## 4. Synthetic fixtures
+
+Until real recordings exist, `mp-engine/src/testkit.rs` generates frames:
+`Script::new(dev).down(3, at).move_all(dx, dy, over_ms).up_all()` → `Vec<Frame>`.
+
+## 5. Manual acceptance on Windows (checklist in ROADMAP per phase)
+Each phase lists observable checks (e.g. "drag a window by its title bar with 3 fingers,
+including MacPadify's own settings window").

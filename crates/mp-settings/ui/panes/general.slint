@@ -1,0 +1,86 @@
+// General — SETTINGS_SPEC.md §1, §7 and diagnostics.
+import { Bridge } from "../bridge.slint";
+import { Button, LineEdit, ScrollView, VerticalBox } from "std-widgets.slint";
+import { Row, Disclosure, Heading } from "../components/row.slint";
+import { Toggle, Choice } from "common.slint";
+
+export component GeneralPane inherits ScrollView {
+    VerticalBox {
+        alignment: start;
+        Row {
+            title: "Launch at login";
+            key: "general.launch_at_login";
+            Toggle { checked <=> Bridge.launch-at-login; }
+        }
+        Row {
+            title: "Work with administrator apps";
+            subtitle: "Needs one administrator approval";
+            key: "general.work_with_admin_apps";
+            Toggle { checked <=> Bridge.work-with-admin-apps; }
+        }
+        Row {
+            title: "Manage Windows gestures";
+            subtitle: "Turn off Windows gestures that conflict with MacPadify";
+            key: "general.manage_windows_gestures";
+            Toggle { checked <=> Bridge.manage-windows-gestures; }
+        }
+        Row {
+            title: "Restore Windows gestures on exit";
+            key: "general.restore_windows_gestures_on_exit";
+            Toggle { checked <=> Bridge.restore-windows-gestures-on-exit; }
+        }
+        Row {
+            title: "Show icon in the taskbar tray";
+            key: "general.show_tray_icon";
+            Toggle { checked <=> Bridge.show-tray-icon; }
+        }
+        Row {
+            title: "Pause shortcut";
+            key: "general.pause_hotkey";
+            // TODO [P3]: ShortcutRecorder component (UI_DESIGN.md §4).
+            LineEdit {
+                width: 220px;
+                text <=> Bridge.pause-hotkey;
+                accepted => { Bridge.edited(); }
+            }
+        }
+        Row {
+            title: "Language";
+            key: "general.language";
+            LineEdit {
+                width: 220px;
+                text <=> Bridge.language;
+                accepted => { Bridge.edited(); }
+            }
+        }
+
+        Heading { text: "DEVICES"; }
+        // TODO [P5]: per-device rename / enable / speed overrides (SETTINGS_SPEC.md §7).
+        for d[i] in Bridge.devices: Row {
+            title: d;
+            key: "devices";
+        }
+
+        Heading { text: "APP RULES"; }
+        // TODO [P5]: list + add/remove app rules (SETTINGS_SPEC.md §7).
+        Row { title: "Per-app overrides"; subtitle: "Coming soon"; }
+
+        Disclosure {
+            title: "Diagnostics";
+            Row {
+                title: "Log level";
+                key: "general.log_level";
+                Choice { model: Bridge.log-level-options; current-index <=> Bridge.log-level; }
+            }
+            Row {
+                title: "Logs";
+                Button { text: "Open folder"; clicked => { Bridge.open-logs(); } }
+            }
+            Row {
+                title: "Record a gesture";
+                subtitle: "Saves a .mprec file for bug reports";
+                Button { text: "Record"; clicked => { Bridge.record(true); } }
+            }
+        }
+    }
+}

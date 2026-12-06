@@ -1,0 +1,153 @@
+//! Agent mode of `macpadify.exe` — ARCHITECTURE.md §2. Entry points are called by
+//! `crates/macpadify/src/main.rs`, which parses the command line.
+
+mod app;
+mod engine_thread;
+mod ipc_server;
+mod msg;
+mod system;
+
+use std::time::{Duration, Instant};
+
+use mp_config::{Engine, Paths, SecondaryClick, Settings};
+use mp_ipc::{write_message, UiToAgent};
+use mp_platform::mock::MockOptions;
+use mp_platform::{AutostartMode, InstanceRole, SuppressPolicy};
+
+pub struct AgentOptions {
+    pub mock: MockOptions,
+    /// Open the settings window once running (plain double-click start); autostart passes false.
+    pub open_settings: bool,
+    /// Restarted after a crash: wait for the dying instance to release the mutex.
+    pub wait_for_previous: bool,
+}
+
+/// Run the agent until Quit / sign-out. Returns the process exit code.
+pub fn run(opts: AgentOptions, paths: Paths) -> i32 {
+    mp_platform::perf::init_process();
+    log::info!("MacPadify {} data folder {} (portable: {})", env!("CARGO_PKG_VERSION"), paths.root.display(), paths.portable);
+    let mut platform = mp_platform::current(&opts.mock);
+    let wait = if opts.wait_for_previous { Duration::from_secs(5) } else { Duration::ZERO };
+    match claim(platform.instance.as_mut(), wait) {
+        Ok(InstanceRole::Primary) => {}
+        Ok(InstanceRole::Secondary) => {
+            // WINDOWS_INTEGRATION.md §7: the running agent shows its window instead.
+            if opts.open_settings {
+                send_to_running_agent(UiToAgent::OpenSettings);
+            }
+            return 0;
+        }
+        Err(e) => {
+            log::error!("{e}");
+            return 1;
+        }
+    }
+    match app::App::start(platform, paths) {
+        Ok((app, rx)) => {
+            if opts.open_settings {
+                launch_settings_ui();
+            }
+            app.run(rx);
+            0
+        }
+        Err(e) => {
+            log::error!("agent failed to start: {e}");
+            1
+        }
+    }
+}
+
+/// Claim the agent role, retrying for up to `wait` while another instance holds it.
+fn claim(instance: &mut dyn mp_platform::SingleInstance, wait: Duration) -> mp_platform::Result<InstanceRole> {
+    let deadline = Instant::now() + wait;
+    loop {
+        match instance.claim()? {
+            InstanceRole::Secondary if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(200)),
+            role => return Ok(role),
+        }
+    }
+}
+
+/// `macpadify --restore-windows`: stop a running agent, put Windows touchpad settings back.
+pub fn restore_windows(paths: &Paths) -> i32 {
+    let Some(mut platform) = take_over() else { return 1 };
+    system::Originals::load(paths).restore(platform.system_touchpad.as_mut());
+    0
+}
+
+/// `macpadify --uninstall`: the portable app's uninstaller. Removes autostart and the elevated
+/// logon task and restores Windows settings; the user then deletes the exe (and data folder).
+pub fn uninstall(paths: &Paths) -> i32 {
+    let Some(mut platform) = take_over() else { return 1 };
+    system::Originals::load(paths).restore(platform.system_touchpad.as_mut());
+    if let Err(e) = platform.autostart.set_mode(AutostartMode::Off) {
+        log::error!("removing autostart failed: {e}");
+        return 1;
+    }
+    0
+}
+
+/// `macpadify --apply-elevation=on|off`, started elevated through UAC by the agent.
+pub fn apply_elevation(on: bool) -> i32 {
+    todo!("[P4] --apply-elevation={on}: set Autostart Elevated/User, start agent via task, exit")
+}
+
+/// Ask a running agent to quit and wait until this process can claim the agent role.
+fn take_over() -> Option<mp_platform::Platform> {
+    let mut platform = mp_platform::current(&MockOptions::default());
+    match platform.instance.claim() {
+        Ok(InstanceRole::Primary) => return Some(platform),
+        Ok(InstanceRole::Secondary) => send_to_running_agent(UiToAgent::Quit),
+        Err(e) => {
+            log::error!("{e}");
+            return None;
+        }
+    }
+    match claim(platform.instance.as_mut(), Duration::from_secs(5)) {
+        Ok(InstanceRole::Primary) => Some(platform),
+        Ok(InstanceRole::Secondary) => {
+            log::error!("the running MacPadify agent did not quit");
+            None
+        }
+        Err(e) => {
+            log::error!("{e}");
+            None
+        }
+    }
+}
+
+fn send_to_running_agent(msg: UiToAgent) {
+    let name = mp_platform::ipc::endpoint_name();
+    match mp_platform::ipc::connect(&name) {
+        Ok(mut s) => {
+            if let Err(e) = write_message(&mut s, &msg) {
+                log::warn!("cannot reach the running agent: {e}");
+            }
+        }
+        Err(e) => log::warn!("cannot reach the running agent: {e}"),
+    }
+}
+
+/// Start the settings window: this same executable with `--settings`.
+pub fn launch_settings_ui() {
+    match std::env::current_exe() {
+        Ok(exe) => {
+            if let Err(e) = std::process::Command::new(&exe).arg("--settings").spawn() {
+                log::error!("cannot start {} --settings: {e}", exe.display());
+            }
+        }
+        Err(e) => log::error!("cannot locate own executable: {e}"),
+    }
+}
+
+/// Which OS mouse events must be swallowed for the current settings (SETTINGS_SPEC.md §9).
+pub fn suppress_policy(s: &Settings) -> SuppressPolicy {
+    if !s.general.enabled {
+        return SuppressPolicy::default();
+    }
+    SuppressPolicy {
+        pointer_motion: s.point_click.pointer_engine == Engine::Macpadify,
+        wheel: s.scroll_zoom.scroll_engine == Engine::Macpadify,
+        bottom_left_click: s.point_click.secondary_click == SecondaryClick::BottomLeft,
+    }
+}

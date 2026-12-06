@@ -1,0 +1,22 @@
+[package]
+name = "macpadify"
+description = "macpadify.exe: the single portable executable (agent, settings UI and maintenance commands)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+build = "build.rs"
+
+[[bin]]
+name = "macpadify"
+path = "src/main.rs"
+
+[dependencies]
+mp-config.workspace = true
+mp-platform.workspace = true
+mp-agent.workspace = true
+mp-settings.workspace = true
+log.workspace = true
+
+[build-dependencies]
+embed-manifest.workspace = true

@@ -1,0 +1,42 @@
+[package]
+name = "mp-platform"
+description = "OS boundary: traits + Windows implementation + mock implementation (docs/ARCHITECTURE.md §6)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+mp-core.workspace = true
+mp-config.workspace = true
+thiserror.workspace = true
+log.workspace = true
+crossbeam-channel.workspace = true
+
+[dev-dependencies]
+mp-ipc.workspace = true
+
+[target.'cfg(windows)'.dependencies.windows]
+version = "0.61"
+features = [
+    "Win32_Foundation",
+    "Win32_Devices_HumanInterfaceDevice",   # HidP_* (rawinput.rs)
+    "Win32_UI_Input",                       # Raw Input (rawinput.rs)
+    "Win32_UI_Input_KeyboardAndMouse",      # SendInput (sendinput.rs)
+    "Win32_UI_WindowsAndMessaging",         # message-only window, hooks, SPI, tray menu
+    "Win32_UI_Shell",                       # Shell_NotifyIconW, ShellExecuteExW
+    "Win32_UI_HiDpi",                       # GetDpiForMonitor
+    "Win32_Graphics_Gdi",                   # MonitorFromPoint
+    "Win32_System_Registry",                # PrecisionTouchPad, Run key
+    "Win32_System_Threading",               # mutex, process image name
+    "Win32_System_LibraryLoader",           # GetModuleHandleW
+    "Win32_System_Com",                     # Task Scheduler
+    "Win32_System_TaskScheduler",           # elevated logon task
+    "Win32_System_Performance",             # QueryPerformanceCounter timestamps
+    "Win32_Security",                       # token elevation, pipe ACL
+    "Win32_Security_Authorization",         # pipe security descriptor from SDDL (pipe.rs)
+    "Win32_System_Pipes",                   # CreateNamedPipeW / ConnectNamedPipe (pipe.rs)
+    "Win32_Storage_FileSystem",             # pipe client CreateFileW, FlushFileBuffers
+    "Win32_System_RemoteDesktop",           # ProcessIdToSessionId, WTSRegisterSessionNotification
+    "Win32_System_Power",                   # RegisterSuspendResumeNotification
+    "Win32_Media",                          # timeBeginPeriod / timeEndPeriod (perf.rs)
+]

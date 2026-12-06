@@ -1,0 +1,387 @@
+//! View-model: Settings ⇄ `Bridge` properties. Option tables here are the single source of
+//! truth for dropdown order (the markup only shows the labels Rust gives it).
+
+use slint::{ModelRc, SharedString, VecModel};
+use mp_config::*;
+
+use crate::{BindingRow, Bridge};
+
+// ───────────────────────────── option tables ─────────────────────────────
+
+pub const LOOK_UP: &[(&str, LookUp)] =
+    &[("Off", LookUp::Off), ("Tap with three fingers", LookUp::ThreeFingerTap), ("Force click with one finger", LookUp::ForceClick)];
+pub const SECONDARY_CLICK: &[(&str, SecondaryClick)] = &[
+    ("Off", SecondaryClick::Off),
+    ("Click or tap with two fingers", SecondaryClick::TwoFinger),
+    ("Click in bottom right corner", SecondaryClick::BottomRight),
+    ("Click in bottom left corner", SecondaryClick::BottomLeft),
+];
+pub const ENGINE: &[(&str, Engine)] = &[("Windows", Engine::Windows), ("MacPadify", Engine::Macpadify)];
+pub const PRESSURE: &[(&str, ClickPressure)] =
+    &[("Light", ClickPressure::Light), ("Medium", ClickPressure::Medium), ("Firm", ClickPressure::Firm)];
+pub const MOMENTUM: &[(&str, Momentum)] =
+    &[("Off", Momentum::Off), ("Short", Momentum::Short), ("Natural", Momentum::Natural), ("Long", Momentum::Long)];
+pub const PAGE_SWIPE: &[(&str, PageSwipe)] = &[
+    ("Off", PageSwipe::Off),
+    ("Scroll left or right with two fingers", PageSwipe::TwoFingerScroll),
+    ("Swipe with three fingers", PageSwipe::Three),
+    ("Swipe with two or three fingers", PageSwipe::TwoOrThree),
+];
+pub const FINGERS: &[(&str, FingerChoice)] =
+    &[("Off", FingerChoice::Off), ("Swipe with three fingers", FingerChoice::Three), ("Swipe with four fingers", FingerChoice::Four)];
+pub const DRAG_STYLE: &[(&str, DragStyle)] = &[
+    ("Off", DragStyle::Off),
+    ("Three finger drag", DragStyle::ThreeFinger),
+    ("Double-tap and drag", DragStyle::DoubleTap),
+    ("Double-tap and drag with drag lock", DragStyle::DoubleTapLock),
+];
+pub const DRAG_BUTTON: &[(&str, MouseButton)] =
+    &[("Primary", MouseButton::Left), ("Secondary", MouseButton::Right), ("Middle", MouseButton::Middle)];
+pub const PALM: &[(&str, PalmRejection)] =
+    &[("Off", PalmRejection::Off), ("Normal", PalmRejection::Normal), ("Strict", PalmRejection::Strict)];
+pub const LOG_LEVEL: &[(&str, LogLevel)] = &[
+    ("Off", LogLevel::Off),
+    ("Errors", LogLevel::Error),
+    ("Warnings", LogLevel::Warn),
+    ("Info", LogLevel::Info),
+    ("Debug", LogLevel::Debug),
+    ("Trace", LogLevel::Trace),
+];
+
+/// (binding key, row title). Main rows first; `EXTRA_BINDINGS` go under Fine tuning.
+pub const MAIN_BINDINGS: &[(&str, &str)] = &[
+    ("look_up", "Look up"),
+    ("smart_zoom", "Smart zoom"),
+    ("swipe_pages_right", "Swipe pages right"),
+    ("swipe_pages_left", "Swipe pages left"),
+    ("desktops_left", "Swipe desktops left"),
+    ("desktops_right", "Swipe desktops right"),
+    ("notification_center", "Notification Center"),
+    ("mission_control", "Mission Control"),
+    ("app_expose", "App Exposé"),
+    ("launchpad", "Launchpad"),
+    ("show_desktop", "Show Desktop"),
+];
+pub const EXTRA_BINDINGS: &[(&str, &str)] = &[
+    ("tap_three", "Three-finger tap"),
+    ("tap_four", "Four-finger tap"),
+    ("click_three", "Three-finger click"),
+    ("rotate_cw", "Rotate clockwise"),
+    ("rotate_ccw", "Rotate counter-clockwise"),
+    ("swipe_up_three", "Three-finger swipe up"),
+    ("swipe_down_three", "Three-finger swipe down"),
+    ("swipe_left_three", "Three-finger swipe left"),
+    ("swipe_right_three", "Three-finger swipe right"),
+    ("swipe_up_four", "Four-finger swipe up"),
+    ("swipe_down_four", "Four-finger swipe down"),
+    ("swipe_left_four", "Four-finger swipe left"),
+    ("swipe_right_four", "Four-finger swipe right"),
+];
+
+pub fn index_of<T: PartialEq>(table: &[(&str, T)], v: &T) -> i32 {
+    table.iter().position(|(_, x)| x == v).unwrap_or(0) as i32
+}
+
+pub fn value_at<T: Copy>(table: &[(&str, T)], i: i32, fallback: T) -> T {
+    usize::try_from(i).ok().and_then(|i| table.get(i)).map(|(_, v)| *v).unwrap_or(fallback)
+}
+
+fn labels<T>(table: &[(&str, T)]) -> ModelRc<SharedString> {
+    ModelRc::new(VecModel::from(table.iter().map(|(l, _)| SharedString::from(*l)).collect::<Vec<_>>()))
+}
+
+// ───────────────────────────── actions ─────────────────────────────
+
+/// Picker entries: "None", every SystemAction, then "Custom…" (keys/mouse/launch; edited by
+/// the ShortcutRecorder / app picker, TODO [P3]).
+pub fn action_labels() -> Vec<String> {
+    let mut v = vec!["None".to_string()];
+    v.extend(SystemAction::ALL.iter().map(|a| system_action_label(*a)));
+    v.push("Custom…".into());
+    v
+}
+
+pub fn system_action_label(a: SystemAction) -> String {
+    let name = format!("{a:?}");
+    let mut out = String::new();
+    for (i, ch) in name.chars().enumerate() {
+        if i > 0 && ch.is_uppercase() {
+            out.push(' ');
+        }
+        out.push(ch);
+    }
+    match a.chord() {
+        Some(chord) => format!("{out} ({chord})"),
+        None => out,
+    }
+}
+
+pub fn action_index(a: &Action) -> i32 {
+    match a {
+        Action::None => 0,
+        Action::System { name } => SystemAction::ALL.iter().position(|x| x == name).map_or(0, |i| i as i32 + 1),
+        _ => SystemAction::ALL.len() as i32 + 1,
+    }
+}
+
+/// `None` when "Custom…" was picked: the caller keeps the existing custom action.
+pub fn action_from_index(i: i32) -> Option<Action> {
+    match i {
+        0 => Some(Action::None),
+        i if i >= 1 && (i as usize) <= SystemAction::ALL.len() => Some(Action::system(SystemAction::ALL[i as usize - 1])),
+        _ => None,
+    }
+}
+
+pub fn binding_mut<'a>(b: &'a mut Bindings, key: &str) -> Option<&'a mut Action> {
+    Some(match key {
+        "look_up" => &mut b.look_up,
+        "smart_zoom" => &mut b.smart_zoom,
+        "rotate_cw" => &mut b.rotate_cw,
+        "rotate_ccw" => &mut b.rotate_ccw,
+        "swipe_pages_left" => &mut b.swipe_pages_left,
+        "swipe_pages_right" => &mut b.swipe_pages_right,
+        "desktops_left" => &mut b.desktops_left,
+        "desktops_right" => &mut b.desktops_right,
+        "notification_center" => &mut b.notification_center,
+        "mission_control" => &mut b.mission_control,
+        "app_expose" => &mut b.app_expose,
+        "launchpad" => &mut b.launchpad,
+        "show_desktop" => &mut b.show_desktop,
+        "tap_three" => &mut b.tap_three,
+        "tap_four" => &mut b.tap_four,
+        "click_three" => &mut b.click_three,
+        "swipe_up_three" => &mut b.swipe_up_three,
+        "swipe_down_three" => &mut b.swipe_down_three,
+        "swipe_left_three" => &mut b.swipe_left_three,
+        "swipe_right_three" => &mut b.swipe_right_three,
+        "swipe_up_four" => &mut b.swipe_up_four,
+        "swipe_down_four" => &mut b.swipe_down_four,
+        "swipe_left_four" => &mut b.swipe_left_four,
+        "swipe_right_four" => &mut b.swipe_right_four,
+        _ => return None,
+    })
+}
+
+fn binding_rows(s: &Settings, table: &[(&str, &str)]) -> ModelRc<BindingRow> {
+    let mut b = s.bindings.clone();
+    let rows: Vec<BindingRow> = table
+        .iter()
+        .map(|(key, title)| BindingRow {
+            key: (*key).into(),
+            title: (*title).into(),
+            action: binding_mut(&mut b, key).map_or(0, |a| action_index(a)),
+        })
+        .collect();
+    ModelRc::new(VecModel::from(rows))
+}
+
+// ───────────────────────────── warnings (i18n stub) ─────────────────────────────
+
+/// English text for warning message ids. TODO [P6]: Fluent files in i18n/.
+pub fn warning_text(message_id: &str) -> &'static str {
+    match message_id {
+        "warn-moved-to-four-fingers-drag" => "Set to four fingers because Three finger drag uses three.",
+        "warn-pages-two-fingers-drag" => "Set to two fingers because Three finger drag uses three.",
+        "warn-pages-conflict-desktops" => "Three-finger horizontal swipes switch desktops.",
+        "warn-settings-reset" => "Settings file was unreadable and has been reset.",
+        "warn-settings-unwritable" => "Settings can't be saved in the data folder. Changes last until MacPadify quits.",
+        _ => "",
+    }
+}
+
+// ───────────────────────────── Settings ⇄ Bridge ─────────────────────────────
+
+pub fn install_options(b: &Bridge) {
+    b.set_look_up_options(labels(LOOK_UP));
+    b.set_secondary_click_options(labels(SECONDARY_CLICK));
+    b.set_engine_options(labels(ENGINE));
+    b.set_pressure_options(labels(PRESSURE));
+    b.set_momentum_options(labels(MOMENTUM));
+    b.set_page_swipe_options(labels(PAGE_SWIPE));
+    b.set_finger_options(labels(FINGERS));
+    b.set_drag_style_options(labels(DRAG_STYLE));
+    b.set_drag_button_options(labels(DRAG_BUTTON));
+    b.set_palm_options(labels(PALM));
+    b.set_log_level_options(labels(LOG_LEVEL));
+    let actions: Vec<SharedString> = action_labels().into_iter().map(Into::into).collect();
+    b.set_action_options(ModelRc::new(VecModel::from(actions)));
+}
+
+pub fn write(b: &Bridge, s: &Settings) {
+    let g = &s.general;
+    b.set_enabled(g.enabled);
+    b.set_launch_at_login(g.launch_at_login);
+    b.set_work_with_admin_apps(g.work_with_admin_apps);
+    b.set_show_tray_icon(g.show_tray_icon);
+    b.set_language(g.language.as_str().into());
+    b.set_manage_windows_gestures(g.manage_windows_gestures);
+    b.set_restore_windows_gestures_on_exit(g.restore_windows_gestures_on_exit);
+    b.set_pause_hotkey(g.pause_hotkey.as_ref().map(|c| c.0.as_str()).unwrap_or("").into());
+    b.set_log_level(index_of(LOG_LEVEL, &g.log_level));
+
+    let p = &s.point_click;
+    b.set_tracking_speed(p.tracking_speed);
+    b.set_pointer_engine(index_of(ENGINE, &p.pointer_engine));
+    b.set_acceleration(p.acceleration);
+    b.set_click_pressure(index_of(PRESSURE, &p.click_pressure));
+    b.set_force_click_haptics(p.force_click_haptics);
+    b.set_haptic_intensity(p.haptic_intensity);
+    b.set_look_up(index_of(LOOK_UP, &p.look_up));
+    b.set_secondary_click(index_of(SECONDARY_CLICK, &p.secondary_click));
+    b.set_tap_to_click(p.tap_to_click);
+    b.set_ignore_when_mouse_present(p.ignore_when_mouse_present);
+
+    let z = &s.scroll_zoom;
+    b.set_natural_scrolling(z.natural_scrolling);
+    b.set_scroll_engine(index_of(ENGINE, &z.scroll_engine));
+    b.set_scroll_speed(z.scroll_speed);
+    b.set_momentum(index_of(MOMENTUM, &z.momentum));
+    b.set_zoom_in_out(z.zoom_in_out);
+    b.set_smart_zoom(z.smart_zoom);
+    b.set_rotate(z.rotate);
+
+    let ge = &s.gestures;
+    b.set_swipe_between_pages(index_of(PAGE_SWIPE, &ge.swipe_between_pages));
+    b.set_swipe_between_desktops(index_of(FINGERS, &ge.swipe_between_desktops));
+    b.set_notification_center(ge.notification_center);
+    b.set_mission_control(index_of(FINGERS, &ge.mission_control));
+    b.set_app_expose(index_of(FINGERS, &ge.app_expose));
+    b.set_launchpad(ge.launchpad);
+    b.set_show_desktop(ge.show_desktop);
+    b.set_bindings(binding_rows(s, MAIN_BINDINGS));
+    b.set_extra_bindings(binding_rows(s, EXTRA_BINDINGS));
+
+    let d = &s.dragging;
+    b.set_drag_style(index_of(DRAG_STYLE, &d.style));
+    b.set_drag_button(index_of(DRAG_BUTTON, &d.button));
+    b.set_release_delay_ms(d.release_delay_ms as i32);
+    b.set_drag_cursor_speed(d.cursor_speed);
+    b.set_drag_cursor_acceleration(d.cursor_acceleration);
+    b.set_drag_start_distance_mm(d.start_distance_mm);
+    b.set_drag_continue_with_two(d.continue_with_two_fingers);
+    b.set_drag_max_jump_mm(d.max_jump_mm);
+    b.set_drag_smoothing_frames(d.smoothing_frames.into());
+
+    let a = &s.advanced;
+    b.set_tap_max_duration_ms(a.tap_max_duration_ms as i32);
+    b.set_tap_max_travel_mm(a.tap_max_travel_mm);
+    b.set_double_tap_window_ms(a.double_tap_window_ms as i32);
+    b.set_finger_settle_ms(a.finger_settle_ms as i32);
+    b.set_swipe_min_distance_mm(a.swipe_min_distance_mm);
+    b.set_swipe_direction_ratio(a.swipe_direction_ratio);
+    b.set_edge_zone_mm(a.edge_zone_mm);
+    b.set_pinch_min_scale(a.pinch_min_scale);
+    b.set_rotate_min_deg(a.rotate_min_deg);
+    b.set_palm_rejection(index_of(PALM, &a.palm_rejection));
+    b.set_thumb_zone_mm(a.thumb_zone_mm);
+    b.set_gesture_cooldown_ms(a.gesture_cooldown_ms as i32);
+}
+
+/// Read every edited property on top of `base` (keeps fields the UI does not show:
+/// devices, app rules, custom actions).
+pub fn read(b: &Bridge, base: &Settings) -> Settings {
+    let mut s = base.clone();
+    let u = |v: i32| v.max(0) as u32;
+
+    let g = &mut s.general;
+    g.enabled = b.get_enabled();
+    g.launch_at_login = b.get_launch_at_login();
+    g.work_with_admin_apps = b.get_work_with_admin_apps();
+    g.show_tray_icon = b.get_show_tray_icon();
+    g.language = b.get_language().to_string();
+    g.manage_windows_gestures = b.get_manage_windows_gestures();
+    g.restore_windows_gestures_on_exit = b.get_restore_windows_gestures_on_exit();
+    let hotkey = b.get_pause_hotkey().trim().to_string();
+    g.pause_hotkey = (!hotkey.is_empty()).then(|| KeyChord(hotkey));
+    g.log_level = value_at(LOG_LEVEL, b.get_log_level(), g.log_level);
+
+    let p = &mut s.point_click;
+    p.tracking_speed = b.get_tracking_speed();
+    p.pointer_engine = value_at(ENGINE, b.get_pointer_engine(), p.pointer_engine);
+    p.acceleration = b.get_acceleration();
+    p.click_pressure = value_at(PRESSURE, b.get_click_pressure(), p.click_pressure);
+    p.force_click_haptics = b.get_force_click_haptics();
+    p.haptic_intensity = b.get_haptic_intensity();
+    p.look_up = value_at(LOOK_UP, b.get_look_up(), p.look_up);
+    p.secondary_click = value_at(SECONDARY_CLICK, b.get_secondary_click(), p.secondary_click);
+    p.tap_to_click = b.get_tap_to_click();
+    p.ignore_when_mouse_present = b.get_ignore_when_mouse_present();
+
+    let z = &mut s.scroll_zoom;
+    z.natural_scrolling = b.get_natural_scrolling();
+    z.scroll_engine = value_at(ENGINE, b.get_scroll_engine(), z.scroll_engine);
+    z.scroll_speed = b.get_scroll_speed();
+    z.momentum = value_at(MOMENTUM, b.get_momentum(), z.momentum);
+    z.zoom_in_out = b.get_zoom_in_out();
+    z.smart_zoom = b.get_smart_zoom();
+    z.rotate = b.get_rotate();
+
+    let ge = &mut s.gestures;
+    ge.swipe_between_pages = value_at(PAGE_SWIPE, b.get_swipe_between_pages(), ge.swipe_between_pages);
+    ge.swipe_between_desktops = value_at(FINGERS, b.get_swipe_between_desktops(), ge.swipe_between_desktops);
+    ge.notification_center = b.get_notification_center();
+    ge.mission_control = value_at(FINGERS, b.get_mission_control(), ge.mission_control);
+    ge.app_expose = value_at(FINGERS, b.get_app_expose(), ge.app_expose);
+    ge.launchpad = b.get_launchpad();
+    ge.show_desktop = b.get_show_desktop();
+
+    let d = &mut s.dragging;
+    d.style = value_at(DRAG_STYLE, b.get_drag_style(), d.style);
+    d.button = value_at(DRAG_BUTTON, b.get_drag_button(), d.button);
+    d.release_delay_ms = u(b.get_release_delay_ms());
+    d.cursor_speed = b.get_drag_cursor_speed();
+    d.cursor_acceleration = b.get_drag_cursor_acceleration();
+    d.start_distance_mm = b.get_drag_start_distance_mm();
+    d.continue_with_two_fingers = b.get_drag_continue_with_two();
+    d.max_jump_mm = b.get_drag_max_jump_mm();
+    d.smoothing_frames = b.get_drag_smoothing_frames().clamp(1, 10) as u8;
+
+    let a = &mut s.advanced;
+    a.tap_max_duration_ms = u(b.get_tap_max_duration_ms());
+    a.tap_max_travel_mm = b.get_tap_max_travel_mm();
+    a.double_tap_window_ms = u(b.get_double_tap_window_ms());
+    a.finger_settle_ms = u(b.get_finger_settle_ms());
+    a.swipe_min_distance_mm = b.get_swipe_min_distance_mm();
+    a.swipe_direction_ratio = b.get_swipe_direction_ratio();
+    a.edge_zone_mm = b.get_edge_zone_mm();
+    a.pinch_min_scale = b.get_pinch_min_scale();
+    a.rotate_min_deg = b.get_rotate_min_deg();
+    a.palm_rejection = value_at(PALM, b.get_palm_rejection(), a.palm_rejection);
+    a.thumb_zone_mm = b.get_thumb_zone_mm();
+    a.gesture_cooldown_ms = u(b.get_gesture_cooldown_ms());
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_binding_key_resolves() {
+        let mut b = Bindings::default();
+        for (key, _) in MAIN_BINDINGS.iter().chain(EXTRA_BINDINGS) {
+            assert!(binding_mut(&mut b, key).is_some(), "{key}");
+        }
+        assert_eq!(MAIN_BINDINGS.len() + EXTRA_BINDINGS.len(), 24, "one row per Bindings field");
+    }
+
+    #[test]
+    fn action_index_roundtrip() {
+        for &a in SystemAction::ALL {
+            let action = Action::system(a);
+            assert_eq!(action_from_index(action_index(&action)), Some(action));
+        }
+        assert_eq!(action_from_index(0), Some(Action::None));
+        let custom = Action::Keys { chord: KeyChord::new("Ctrl+K") };
+        assert_eq!(action_from_index(action_index(&custom)), None);
+        assert_eq!(action_labels().len(), SystemAction::ALL.len() + 2);
+    }
+
+    #[test]
+    fn option_tables_cover_defaults() {
+        let s = Settings::default();
+        assert_eq!(value_at(DRAG_STYLE, index_of(DRAG_STYLE, &s.dragging.style), DragStyle::Off), s.dragging.style);
+        assert_eq!(value_at(FINGERS, 99, FingerChoice::Four), FingerChoice::Four);
+    }
+}

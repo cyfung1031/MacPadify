@@ -1,0 +1,22 @@
+[package]
+name = "mp-settings"
+description = "Settings mode of macpadify.exe: Slint UI, client of the agent over mp-ipc (docs/UI_DESIGN.md)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+build = "build.rs"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+mp-core.workspace = true
+mp-config.workspace = true
+mp-ipc.workspace = true
+slint.workspace = true
+log.workspace = true
+mp-platform.workspace = true
+crossbeam-channel.workspace = true
+
+[build-dependencies]
+slint-build.workspace = true

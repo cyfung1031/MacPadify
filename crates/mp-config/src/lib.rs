@@ -1,0 +1,16 @@
+//! Settings: the single typed source of truth. Mirrors docs/SETTINGS_SPEC.md one-to-one.
+
+pub mod action;
+pub mod migrate;
+pub mod paths;
+pub mod schema;
+pub mod store;
+pub mod system_plan;
+pub mod validate;
+
+pub use action::{Action, KeyChord, MouseButton, MouseClickKind, SystemAction};
+pub use paths::{atomic_write, Paths};
+pub use schema::*;
+pub use store::{SettingsStore, StoreError};
+pub use system_plan::{SystemPlan, SystemTouchpadKey};
+pub use validate::{normalize, Warning};

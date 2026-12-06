@@ -1,0 +1,155 @@
+// The only contract between Rust (src/vm.rs) and the markup.
+// Rust writes every property from Settings and reads them back on `edited()`.
+// Choice indexes refer to the option lists Rust provides (single source of truth: vm.rs).
+
+export struct BindingRow {
+    key: string,          // Bindings field name, e.g. "mission_control"
+    title: string,
+    action: int,          // index into Bridge.action-options
+}
+
+export struct LiveContact {
+    x: float,             // 0..1 of pad width
+    y: float,             // 0..1 of pad height
+    size: float,          // 0..1 relative dot size
+    kind: int,            // 0 finger, 1 thumb, 2 palm
+}
+
+// Gesture preview keyframes (table lives in src/previews.rs). Motion in pad fractions.
+export struct PreviewSpec {
+    fingers: int,
+    thumb: bool,          // extra contact at the bottom (thumb gestures)
+    dx: float,
+    dy: float,
+    spread: float,        // +0.5 = fingers move 50 % apart, negative = pinch together
+    rotate: float,        // degrees over the loop
+    taps: int,            // 1 = tap, 2 = double tap, 0 = no tap
+    pressed: bool,        // physical click
+    from-right-edge: bool,
+    caption: string,
+}
+
+export struct LogRow {
+    gesture: string,
+    action: string,
+    skipped: bool,
+}
+
+export global Bridge {
+    // ── connection / status (StatusBar) ──
+    in property <bool> connected;
+    in property <bool> touchpad-present;
+    in property <bool> paused;
+    in property <bool> elevated;
+    in property <string> status-text;
+    in property <[string]> devices;
+    in-out property <int> device-index;
+
+    // ── capabilities (CAP rows) ──
+    in property <bool> cap-haptics;
+    in property <bool> cap-click-force;
+
+    // ── option lists (from vm.rs) ──
+    in property <[string]> look-up-options;
+    in property <[string]> secondary-click-options;
+    in property <[string]> engine-options;
+    in property <[string]> pressure-options;
+    in property <[string]> momentum-options;
+    in property <[string]> page-swipe-options;
+    in property <[string]> finger-options;
+    in property <[string]> drag-style-options;
+    in property <[string]> drag-button-options;
+    in property <[string]> palm-options;
+    in property <[string]> log-level-options;
+    in property <[string]> action-options;
+
+    // ── general ──
+    in-out property <bool> enabled;
+    in-out property <bool> launch-at-login;
+    in-out property <bool> work-with-admin-apps;
+    in-out property <bool> show-tray-icon;
+    in-out property <string> language;
+    in-out property <bool> manage-windows-gestures;
+    in-out property <bool> restore-windows-gestures-on-exit;
+    in-out property <string> pause-hotkey;
+    in-out property <int> log-level;
+
+    // ── point & click ──
+    in-out property <float> tracking-speed;
+    in-out property <int> pointer-engine;
+    in-out property <float> acceleration;
+    in-out property <int> click-pressure;
+    in-out property <bool> force-click-haptics;
+    in-out property <float> haptic-intensity;
+    in-out property <int> look-up;
+    in-out property <int> secondary-click;
+    in-out property <bool> tap-to-click;
+    in-out property <bool> ignore-when-mouse-present;
+
+    // ── scroll & zoom ──
+    in-out property <bool> natural-scrolling;
+    in-out property <int> scroll-engine;
+    in-out property <float> scroll-speed;
+    in-out property <int> momentum;
+    in-out property <bool> zoom-in-out;
+    in-out property <bool> smart-zoom;
+    in-out property <bool> rotate;
+
+    // ── more gestures ──
+    in-out property <int> swipe-between-pages;
+    in-out property <int> swipe-between-desktops;
+    in-out property <bool> notification-center;
+    in-out property <int> mission-control;
+    in-out property <int> app-expose;
+    in-out property <bool> launchpad;
+    in-out property <bool> show-desktop;
+    in property <[BindingRow]> bindings;        // the seven macOS gestures + look up / smart zoom
+    in property <[BindingRow]> extra-bindings;  // generic 3/4-finger swipes, taps, clicks (Fine tuning)
+
+    // ── dragging ──
+    in-out property <int> drag-style;
+    in-out property <int> drag-button;
+    in-out property <int> release-delay-ms;
+    in-out property <float> drag-cursor-speed;
+    in-out property <float> drag-cursor-acceleration;
+    in-out property <float> drag-start-distance-mm;
+    in-out property <bool> drag-continue-with-two;
+    in-out property <float> drag-max-jump-mm;
+    in-out property <int> drag-smoothing-frames;
+
+    // ── advanced (Fine tuning) ──
+    in-out property <int> tap-max-duration-ms;
+    in-out property <float> tap-max-travel-mm;
+    in-out property <int> double-tap-window-ms;
+    in-out property <int> finger-settle-ms;
+    in-out property <float> swipe-min-distance-mm;
+    in-out property <float> swipe-direction-ratio;
+    in-out property <float> edge-zone-mm;
+    in-out property <float> pinch-min-scale;
+    in-out property <float> rotate-min-deg;
+    in-out property <int> palm-rejection;
+    in-out property <float> thumb-zone-mm;
+    in-out property <int> gesture-cooldown-ms;
+
+    // ── warnings: Row calls warning-for(key, warnings-serial); bumping the serial re-evaluates ──
+    in property <int> warnings-serial;
+    pure callback warning-for(string, int) -> string;
+
+    // ── preview / try-it ──
+    in-out property <string> preview;          // preview id, UI_DESIGN.md §6
+    pure callback preview-spec(string) -> PreviewSpec;
+    in property <[LiveContact]> live-contacts;
+    in property <[LogRow]> gesture-log;
+    in-out property <bool> sandbox-open;
+    in-out property <bool> sandbox-perform-system;
+
+    // ── callbacks into Rust ──
+    callback edited();                          // any settings property changed
+    callback set-binding(string, int);          // key, action index
+    callback set-device(int);
+    callback open-sandbox(bool);
+    callback toggle-paused();
+    callback start-agent();
+    callback open-logs();
+    callback record(bool);
+}

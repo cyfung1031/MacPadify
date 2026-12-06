@@ -1,0 +1,145 @@
+# MacPadify — UI Design
+
+Toolkit: **Slint** (`crates/mp-settings/ui/*.slint`). Chosen because the UI is declarative
+markup separate from Rust logic (designers and agents can fill screens without touching
+logic), it renders natively on Windows without WebView/WinUI runtime, and it builds and runs
+on macOS for development.
+Renderer: Slint's **software renderer** only (`renderer-software` + winit). It is the
+smallest binary, has no GPU driver in the process (robust on ARM64, RDP and VMs), and
+redraws only damaged regions, which is plenty for a settings window. The window is
+`macpadify.exe --settings`, a separate process that exits when closed (ARCHITECTURE.md §2,
+§11).
+License note: Slint is GPLv3 or its free Royalty-Free license for desktop apps (attribution
+required). Fallback if that is unacceptable: `egui` (MIT/Apache) — the view-model layer in
+`src/vm.rs` is toolkit-agnostic so only `ui/` would be rewritten.
+
+**Visual reference:** [`ui-design.html`](ui-design.html) is an interactive mockup of this
+document (open it in any browser): every tab and row, the gesture preview, conflict notes,
+haptic-touchpad (CAP) rows, the offline state, the Try-it sheet and the tray menu, in light and
+dark. Its "Developer annotations" switch shows each row's settings key and Slint file, and it
+lists the colour tokens and component map. When this document and the mockup disagree, this
+document wins; update the mockup in the same change.
+
+## 1. Principles
+
+1. **macOS Trackpad pane, not a Windows settings app.** One window, tabs at top, a row per
+   option, an animated preview of the gesture on the right.
+2. **Plain language first, numbers second.** Rows say "Swipe between pages — Scroll left or
+   right with two fingers". Millimetres appear only under *Fine tuning*.
+3. **Everything is reachable, nothing is noisy.** Advanced knobs live behind a single
+   disclosure per tab; never on a separate "Advanced" app.
+4. **Changes apply instantly** (no Save button). Agent validates; conflicts show as one-line
+   notes under the row ("Set to four fingers because Three Finger Drag is on").
+5. **You can always test right here.** Gestures work in this window, and every tab has a
+   "Try it" area.
+
+## 2. Window
+
+- 820 × 600 logical px, min 720 × 520, Mica-like flat background, 8 px radius cards.
+- Light/dark follows Windows; accent = Windows accent color.
+- Font: Segoe UI Variable (fallback Segoe UI); 13 px body, 11 px captions, 20 px titles.
+
+```
+┌──────────────────────────────────────────────────────────────────────────┐
+│  ◉ MacPadify                     [Built-in Touchpad ▾]        [ On ●]    │  header
+├──────────────────────────────────────────────────────────────────────────┤
+│   Point & Click │ Scroll & Zoom │ More Gestures │ Dragging │ General      │  segmented tabs
+├───────────────────────────────────────────────┬──────────────────────────┤
+│ Look up & data detectors                      │                          │
+│   Tap with three fingers              [▾]     │     ┌────────────────┐   │
+│ ───────────────────────────────────────────── │     │  ●  ●  ●       │   │  preview: animated
+│ Secondary click                               │     │   (tap ripple) │   │  trackpad + fingers
+│   Click or tap with two fingers       [▾]     │     └────────────────┘   │  for hovered/focused row
+│ ───────────────────────────────────────────── │                          │
+│ Tap to click                                  │   "Tap with three        │
+│   Tap with one finger                 [ ●]    │    fingers to look up"   │
+│ ───────────────────────────────────────────── │                          │
+│ Tracking speed   Slow ├────●─────┤ Fast       │                          │
+│ Click            Light ├──●──┤ Firm   (CAP)   │                          │
+│ ▸ Fine tuning                                  │                          │
+├───────────────────────────────────────────────┴──────────────────────────┤
+│  ⓘ Windows 3-finger gestures are managed by MacPadify.   [Try it]  [?]   │  status bar
+└──────────────────────────────────────────────────────────────────────────┘
+```
+
+## 3. Tabs and rows (bind 1:1 to `SETTINGS_SPEC.md` keys)
+
+**Point & Click**: Look up & data detectors (dropdown + action), Secondary click (dropdown),
+Tap to click (toggle), Tracking speed (slider 10 ticks), Click pressure (slider 3 stops, CAP),
+Force Click & haptic feedback (toggle, CAP), Haptic intensity (CAP), ▸ Fine tuning: Pointer
+engine (Windows / MacPadify), Acceleration, Ignore when a mouse is connected, tap timings.
+
+**Scroll & Zoom**: Natural scrolling, Zoom in or out, Smart zoom, Rotate,
+▸ Fine tuning: Scroll engine (Windows / MacPadify), Scrolling speed, Momentum
+(Off/Short/Natural/Long), pinch/rotate thresholds.
+
+**More Gestures**: Swipe between pages, Swipe between desktops, Notification Center, Mission
+Control (Task View), App Exposé, Launchpad (Start), Show Desktop. Each row: dropdown/toggle +
+a small "Action: Task View ▾" link that opens the action picker (bindings).
+▸ Fine tuning: swipe distance, direction ratio, edge zone, cooldown, extra gestures
+(4-finger tap, 3-finger click …).
+
+**Dragging**: Dragging style (Off / Three Finger Drag / Double-tap drag / Double-tap with
+drag lock) shown as 3 illustrated cards, Drag button, Release delay ("Keep holding for …"),
+Drag speed, Drag acceleration, Continue with two fingers, ▸ Fine tuning: start distance,
+max jump, smoothing.
+
+**General**: Enabled, Launch at login, Work with administrator apps (shows UAC shield),
+Manage Windows gestures, Restore on exit, Tray icon, Language, Pause shortcut, Devices list
+(rename, enable, per-device speed), App rules list (add process, disable / override actions),
+Diagnostics: open logs folder, record a gesture (writes `.mprec`), version.
+
+## 4. Components
+
+Files: `ui/components/row.slint` (Row, Disclosure, Heading), `ui/panes/common.slint`
+(Toggle, Choice, TickSlider, Number), `ui/components/preview.slint` (GesturePreview,
+TouchpadLive), `ui/components/gesture_log.slint`, `ui/app.slint` (Header, StatusBar, Sandbox),
+`ui/panes/gestures.slint` (BindingPicker = ActionPicker v0). ShortcutRecorder is TODO [P3].
+
+| Component | Purpose |
+|---|---|
+| `Row` | title, subtitle, trailing control slot, warning line, hover → preview id |
+| `Toggle` | macOS-style switch |
+| `Choice` | dropdown with optional per-item illustration id |
+| `TickSlider` | slider with labelled ends and n ticks |
+| `Disclosure` | "▸ Fine tuning" expander |
+| `GesturePreview` | animated trackpad: draws finger dots from a `PreviewScript` (keyframes) |
+| `ActionPicker` | popup: system actions grouped, "Keyboard shortcut…", "Open app…", "None" |
+| `ShortcutRecorder` | captures a chord |
+| `TouchpadLive` | live contacts (dots sized by contact size, colored by class finger/thumb/palm) |
+| `GestureLog` | last 20 recognized gestures with phase, fingers, resulting action |
+| `StatusBar` | agent connection, touchpad presence, elevation, warnings |
+
+## 5. Try-it sandbox
+
+"Try it" opens a sheet over the current tab: left = `TouchpadLive`, right = a sandbox area
+with a draggable card, a scrollable text, a selectable paragraph and a "zoomable" image; bottom =
+`GestureLog`. In sandbox mode the agent still performs real actions *except* system-level
+ones (Task View, Show Desktop, desktops, Start, Notification Center), which are shown in
+the log as "would run: Task View" so the window does not lose focus. Toggle "Perform system
+actions" to run them for real.
+
+## 6. Gesture previews
+
+Previews are data, not videos: `crates/mp-settings/src/previews.rs` holds a `PreviewSpec` per preview id
+(`tap3`, `twofinger-tap`, `scroll-v`, `pinch`, `rotate`, `smart-zoom`, `swipe2-h`, `swipe3-h`,
+`swipe4-h`, `swipe4-up`, `swipe4-down`, `edge-right`, `thumb-pinch-in`, `thumb-spread`,
+`drag3`, `double-tap-drag`). A spec = finger count, thumb, motion (dx/dy/spread/rotate in pad
+fractions), taps, pressed, start-at-right-edge, caption. Looping 2.4 s. Respect "reduce motion" (static first frame).
+
+## 7. State flow (MVVM)
+
+```
+Agent ─(Settings, Devices, Status, Frames, GestureEvents)─► ipc client thread
+      ─► vm.rs (AppVm: owns Settings copy, warnings, device list)
+      ─► Slint globals (SettingsBridge) via slint::invoke_from_event_loop
+User edits ─► Slint callback ─► vm.apply(Edit) ─► SetSettings ─► agent reply replaces copy
+```
+The UI never computes conflicts itself; it renders `warnings` returned by the agent.
+Offline (agent not running): banner "MacPadify isn't running — Start", all controls disabled.
+
+## 8. Accessibility & i18n
+
+- Every control has `accessible-label`; full keyboard navigation (Tab/Arrows/Space).
+- Strings in `crates/mp-settings/i18n/<lang>.ftl` (Fluent) — keys mirror setting keys
+  (`point_click-tap_to_click-title`, `…-subtitle`).

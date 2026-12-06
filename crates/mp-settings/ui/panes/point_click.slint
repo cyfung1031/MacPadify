@@ -1,0 +1,83 @@
+// Point & Click — SETTINGS_SPEC.md §2.
+import { Bridge } from "../bridge.slint";
+import { ScrollView, VerticalBox } from "std-widgets.slint";
+import { Row, Disclosure } from "../components/row.slint";
+import { Toggle, Choice, TickSlider, Number } from "common.slint";
+
+export component PointClickPane inherits ScrollView {
+    VerticalBox {
+        alignment: start;
+        Row {
+            title: "Look up & data detectors";
+            key: "point_click.look_up";
+            preview: "tap3";
+            Choice { model: Bridge.look-up-options; current-index <=> Bridge.look-up; }
+        }
+        Row {
+            title: "Secondary click";
+            key: "point_click.secondary_click";
+            preview: "twofinger-tap";
+            Choice { model: Bridge.secondary-click-options; current-index <=> Bridge.secondary-click; }
+        }
+        Row {
+            title: "Tap to click";
+            subtitle: "Tap with one finger";
+            key: "point_click.tap_to_click";
+            preview: "tap1";
+            Toggle { checked <=> Bridge.tap-to-click; }
+        }
+        Row {
+            title: "Tracking speed";
+            key: "point_click.tracking_speed";
+            TickSlider { low: "Slow"; high: "Fast"; value <=> Bridge.tracking-speed; }
+        }
+        if Bridge.cap-click-force: Row {
+            title: "Click";
+            key: "point_click.click_pressure";
+            Choice { model: Bridge.pressure-options; current-index <=> Bridge.click-pressure; }
+        }
+        if Bridge.cap-haptics: Row {
+            title: "Force Click and haptic feedback";
+            key: "point_click.force_click_haptics";
+            Toggle { checked <=> Bridge.force-click-haptics; }
+        }
+        if Bridge.cap-haptics: Row {
+            title: "Haptic intensity";
+            key: "point_click.haptic_intensity";
+            TickSlider { low: "Light"; high: "Strong"; value <=> Bridge.haptic-intensity; }
+        }
+        Disclosure {
+            Row {
+                title: "Pointer engine";
+                subtitle: "MacPadify uses a macOS-like acceleration curve";
+                key: "point_click.pointer_engine";
+                Choice { model: Bridge.engine-options; current-index <=> Bridge.pointer-engine; }
+            }
+            if Bridge.pointer-engine == 1: Row {
+                title: "Acceleration";
+                key: "point_click.acceleration";
+                TickSlider { low: "Linear"; high: "Strong"; value <=> Bridge.acceleration; }
+            }
+            Row {
+                title: "Ignore touchpad when a mouse is connected";
+                key: "point_click.ignore_when_mouse_present";
+                Toggle { checked <=> Bridge.ignore-when-mouse-present; }
+            }
+            Row {
+                title: "Tap duration limit (ms)";
+                key: "advanced.tap_max_duration_ms";
+                Number { minimum: 50; maximum: 500; value <=> Bridge.tap-max-duration-ms; }
+            }
+            Row {
+                title: "Tap movement limit (mm)";
+                key: "advanced.tap_max_travel_mm";
+                TickSlider { low: "0.2"; high: "5"; minimum: 0.2; maximum: 5; value <=> Bridge.tap-max-travel-mm; }
+            }
+            Row {
+                title: "Palm rejection";
+                key: "advanced.palm_rejection";
+                Choice { model: Bridge.palm-options; current-index <=> Bridge.palm-rejection; }
+            }
+        }
+    }
+}

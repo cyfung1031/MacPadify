@@ -1,0 +1,12 @@
+# Fluent strings for the settings window (`macpadify --settings`). TODO [P6]: load these instead of the English
+# literals in ui/panes/*.slint and vm.rs. Keys mirror setting keys (UI_DESIGN.md §8).
+
+point_click-tap_to_click-title = Tap to click
+point_click-tap_to_click-subtitle = Tap with one finger
+
+warn-moved-to-four-fingers-drag = Set to four fingers because Three finger drag uses three.
+warn-pages-two-fingers-drag = Set to two fingers because Three finger drag uses three.
+warn-pages-conflict-desktops = Three-finger horizontal swipes switch desktops.
+warn-settings-reset = Settings file was unreadable and has been reset.
+warn-settings-unwritable = Settings can't be saved in the data folder. Changes last until MacPadify quits.
+err-settings-save = Couldn't save settings: { $detail }

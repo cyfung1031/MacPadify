@@ -1,0 +1,39 @@
+//! Agent ⇄ settings named pipe. WINDOWS_INTEGRATION.md §9.
+//!
+//! - Name: `\\.\pipe\MacPadify-<user SID>-<session id>` (`GetTokenInformation(TokenUser)` +
+//!   `ProcessIdToSessionId`). Pipe names are machine-global, so the session id keeps two
+//!   sign-ins of the same user (RDP, fast user switching) from colliding.
+//! - Server: `CreateNamedPipeW(PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE (first only),
+//!   PIPE_TYPE_BYTE | PIPE_REJECT_REMOTE_CLIENTS, max 4 instances)` + `ConnectNamedPipe`.
+//! - Security descriptor from SDDL `D:P(A;;GA;;;<user SID>)(A;;GA;;;SY)S:(ML;;NW;;;ME)`:
+//!   current user + SYSTEM only, and a *medium* integrity label so a normal settings window
+//!   can still connect when the agent runs elevated ("Work with administrator apps").
+//! - Client: `std::fs::OpenOptions` on the pipe path; `ERROR_PIPE_BUSY` ⇒ `WaitNamedPipeW(2 s)`.
+
+use std::io;
+
+use crate::ipc::Stream;
+
+pub fn endpoint_name() -> String {
+    todo!("[P3] \\\\.\\pipe\\MacPadify-<SID>-<session>")
+}
+
+pub struct Listener {
+    _name: String,
+}
+
+impl Listener {
+    pub fn bind(name: &str) -> io::Result<Self> {
+        let _ = name;
+        todo!("[P3] CreateNamedPipeW with the SDDL above")
+    }
+
+    pub fn accept(&self) -> io::Result<Box<dyn Stream>> {
+        todo!("[P3] ConnectNamedPipe; create the next instance before returning")
+    }
+}
+
+pub fn connect(name: &str) -> io::Result<Box<dyn Stream>> {
+    let _ = name;
+    todo!("[P3] open the pipe path; WaitNamedPipeW on ERROR_PIPE_BUSY")
+}

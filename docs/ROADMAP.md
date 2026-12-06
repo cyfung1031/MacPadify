@@ -1,0 +1,63 @@
+# MacPadify — Fill Order
+
+Every `todo!("…")` in the code names its phase tag (`[P1]`, `[P2]` …). Grep them:
+
+```bash
+grep -rn 'todo!("\[P1\]' crates
+```
+
+Each phase ends with: `cargo test --workspace` green, `cargo check --target
+x86_64-pc-windows-msvc` green, and the listed manual checks on Windows.
+
+## P0 — Skeleton (done)
+Workspace, all crates, all types, traits, settings schema with defaults/validation, IPC
+protocol, Slint shell with all tabs and rows bound, mock platform, docs.
+
+## P1 — Pure core (macOS-doable)
+- `mp-core::assembler` (hybrid mode), `record` read/write.
+- `mp-engine`: tracker, arbiter, `ThreeFingerDrag`, `Tap`, `Swipe`, `EdgeSwipe`.
+- `mp-actions`: mapper, transfer curves, key-chord parsing.
+- `mp-config`: migrations (`system_plan` is already implemented; values marked VERIFY need hardware).
+- Synthetic tests from `testkit`.
+
+## P2 — Windows input/output (needs Windows)
+- `rawinput.rs`, `sendinput.rs` (incl. `emergency_release`), `instance.rs`, `tray.rs` (incl.
+  session/power/end-session events), `perf.rs`, agent threads wired; log level from settings.
+- `macpadify-replay record` working; record the fixture list in `TESTING.md`.
+- Manual: 3-finger drag moves windows, selects text, works in MacPadify's own window; device
+  hot-plug; stuck-button guard (kill engine mid-drag → button released); lock the screen and
+  sleep mid-drag → nothing stays pressed; Task Manager shows the agent not in efficiency mode.
+- Measure and record the budgets in ARCHITECTURE.md §11 (exe size, private bytes, idle wakeups).
+
+## P3 — Settings UI end-to-end
+- `pipe.rs` (named pipe + SDDL), vm, every row live; Try-it sandbox; live visualizer;
+  `Activate` brings the window to the front.
+- Manual: every row changes behaviour without restart; warnings shown on conflicts.
+
+## P4 — System integration
+- `system_touchpad.rs` (SPI + registry), originals restore, autostart (self-healing path),
+  elevation task, `--apply-elevation`.
+- Manual: Windows gestures switch off/on with MacPadify enabled/disabled; works with an
+  elevated Task Manager when "Work with administrator apps" is on.
+
+## P5 — Advanced engines
+- `Scroll` (macpadify engine + momentum), `Pinch`, `Rotate`, `ThumbPinch`, `Pointer`,
+  `hook.rs` suppressor, bottom-left secondary click, app rules, per-device overrides.
+
+## P6 — Polish
+- Gesture previews, i18n (5 languages), exe icon + version info, code signing, Windows CI
+  (x64 + ARM64 release builds, size budget gate, clean-VM run, 24 h soak test; TESTING.md §6).
+- Distribution is the portable `macpadify.exe` (zip with an optional `MacPadifyData` folder).
+  An installed edition (uiAccess, Program Files) is optional (open question 6).
+
+## Open questions (decide before the phase that needs them)
+
+| # | Question | Needed by | Current default |
+|---|---|---|---|
+| 1 | What does "Look up" do on Windows? No system dictionary lookup exists. Options: select word (double-click) + Win+S search; Copilot; user-chosen shortcut only. | P1 | `SystemAction::LookUp.chord()` is `None` → no-op; users can rebind |
+| 2 | Relative vs absolute `SendInput` moves for drag (relative is affected by Windows pointer speed / "Enhance pointer precision"). | P2 | relative |
+| 3 | Which PrecisionTouchPad registry changes apply live, and exact `*FingerSlideEnabled` semantics. | P4 | write 0 = off, warn "after sign-out" |
+| 4 | Smart zoom requires owning two-finger tap (SETTINGS_SPEC.md §9.7). | P5 | shown as "Preview" |
+| 5 | Slint licence (GPLv3 or royalty-free with attribution) acceptable? Fallback egui. | P3 | Slint |
+| 6 | Ship an installed edition at all (MSIX for Store/auto-update, or MSI for uiAccess in Program Files) next to the portable exe? | P6 | portable exe only |
+| 7 | Auto-update for the portable exe: none, "new version" notice from a release feed, or self-replace? | P6 | none |

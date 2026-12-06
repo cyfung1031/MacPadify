@@ -1,0 +1,338 @@
+# MacPadify — Architecture
+
+MacPadify brings macOS trackpad behaviour (three-finger drag, macOS gesture set, macOS-style
+settings) to Windows Precision Touchpads. It is a ground-up Rust redesign of
+[ThreeFingerDragOnWindows](https://github.com/ClementGre/ThreeFingerDragOnWindows) (MIT, C#/WinUI 3).
+How that project and the Windows/macOS systems behave is documented in `../references/`.
+
+This document is the contract. Every module, thread, message and setting is defined here and
+in the sibling docs so that implementation is "filling in the puzzle", not designing.
+
+| Doc | Owns |
+|---|---|
+| `ARCHITECTURE.md` (this) | Processes, threads, crates, data flow, platform boundary |
+| `SETTINGS_SPEC.md` | Every user option: default, range, macOS source, Windows strategy |
+| `GESTURE_ENGINE.md` | Contact pipeline, recognizers, arbitration, thresholds |
+| `UI_DESIGN.md` | Screens, rows, controls, visual language, test sandbox |
+| `WINDOWS_INTEGRATION.md` | Win32 APIs per platform trait, privileges, OS-gesture conflicts |
+| `TESTING.md` | Developing on macOS, recording/replay, acceptance per crate |
+| `ROADMAP.md` | Fill order and done-criteria for each puzzle piece |
+| `../references/` | How external systems and prior projects behave (read before implementing) |
+| `ui-design.html` | Interactive mockup of the settings window (visual companion to `UI_DESIGN.md`) |
+
+---
+
+## 1. Goals and non-goals
+
+Goals
+1. macOS gesture parity where Windows allows it (see the matrix in `SETTINGS_SPEC.md`).
+2. Gestures work everywhere, **including on MacPadify's own settings window** (the reference's
+   most visible bug).
+3. Rust first. `unsafe` is confined to `mp-platform::windows`. Everything above the platform
+   boundary is pure, deterministic and testable on macOS/Linux.
+4. Device-independent tuning: all thresholds are in millimetres and milliseconds, never raw
+   HID units (the reference used raw units, so thresholds behaved differently per laptop).
+5. Minimal, macOS-like UI that still exposes every knob (advanced knobs hidden behind
+   disclosure, never removed).
+6. Production quality: one small portable executable, no installer and no runtime to install,
+   bounded memory, zero CPU when idle, never a stuck button or lost Windows setting (§8, §11).
+
+Non-goals (v1)
+- A kernel/driver filter. We run in user mode on top of Windows' own PTP stack.
+- Haptic waveform authoring. Force/haptic settings are pass-through to the OS when the
+  device reports support, hidden otherwise.
+- Non-PTP (legacy Synaptics/ELAN mouse-mode) touchpads: they do not expose raw contacts.
+
+---
+
+## 2. Process model
+
+One executable, `macpadify.exe`, running as two processes:
+
+```
+┌──────────────────────────── user session ─────────────────────────────┐
+│                                                                        │
+│  macpadify.exe [--background]  agent (always running, tray, no window) │
+│   ├─ Input thread    : message-only HWND, WM_INPUT → RawReport         │
+│   ├─ Engine thread   : FrameAssembler → Engine → ActionMapper          │
+│   ├─ Output thread   : OutputCommand → SendInput / key chords          │
+│   ├─ Hook thread     : WH_MOUSE_LL suppressor (only when needed)       │
+│   ├─ IPC thread      : named-pipe server for the settings UI           │
+│   ├─ Shell thread    : tray icon, session/power notifications          │
+│   └─ Main thread     : lifecycle + settings persistence                │
+│                  ▲                                                     │
+│                  │ named pipe \\.\pipe\MacPadify-<SID>-<session> (JSON) │
+│                  ▼                                                     │
+│  macpadify.exe --settings  (started on demand, exits when closed)      │
+│   ├─ Settings panes (bound to a local copy of Settings)                │
+│   ├─ Live touchpad visualizer (subscribes to contact frames)           │
+│   └─ Gesture sandbox (subscribes to recognized gesture events)         │
+└────────────────────────────────────────────────────────────────────────┘
+```
+
+Why two processes (decision record):
+- In the reference, raw input, the drag state machine, `SendInput` and the WinUI settings
+  window all share one UI thread/dispatcher. When a synthesized mouse-down lands on the app's
+  own window, the window's pointer capture / modal move loop and the gesture pipeline compete
+  for the same thread, so dragging inside the app's own UI misbehaves. Separating the engine
+  into its own process (and its own threads) removes that class of bug entirely.
+- The agent can run elevated (to inject into elevated windows, see UIPI in
+  `WINDOWS_INTEGRATION.md`) while the UI runs as a normal user.
+- A UI crash never stops gestures; an agent restart never loses unsaved UI state (the UI
+  reconnects and re-sends).
+- The UI's memory (renderer, fonts, models) is only paid while the window is open: the
+  settings process exits when its window closes.
+
+Why one executable (decision record):
+- Portable: there is one file to copy, sign and run. It can't be left half-copied (an agent
+  without its UI), and the agent never has to search for a sibling exe.
+- Smaller: std, serde, settings and protocol code are linked once, not twice. Agent-mode
+  processes never run UI code, and unused code pages are never loaded into memory.
+- Modes are chosen by the command line (`crates/macpadify/src/main.rs`): no arguments starts
+  the agent and opens settings, or focuses the window of an agent that is already running;
+  `--background` (autostart), `--settings`, and the maintenance commands `--restore-windows`
+  and `--uninstall`, the portable app's uninstaller.
+
+Single writer rule: **only the agent reads/writes the settings file.** The UI sends
+`SetSettings` and receives the validated result. There is no file watching.
+
+---
+
+## 3. Crate map
+
+```
+macpadify/
+├─ crates/
+│  ├─ mp-core       pure types: geometry(mm), time(µs), Contact, Frame, DeviceInfo,
+│  │                RawReport, FrameAssembler (hybrid/partial report stitching)
+│  ├─ mp-config     Settings schema (serde/TOML), defaults, ranges, validation, action→chord table,
+│  │                conflict resolution, migration, presets, load/save
+│  ├─ mp-engine     ContactTracker → recognizers → Arbiter → GestureEvent stream
+│  ├─ mp-actions    GestureEvent × Settings → OutputCommand (key chords, mouse,
+│  │                wheel), pointer transfer curves, app rules
+│  ├─ mp-ipc        Agent⇄UI protocol (serde enums) + length-prefixed framing
+│  ├─ mp-platform   OS traits (InputSource, OutputSink, Suppressor, SystemTouchpad,
+│  │                Autostart, Elevation, ForegroundApp, Tray, SingleInstance), IPC byte
+│  │                transport, perf knobs; `windows` and `mock` implementations
+│  ├─ mp-agent      lib: wires platform + engine + actions + ipc; lifecycle
+│  ├─ mp-settings   lib: Slint UI; talks to the agent over mp-ipc
+│  ├─ macpadify     bin `macpadify.exe`: CLI modes, file logger, panic hook, manifest
+│  └─ mp-replay     bin (dev tool, not shipped): record/replay/inspect frame logs
+└─ fixtures/        recorded *.mprec frame logs + expected *.events golden files
+```
+
+Dependency direction (no cycles, arrows point to dependencies):
+
+```
+macpadify ──► mp-agent, mp-settings, mp-platform, mp-config
+mp-agent ──► mp-platform ──► mp-core
+   │  └────► mp-actions ───► mp-engine ──► mp-core
+   │  └────► mp-ipc ───────► mp-config ──► mp-core
+   └──────► mp-config
+mp-settings ─► mp-ipc, mp-config, mp-core, mp-platform (IPC transport only)
+mp-replay ──► mp-engine, mp-actions, mp-config, mp-core
+```
+
+Rules
+- `mp-core`, `mp-config`, `mp-engine`, `mp-actions`, `mp-ipc` must compile and test on every
+  OS with no `cfg(windows)`.
+- Only `mp-platform/src/windows/**` may contain `unsafe` or the `windows` crate.
+- `mp-engine` has no clock and no threads: time arrives inside frames and via `on_tick(now)`.
+  This makes every gesture bug reproducible from a recording.
+
+---
+
+## 4. Data flow (one frame)
+
+```
+WM_INPUT (HID report, device units)
+  │ mp-platform::windows::rawinput::parse()               [input thread]
+  ▼
+RawReport { device, t_host_us, scan_time, contact_count?, contacts[raw units], buttons }
+  │ crossbeam channel (bounded 256; drop-oldest with a counter on overflow)
+  │ contacts are inline ArrayVec<_, 10>: a report is a plain value, no heap per report
+  ▼
+FrameAssembler (mp-core)  — stitches hybrid/partial reports, converts units → mm
+  ▼
+Frame { device, t_us, contacts[mm, tip, confidence, size], button_down }
+  │                                                       [engine thread]
+  ▼
+Engine (mp-engine)
+  ContactTracker → per-finger state, velocity, thumb/palm classification
+  Recognizers    → candidate gestures (Possible/Began/Changed/Ended/Cancelled)
+  Arbiter        → exclusive ownership, conflict rules, cooldowns
+  ▼
+GestureEvent { gesture: GestureId, phase, fingers, payload }
+  │ also tee'd to IPC when the UI subscribed (sandbox/visualizer)
+  ▼
+ActionMapper (mp-actions) — bindings, app rules, pointer/scroll transfer curves
+  ▼
+OutputCommand { MouseButton, MoveRelative, Wheel, KeyChord, Launch, ... }
+  │ crossbeam channel                                    [output thread]
+  ▼
+OutputSink (mp-platform::windows::sendinput)
+```
+
+Timers: the engine exposes `next_deadline() -> Option<Micros>`. The engine thread waits with
+`recv_deadline(next_deadline)` and calls `on_tick(now)` on timeout (drag release delay,
+tap timeout, momentum scroll frames). No `System.Timers` races as in the reference.
+With no deadline the thread sleeps until input arrives. While a deadline is under 20 ms away
+it holds 1 ms timer resolution (`mp_platform::perf::precise_timers`), because the default
+15.6 ms Windows tick would make momentum scrolling stutter.
+
+---
+
+## 5. Threads and ownership
+
+| Thread | Owns | Blocks on | Must never |
+|---|---|---|---|
+| main | `AgentState`, `SettingsStore`, originals, client list | `AgentMsg` recv (timeout = pending save) | do gesture math, block on a client |
+| shell | tray icon hidden window, session/power notifications | `GetMessageW` | do work in the window proc (forwards `TrayCommand`s) |
+| input | message-only HWND, raw input registration | `GetMessageW` | allocate per report in steady state |
+| engine | `FrameAssembler`, `Engine`, `ActionMapper`, scratch buffers | channel recv with deadline | call Win32 (only via `mp_platform` free functions) |
+| output | `OutputSink` | channel recv | hold engine locks |
+| hook | `WH_MOUSE_LL` | `GetMessageW` | take > 1 ms per callback (Windows drops slow hooks) |
+| ipc | pipe server, per-client writers | pipe I/O | mutate settings directly (sends to main) |
+
+Input, engine and output threads run at `THREAD_PRIORITY_ABOVE_NORMAL`. At start the process
+opts out of Windows 11 power throttling (EcoQoS), which otherwise parks windowless
+background processes on efficiency cores (`mp_platform::perf`).
+
+Cross-thread communication is only via channels carrying `AgentMsg` (see
+`mp-agent/src/msg.rs`). Settings changes are broadcast as `Arc<Settings>` snapshots; the
+engine thread rebuilds its compiled `EngineConfig` on receipt.
+
+---
+
+## 6. Platform boundary (traits in `mp-platform`)
+
+| Trait | Purpose | Windows impl | Mock impl |
+|---|---|---|---|
+| `InputSource` | deliver `InputEvent` (reports, device add/remove) | Raw Input (HID usage page 0x0D, usage 0x05) | replays a `.mprec` or scripted frames |
+| `OutputSink` | execute `OutputCommand`s | `SendInput`, `keybd_event` chords | records commands for assertions |
+| `Suppressor` | swallow OS-generated mouse events we replace | `WH_MOUSE_LL` | no-op, records policy |
+| `SystemTouchpad` | read/write Windows' own touchpad settings | `SPI_{GET,SET}TOUCHPADPARAMETERS` + HKCU PrecisionTouchPad registry | in-memory |
+| `Autostart` | launch at login, normal or elevated | HKCU Run key / Task Scheduler | in-memory |
+| `Elevation` | query/relaunch elevated | token query, `ShellExecuteW runas` | flag |
+| `ForegroundApp` | process name of foreground window for app rules | `GetForegroundWindow` → process image | fixed value |
+| `Tray` | tray icon + menu | `Shell_NotifyIconW` | log only |
+| `SingleInstance` | one agent per user (+ upgrade to elevated) | named mutex | always first |
+| `Displays` | DPI/scale under cursor for mm→px | `GetDpiForMonitor` | 96 dpi |
+
+`Platform` bundles them; `mp_platform::current()` returns the Windows bundle on Windows and the
+mock bundle elsewhere, so `macpadify --mock` runs on macOS for UI/IPC development.
+
+---
+
+## 7. Configuration lifecycle
+
+```
+startup: SettingsStore::load()  → migrate(version) → validate() → resolve_conflicts()
+         → apply_system(SystemTouchpad)   (only keys MacPadify manages, remembering originals)
+         → broadcast Arc<Settings>
+UI edit: SetSettings(s) → validate → resolve_conflicts → broadcast → reply SettingsApplied
+         → apply only the OS side effects that changed (plan, autostart, hotkey, tray, hook)
+         → persist 500 ms after the last edit (a slider drag is one write, not hundreds)
+quit:    flush pending save → stop threads → if restore_windows_gestures_on_exit →
+         SystemTouchpad::restore(originals)
+```
+
+Data folder (`mp_config::Paths::resolve`), first match wins:
+1. `MACPADIFY_CONFIG_DIR` (development and tests);
+2. **portable mode**: a `MacPadifyData` folder next to `macpadify.exe`. Everything stays inside
+   it (USB stick, synced folder);
+3. `%APPDATA%\MacPadify`.
+
+| File | Notes |
+|---|---|
+| `settings.toml` | Human-readable; preserving comments is a non-goal. Atomic write + fsync. |
+| `windows-originals.toml` | Windows values before MacPadify changed them; written durably *before* the first change, deleted after restore. |
+| `logs/agent.log`, `logs/settings.log` | Capped at 1 MiB, one rotation (`*.1.log`): at most 4 MiB total. Level from `MACPADIFY_LOG`, later `general.log_level`. |
+| `recordings/*.mprec` | Only when the user records a gesture. |
+
+If the folder is read-only or the file can't be read, the agent runs on defaults in memory and
+shows a warning (`warn-settings-unwritable`). Bad content can never stop gestures.
+
+---
+
+## 8. Error handling and resilience
+
+- Every platform call returns `mp_platform::Result<T>`; the agent degrades gracefully: no
+  touchpad → tray shows "No precision touchpad", engine idles, UI explains.
+- Device hot-plug: `WM_INPUT_DEVICE_CHANGE` → `InputEvent::DeviceAdded/Removed` → device table
+  in the agent → pushed to UI.
+- Stuck-button guard: whenever the agent stops, pauses, loses its device, or the engine is
+  reset while a synthetic button is down, the output thread emits the matching button-up.
+  (`OutputSink::release_all()` is part of the trait contract.)
+- Panic policy: engine thread is wrapped in `catch_unwind`; on panic it logs, calls
+  `release_all`, resets the engine, and continues.
+- Panic hook (`crates/macpadify/src/main.rs`): every panic is logged with a backtrace and calls
+  `mp_platform::emergency_release()`, a lock-free button-up built only from atomics and
+  `SendInput`. A panic on any agent thread other than the engine makes the process
+  untrustworthy: it relaunches itself (`--background --restarts=n`, at most 3) and exits.
+  The new instance waits for the old mutex to be released.
+- Orderly shutdown: flush the pending save, drop the input source, stop the engine and join it
+  (it sends a final release-all), join the output thread (its own `release_all`), then restore
+  Windows settings, remove the hook and the tray icon.
+- Session and power: lock screen, sleep and resume reset the engine (all fingers lifted,
+  buttons released). On sign-out or shutdown, `WM_ENDSESSION` waits for the orderly shutdown,
+  so Windows settings are restored before the session ends.
+- Crash leftovers: `windows-originals.toml` survives a crash, so `macpadify --restore-windows`
+  (also part of `--uninstall`) can always undo MacPadify's changes to Windows.
+- Backpressure everywhere, nothing unbounded on the hot path:
+  - input → engine: 256 reports;
+  - engine → output: 256 batches;
+  - each IPC client: 64 messages. Frames and gestures are dropped when a client lags, and a
+    client that stops reading control messages is disconnected; it reconnects and gets a
+    fresh `Welcome`;
+  - IPC: at most 4 clients, and each message is at most 1 MiB.
+- Single instance per session: the named mutex is held for the agent's lifetime. A second
+  launch forwards `OpenSettings`, which focuses the existing window (`AgentToUi::Activate`)
+  or starts one.
+- Moved portable exe: an autostart entry or logon task pointing at another path counts as off,
+  so the agent re-registers it with the current path.
+
+---
+
+## 9. Security and privilege
+
+- Default: run as the normal user (`asInvoker`). Gestures then cannot drive elevated windows
+  (UIPI). The UI offers "Work with administrator apps", which installs an elevated logon
+  Scheduled Task (same approach as the reference, implemented via the Task Scheduler COM API).
+- `uiAccess=true` (signed binary in Program Files) is the long-term option; documented in
+  `WINDOWS_INTEGRATION.md`, not required for v1.
+- IPC pipe `\\.\pipe\MacPadify-<SID>-<session>`: current user + SYSTEM only, remote clients
+  rejected, medium integrity label so the normal-user UI can reach an elevated agent
+  (`WINDOWS_INTEGRATION.md` §9). Messages are schema-validated and size-capped; the agent never
+  executes paths received over IPC except `Action::Launch` entries that already exist in saved
+  settings.
+
+---
+
+## 10. Versioning
+
+- `Settings.version` (u32) with forward migrations in `mp-config::migrate`.
+- `mp-ipc::PROTOCOL_VERSION`; `Hello` handshake rejects mismatches with a user-visible
+  "Restart MacPadify to finish updating" message.
+- `.mprec` header carries its own format version.
+
+---
+
+## 11. Size, memory and performance budgets
+
+These are targets, checked in CI where possible. Marked **VERIFY** until the first real
+Windows build measures them.
+
+| Budget | Target | How it is met |
+|---|---|---|
+| Download | one `macpadify.exe`, ≤ 8 MB (≤ 4 MB zipped), x64 and ARM64 | single binary; `opt-level="s"`, fat LTO, `codegen-units=1`, `strip`; Slint with the software renderer only (no OpenGL, Skia or femtovg); one TOML stack; no regex or env_logger |
+| Install | none: no installer, no VC++ redistributable, no .NET/WinUI/WebView runtime | static CRT (`.cargo/config.toml`), manifest embedded by `embed-manifest` (no `rc.exe`) |
+| Agent memory | ≤ 10 MB private working set, flat over days | inline contact arrays; reused scratch buffers; bounded channels; size-capped logs; UI-only data lives in the settings process |
+| Settings window | ≤ 40 MB while open, 0 when closed | software renderer (no GPU driver in-process); models updated in place; process exits on close |
+| Idle CPU | 0 wakeups while no finger touches | engine blocks without a deadline; no polling; 1 ms timers only while a deadline is near |
+| Latency | report in → `SendInput` out ≤ 1 ms at p99 (engine work is µs) | no allocation, no locks and no disk I/O on the hot path; trace logging compiled out of release builds; above-normal thread priority; EcoQoS opt-out |
+| Startup | agent ready ≤ 150 ms, window shown ≤ 300 ms | no runtime to load; settings read once |
+
+Hot crates (`mp-core`, `mp-engine`, `mp-actions`, Slint's software renderer) are built at
+`opt-level=3` inside the size-optimised profile. `panic = "unwind"` stays, because recovering
+from an engine panic is worth the small size cost.

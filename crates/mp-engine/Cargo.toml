@@ -1,0 +1,12 @@
+[package]
+name = "mp-engine"
+description = "Pure gesture engine: contact tracking, recognizers, arbitration (docs/GESTURE_ENGINE.md)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+mp-core.workspace = true
+mp-config.workspace = true
+serde.workspace = true
+log.workspace = true

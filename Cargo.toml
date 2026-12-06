@@ -1,0 +1,64 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/mp-core",
+    "crates/mp-config",
+    "crates/mp-engine",
+    "crates/mp-actions",
+    "crates/mp-ipc",
+    "crates/mp-platform",
+    "crates/mp-agent",
+    "crates/mp-settings",
+    "crates/mp-replay",
+    "crates/macpadify",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+repository = "https://github.com/cyfung1031/MacPadify"
+rust-version = "1.82"
+
+[workspace.dependencies]
+mp-core = { path = "crates/mp-core" }
+mp-config = { path = "crates/mp-config" }
+mp-engine = { path = "crates/mp-engine" }
+mp-actions = { path = "crates/mp-actions" }
+mp-ipc = { path = "crates/mp-ipc" }
+mp-platform = { path = "crates/mp-platform" }
+mp-agent = { path = "crates/mp-agent" }
+mp-settings = { path = "crates/mp-settings" }
+
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# toml 1.x: same major Slint already pulls in, so only one TOML stack is linked.
+toml = "1"
+thiserror = "2"
+# Trace-level logging is compiled out of release builds (it sits on the per-frame hot path).
+log = { version = "0.4", features = ["release_max_level_debug"] }
+crossbeam-channel = "0.5"
+# Inline, fixed-capacity contact lists: no heap allocation per HID report (ARCHITECTURE.md §11).
+arrayvec = { version = "0.7", features = ["serde"] }
+# Software renderer only: no OpenGL/GPU driver dependency (Windows on ARM, RDP, VMs), smallest
+# binary and working set. Slint's tray is not used; the agent owns the tray (UI_DESIGN.md §2).
+slint = { version = "1.19", default-features = false, features = ["std", "backend-winit", "renderer-software", "accessibility", "compat-1-2"] }
+slint-build = "1.19"
+embed-manifest = "1.4"
+
+# Size-first release build; the hot crates are optimised for speed (ARCHITECTURE.md §11).
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+strip = true
+panic = "unwind" # engine thread relies on catch_unwind (ARCHITECTURE.md §8)
+
+[profile.release.package.mp-core]
+opt-level = 3
+[profile.release.package.mp-engine]
+opt-level = 3
+[profile.release.package.mp-actions]
+opt-level = 3
+[profile.release.package.i-slint-renderer-software]
+opt-level = 3

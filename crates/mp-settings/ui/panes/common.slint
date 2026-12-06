@@ -1,0 +1,35 @@
+// Shared control wrappers: every edit calls Bridge.edited() so vm.rs can push SetSettings.
+import { Bridge } from "../bridge.slint";
+import { ComboBox, Slider, SpinBox, Switch } from "std-widgets.slint";
+
+export component Toggle inherits Switch {
+    toggled => { Bridge.edited(); }
+}
+
+export component Choice inherits ComboBox {
+    min-width: 220px;
+    selected => { Bridge.edited(); }
+}
+
+export component TickSlider inherits HorizontalLayout {
+    in property <string> low;
+    in property <string> high;
+    in property <float> minimum: 0;
+    in property <float> maximum: 1;
+    in-out property <float> value;
+    spacing: 8px;
+    min-width: 260px;
+    Text { text: root.low; font-size: 11px; vertical-alignment: center; }
+    Slider {
+        minimum: root.minimum;
+        maximum: root.maximum;
+        value <=> root.value;
+        changed => { Bridge.edited(); }
+    }
+    Text { text: root.high; font-size: 11px; vertical-alignment: center; }
+}
+
+export component Number inherits SpinBox {
+    width: 120px;
+    edited => { Bridge.edited(); }
+}
