@@ -7,8 +7,22 @@
 
 use serde::{Deserialize, Serialize};
 
+use mp_core::assembler::SCAN_CLOCK_HALF_RANGE;
+
 use crate::action::KeyChord;
 use crate::schema::*;
+
+/// Upper bound of `advanced.finger_settle_ms`. The setting is the frame assembler's silence
+/// timeout, and the assembler's scan-time clock reads a gap of `SCAN_CLOCK_HALF_RANGE` (3.2768 s)
+/// as "went backwards". Keeping the silence far below that means every scan base is only ever
+/// compared with a gap the 16-bit delta can represent, so a 16-bit wrap is never misread.
+pub const FINGER_SETTLE_MAX_MS: u32 = 200;
+
+// Compile-time guard: the clamp must stay below the scan-clock limit if either side changes.
+const _: () = assert!(
+    (FINGER_SETTLE_MAX_MS as u64) * 1_000 < SCAN_CLOCK_HALF_RANGE.0,
+    "finger_settle_ms bound must stay below the scan-clock half range"
+);
 
 /// A forced change. `key` is the TOML path of the row the UI shows the note under.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -142,7 +156,7 @@ fn clamp_ranges(s: &mut Settings) {
     a.tap_max_duration_ms = a.tap_max_duration_ms.clamp(50, 500);
     range(&mut a.tap_max_travel_mm, 0.2, 5.0, 1.5);
     a.double_tap_window_ms = a.double_tap_window_ms.clamp(100, 800);
-    a.finger_settle_ms = a.finger_settle_ms.clamp(0, 200);
+    a.finger_settle_ms = a.finger_settle_ms.min(FINGER_SETTLE_MAX_MS);
     range(&mut a.swipe_min_distance_mm, 3.0, 50.0, 12.0);
     range(&mut a.swipe_direction_ratio, 1.0, 5.0, 1.6);
     range(&mut a.edge_zone_mm, 1.0, 20.0, 6.0);
@@ -586,6 +600,24 @@ mod tests {
         assert_eq!(a.rotate_min_deg, 90.0);
         assert_eq!(a.thumb_zone_mm, 0.0);
         assert_eq!(a.gesture_cooldown_ms, 2000);
+    }
+
+    #[test]
+    fn finger_settle_is_clamped_below_the_scan_clock_limit() {
+        for raw in [u32::MAX, 3_277, 3_276] {
+            let mut s = Settings::default();
+            s.advanced.finger_settle_ms = raw;
+            normalize(&mut s);
+            assert_eq!(s.advanced.finger_settle_ms, FINGER_SETTLE_MAX_MS, "raw {raw}");
+            assert!(
+                u64::from(s.advanced.finger_settle_ms) * 1_000 < SCAN_CLOCK_HALF_RANGE.0,
+                "silence must stay under the 3.2768 s scan-clock half range"
+            );
+        }
+        let mut s = Settings::default();
+        s.advanced.finger_settle_ms = 120;
+        normalize(&mut s);
+        assert_eq!(s.advanced.finger_settle_ms, 120, "values inside the bound are kept");
     }
 
     #[test]

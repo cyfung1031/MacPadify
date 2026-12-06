@@ -141,7 +141,7 @@ swipe_min_distance_mm 3‥50, swipe_direction_ratio 1‥5, edge_zone_mm 1‥20, 
 | `advanced.tap_max_duration_ms` | 180 | Max contact time for a tap |
 | `advanced.tap_max_travel_mm` | 1.5 | Max movement for a tap |
 | `advanced.double_tap_window_ms` | 300 | Smart zoom / tap-drag window |
-| `advanced.finger_settle_ms` | 40 | Quarantine before a newly placed finger affects motion (reference `RELEASE_FINGERS_THRESHOLD_MS`) |
+| `advanced.finger_settle_ms` | 40 | Quarantine before a newly placed finger affects motion (reference `RELEASE_FINGERS_THRESHOLD_MS`). Also the assembler's silence timeout. Upper bound 200 ms (`mp-config` `FINGER_SETTLE_MAX_MS`): the scan-time clock reads a 16-bit step of 0x8000 × 100 µs (3.2768 s) as backwards, so the silence must stay far below that or a scan wrap is misread (`mp-core` `SCAN_CLOCK_HALF_RANGE`) |
 | `advanced.swipe_min_distance_mm` | 12 | Discrete swipe trigger distance |
 | `advanced.swipe_direction_ratio` | 1.6 | Dominant-axis ratio for a direction to win |
 | `advanced.edge_zone_mm` | 6 | Right-edge zone for Notification Center |
