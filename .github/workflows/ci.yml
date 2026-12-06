@@ -18,17 +18,22 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
 
-# Every checkout passes `ref: github.ref` (refs/pull/N/merge on PRs, refs/heads/* on pushes) so
-# actions/checkout fetches by ref. Fetching the commit SHA failed on GitHub-hosted runners for
-# this repository ("couldn't find remote ref"), before any build step ran.
+# This repository uses the SHA-256 object format. actions/checkout creates a SHA-1 repository on
+# the runner and fails with "mismatched algorithms: client sha1; server sha256", so each job
+# checks out with plain git instead. github.ref is refs/pull/N/merge on PRs and refs/heads/* on
+# pushes. Requires git 2.29+ (all GitHub-hosted runners have it).
 jobs:
   linux:
     name: Format, clippy, test, docs (Linux)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.ref }}
+      - name: Check out (SHA-256 repository)
+        shell: bash
+        run: |
+          git init --quiet --object-format=sha256 .
+          git remote add origin "https://github.com/${{ github.repository }}"
+          git fetch --no-tags --depth=1 origin "${{ github.ref }}"
+          git checkout --quiet --detach FETCH_HEAD
       # Slint's software renderer links fontconfig through pkg-config at build time
       # (yeslogic-fontconfig-sys). Wayland, X11 and xkbcommon are dlopen-ed at run time, so
       # they need no -dev packages.
@@ -50,9 +55,13 @@ jobs:
     name: Check Windows targets (cross, Linux)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.ref }}
+      - name: Check out (SHA-256 repository)
+        shell: bash
+        run: |
+          git init --quiet --object-format=sha256 .
+          git remote add origin "https://github.com/${{ github.repository }}"
+          git fetch --no-tags --depth=1 origin "${{ github.ref }}"
+          git checkout --quiet --detach FETCH_HEAD
       - name: Install system packages
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libfontconfig1-dev
       - uses: dtolnay/rust-toolchain@stable
@@ -66,9 +75,13 @@ jobs:
     name: Clippy, test and build (Windows x64)
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.ref }}
+      - name: Check out (SHA-256 repository)
+        shell: bash
+        run: |
+          git init --quiet --object-format=sha256 .
+          git remote add origin "https://github.com/${{ github.repository }}"
+          git fetch --no-tags --depth=1 origin "${{ github.ref }}"
+          git checkout --quiet --detach FETCH_HEAD
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
@@ -87,9 +100,13 @@ jobs:
     name: Minimum supported Rust version (1.95)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.ref }}
+      - name: Check out (SHA-256 repository)
+        shell: bash
+        run: |
+          git init --quiet --object-format=sha256 .
+          git remote add origin "https://github.com/${{ github.repository }}"
+          git fetch --no-tags --depth=1 origin "${{ github.ref }}"
+          git checkout --quiet --detach FETCH_HEAD
       - name: Install system packages
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libfontconfig1-dev
       # Must match `rust-version` in the workspace Cargo.toml.
