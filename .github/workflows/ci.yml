@@ -1,15 +1,19 @@
 name: CI
 
 on:
+  # Branch pushes are covered by the pull_request trigger; running both would build every PR twice.
   push:
+    branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # Superseded PR runs are cancelled; runs on main are always completed.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -52,12 +56,16 @@ jobs:
       - run: cargo check --workspace --locked --target aarch64-pc-windows-msvc
 
   windows:
-    name: Test and build (Windows x64)
+    name: Clippy, test and build (Windows x64)
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
       - uses: Swatinem/rust-cache@v2
+      # Windows-only modules (cfg(windows)) are compiled only here, so lint them natively.
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
       - run: cargo build --release --locked -p macpadify
       - uses: actions/upload-artifact@v4

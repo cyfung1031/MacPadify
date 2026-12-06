@@ -39,11 +39,12 @@ Lifecycle checks that run on macOS with the mock (no Windows needed):
   and from a folder with `MacPadifyData` (nothing written to %APPDATA%).
 - Soak test: 24 h of the replay script in a loop; private bytes flat; no handle growth.
 
-**CI.** `.github/workflows/ci.yml` runs on every push and pull request (all jobs use `--locked`):
+**CI.** `.github/workflows/ci.yml` runs on pushes to `main` and on every pull request (all jobs use `--locked`):
 - Linux: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
   `cargo test --workspace`, and `cargo doc --workspace --no-deps` with `RUSTDOCFLAGS=-D warnings`.
 - Linux cross-check: `cargo check --workspace` for `x86_64-pc-windows-msvc` and `aarch64-pc-windows-msvc`.
-- Windows (`windows-latest`): `cargo test --workspace`, then `cargo build --release -p macpadify`;
+- Windows (`windows-latest`): `cargo clippy --workspace --all-targets -- -D warnings` (covers `cfg(windows)` code),
+  `cargo test --workspace`, then `cargo build --release -p macpadify`;
   `macpadify.exe` is uploaded as the `macpadify-windows-x64` artifact. The size and `dumpbin`
   checks above are not enforced yet, so the artifact is only a build product.
 - MSRV: `cargo check --workspace` on the toolchain named by `rust-version` in the workspace
