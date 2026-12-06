@@ -18,12 +18,17 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
 
+# Every checkout passes `ref: github.ref` (refs/pull/N/merge on PRs, refs/heads/* on pushes) so
+# actions/checkout fetches by ref. Fetching the commit SHA failed on GitHub-hosted runners for
+# this repository ("couldn't find remote ref"), before any build step ran.
 jobs:
   linux:
     name: Format, clippy, test, docs (Linux)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
       # Slint's software renderer links fontconfig through pkg-config at build time
       # (yeslogic-fontconfig-sys). Wayland, X11 and xkbcommon are dlopen-ed at run time, so
       # they need no -dev packages.
@@ -46,6 +51,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
       - name: Install system packages
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libfontconfig1-dev
       - uses: dtolnay/rust-toolchain@stable
@@ -60,6 +67,8 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
@@ -79,6 +88,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
       - name: Install system packages
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libfontconfig1-dev
       # Must match `rust-version` in the workspace Cargo.toml.
