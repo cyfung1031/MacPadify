@@ -23,7 +23,10 @@ pub enum RecordError {
     #[error("io: {0}")]
     Io(#[from] std::io::Error),
     #[error("line {line}: {source}")]
-    Json { line: usize, source: serde_json::Error },
+    Json {
+        line: usize,
+        source: serde_json::Error,
+    },
     #[error("empty recording")]
     Empty,
     #[error("unsupported mprec version {0}")]
@@ -48,7 +51,10 @@ pub fn write_report(w: &mut impl Write, report: &RawReport) -> Result<(), Record
 }
 
 pub fn read(r: impl BufRead) -> Result<Recording, RecordError> {
-    let mut lines = r.lines().enumerate().filter(|(_, l)| l.as_ref().map_or(true, |s| !s.trim().is_empty()));
+    let mut lines = r
+        .lines()
+        .enumerate()
+        .filter(|(_, l)| l.as_ref().map_or(true, |s| !s.trim().is_empty()));
     let (_, first) = lines.next().ok_or(RecordError::Empty)?;
     let header: RecordHeader =
         serde_json::from_str(&first?).map_err(|e| RecordError::Json { line: 1, source: e })?;
@@ -57,7 +63,10 @@ pub fn read(r: impl BufRead) -> Result<Recording, RecordError> {
     }
     let mut reports = Vec::new();
     for (i, line) in lines {
-        let report = serde_json::from_str(&line?).map_err(|e| RecordError::Json { line: i + 1, source: e })?;
+        let report = serde_json::from_str(&line?).map_err(|e| RecordError::Json {
+            line: i + 1,
+            source: e,
+        })?;
         reports.push(report);
     }
     Ok(Recording { header, reports })
@@ -70,13 +79,28 @@ mod tests {
 
     #[test]
     fn roundtrip() {
-        let header = RecordHeader { mprec: FORMAT_VERSION, device: DeviceInfo::mock(), created: "now".into(), note: String::new() };
+        let header = RecordHeader {
+            mprec: FORMAT_VERSION,
+            device: DeviceInfo::mock(),
+            created: "now".into(),
+            note: String::new(),
+        };
         let report = RawReport {
             device: DeviceId(1),
             t: Micros(5),
             scan_time: Some(7),
             contact_count: Some(1),
-            contacts: [RawContact { id: 0, x: 1, y: 2, tip: true, confidence: true, width: None, height: None }].into_iter().collect(),
+            contacts: [RawContact {
+                id: 0,
+                x: 1,
+                y: 2,
+                tip: true,
+                confidence: true,
+                width: None,
+                height: None,
+            }]
+            .into_iter()
+            .collect(),
             button: false,
         };
         let mut buf = Vec::new();

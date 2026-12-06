@@ -34,6 +34,12 @@ impl HidLayout {
 
 pub struct RawInputSource;
 
+impl Default for RawInputSource {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl RawInputSource {
     pub fn new() -> Self {
         RawInputSource

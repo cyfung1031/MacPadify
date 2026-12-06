@@ -43,7 +43,12 @@ struct Cli {
 }
 
 fn parse_args() -> Result<Cli, String> {
-    let mut cli = Cli { mode: Mode::Agent, open_settings: true, restarts: 0, mock: MockOptions::default() };
+    let mut cli = Cli {
+        mode: Mode::Agent,
+        open_settings: true,
+        restarts: 0,
+        mock: MockOptions::default(),
+    };
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -54,7 +59,9 @@ fn parse_args() -> Result<Cli, String> {
             "--apply-elevation=on" => cli.mode = Mode::ApplyElevation(true),
             "--apply-elevation=off" => cli.mode = Mode::ApplyElevation(false),
             "--mock" => cli.mock.force_mock = true,
-            "--script" => cli.mock.script = Some(PathBuf::from(args.next().ok_or("--script needs a path")?)),
+            "--script" => {
+                cli.mock.script = Some(PathBuf::from(args.next().ok_or("--script needs a path")?))
+            }
             "--loop" => cli.mock.loop_script = true,
             other => match other.strip_prefix("--restarts=") {
                 Some(n) => cli.restarts = n.parse().map_err(|_| format!("bad {other}"))?,
@@ -74,7 +81,11 @@ fn main() {
         }
     };
     let paths = Paths::resolve();
-    let log_name = if cli.mode == Mode::Settings { "settings" } else { "agent" };
+    let log_name = if cli.mode == Mode::Settings {
+        "settings"
+    } else {
+        "agent"
+    };
     logging::init(paths.as_ref().map(|p| p.logs()), log_name);
     install_panic_hook(cli.mode, cli.restarts);
 
@@ -84,7 +95,11 @@ fn main() {
     };
     let code = match cli.mode {
         Mode::Agent => mp_agent::run(
-            AgentOptions { mock: cli.mock, open_settings: cli.open_settings, wait_for_previous: cli.restarts > 0 },
+            AgentOptions {
+                mock: cli.mock,
+                open_settings: cli.open_settings,
+                wait_for_previous: cli.restarts > 0,
+            },
             paths,
         ),
         Mode::Settings => mp_settings::run(),
@@ -101,8 +116,14 @@ fn main() {
 /// agent thread the process is no longer trustworthy, so it restarts itself (bounded) and exits.
 fn install_panic_hook(mode: Mode, restarts: u32) {
     std::panic::set_hook(Box::new(move |info| {
-        let thread = std::thread::current().name().unwrap_or("unnamed").to_string();
-        log::error!("panic on thread {thread}: {info}\n{}", std::backtrace::Backtrace::force_capture());
+        let thread = std::thread::current()
+            .name()
+            .unwrap_or("unnamed")
+            .to_string();
+        log::error!(
+            "panic on thread {thread}: {info}\n{}",
+            std::backtrace::Backtrace::force_capture()
+        );
         log::logger().flush();
         if mode != Mode::Agent {
             return;
