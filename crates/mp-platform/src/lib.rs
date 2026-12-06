@@ -29,7 +29,12 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// (`Instant` is QueryPerformanceCounter on Windows).
 pub fn now() -> mp_core::Micros {
     static EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-    mp_core::Micros(EPOCH.get_or_init(std::time::Instant::now).elapsed().as_micros() as u64)
+    mp_core::Micros(
+        EPOCH
+            .get_or_init(std::time::Instant::now)
+            .elapsed()
+            .as_micros() as u64,
+    )
 }
 
 /// Release every mouse button MacPadify is holding, using only atomics and `SendInput`

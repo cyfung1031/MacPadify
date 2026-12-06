@@ -14,9 +14,17 @@ pub type ClientId = u64;
 // `Frame` is sent per frame from the engine thread; boxing it would heap-allocate there (ARCHITECTURE.md §11).
 #[allow(clippy::large_enum_variant)]
 pub enum AgentMsg {
-    ClientConnected { client: ClientId, tx: Sender<AgentToUi> },
-    ClientGone { client: ClientId },
-    Ui { client: ClientId, msg: UiToAgent },
+    ClientConnected {
+        client: ClientId,
+        tx: Sender<AgentToUi>,
+    },
+    ClientGone {
+        client: ClientId,
+    },
+    Ui {
+        client: ClientId,
+        msg: UiToAgent,
+    },
     Tray(TrayCommand),
     Devices(Vec<DeviceInfo>),
     Frame(Frame),
@@ -30,7 +38,10 @@ pub enum EngineCtl {
     Paused(bool),
     /// Lift everything and release held buttons (lock screen, sleep, resume).
     Reset,
-    Sandbox { enabled: bool, perform_system_actions: bool },
+    Sandbox {
+        enabled: bool,
+        perform_system_actions: bool,
+    },
     TeeFrames(bool),
     TeeGestures(bool),
     Shutdown,

@@ -10,7 +10,10 @@ const STEPS: &[Step] = &[];
 
 /// Returns true when the table was changed (caller re-saves).
 pub fn migrate(table: &mut toml::Table) -> bool {
-    let from = table.get("version").and_then(|v| v.as_integer()).unwrap_or(CURRENT_VERSION as i64);
+    let from = table
+        .get("version")
+        .and_then(|v| v.as_integer())
+        .unwrap_or(CURRENT_VERSION as i64);
     let mut changed = false;
     for v in from.max(1)..CURRENT_VERSION as i64 {
         if let Some(step) = STEPS.get((v - 1) as usize) {
@@ -19,7 +22,10 @@ pub fn migrate(table: &mut toml::Table) -> bool {
         }
     }
     if from != CURRENT_VERSION as i64 {
-        table.insert("version".into(), toml::Value::Integer(CURRENT_VERSION as i64));
+        table.insert(
+            "version".into(),
+            toml::Value::Integer(CURRENT_VERSION as i64),
+        );
         changed = true;
     }
     changed

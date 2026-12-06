@@ -3,8 +3,8 @@
 use std::time::Duration;
 
 use crossbeam_channel::{unbounded, Receiver, Sender};
-use mp_platform::ipc::{connect, endpoint_name, Stream};
 use mp_ipc::{read_message, write_message, AgentToUi, UiToAgent, PROTOCOL_VERSION};
+use mp_platform::ipc::{connect, endpoint_name, Stream};
 
 // Wraps `AgentToUi` unboxed: frames arrive per frame and boxing would allocate on every one.
 #[allow(clippy::large_enum_variant)]
@@ -44,7 +44,14 @@ fn session(stream: Box<dyn Stream>, rx: &Receiver<UiToAgent>, on_incoming: &impl
         }
     };
     let mut reader = stream;
-    if write_message(&mut writer, &UiToAgent::Hello { protocol: PROTOCOL_VERSION }).is_err() {
+    if write_message(
+        &mut writer,
+        &UiToAgent::Hello {
+            protocol: PROTOCOL_VERSION,
+        },
+    )
+    .is_err()
+    {
         return;
     }
     // Writer: drain outgoing messages until the reader below sees the connection close.

@@ -1,44 +1,72 @@
 //! View-model: Settings ⇄ `Bridge` properties. Option tables here are the single source of
 //! truth for dropdown order (the markup only shows the labels Rust gives it).
 
-use slint::{ModelRc, SharedString, VecModel};
 use mp_config::*;
+use slint::{ModelRc, SharedString, VecModel};
 
 use crate::{BindingRow, Bridge};
 
 // ───────────────────────────── option tables ─────────────────────────────
 
-pub const LOOK_UP: &[(&str, LookUp)] =
-    &[("Off", LookUp::Off), ("Tap with three fingers", LookUp::ThreeFingerTap), ("Force click with one finger", LookUp::ForceClick)];
+pub const LOOK_UP: &[(&str, LookUp)] = &[
+    ("Off", LookUp::Off),
+    ("Tap with three fingers", LookUp::ThreeFingerTap),
+    ("Force click with one finger", LookUp::ForceClick),
+];
 pub const SECONDARY_CLICK: &[(&str, SecondaryClick)] = &[
     ("Off", SecondaryClick::Off),
     ("Click or tap with two fingers", SecondaryClick::TwoFinger),
     ("Click in bottom right corner", SecondaryClick::BottomRight),
     ("Click in bottom left corner", SecondaryClick::BottomLeft),
 ];
-pub const ENGINE: &[(&str, Engine)] = &[("Windows", Engine::Windows), ("MacPadify", Engine::Macpadify)];
-pub const PRESSURE: &[(&str, ClickPressure)] =
-    &[("Light", ClickPressure::Light), ("Medium", ClickPressure::Medium), ("Firm", ClickPressure::Firm)];
-pub const MOMENTUM: &[(&str, Momentum)] =
-    &[("Off", Momentum::Off), ("Short", Momentum::Short), ("Natural", Momentum::Natural), ("Long", Momentum::Long)];
+pub const ENGINE: &[(&str, Engine)] = &[
+    ("Windows", Engine::Windows),
+    ("MacPadify", Engine::Macpadify),
+];
+pub const PRESSURE: &[(&str, ClickPressure)] = &[
+    ("Light", ClickPressure::Light),
+    ("Medium", ClickPressure::Medium),
+    ("Firm", ClickPressure::Firm),
+];
+pub const MOMENTUM: &[(&str, Momentum)] = &[
+    ("Off", Momentum::Off),
+    ("Short", Momentum::Short),
+    ("Natural", Momentum::Natural),
+    ("Long", Momentum::Long),
+];
 pub const PAGE_SWIPE: &[(&str, PageSwipe)] = &[
     ("Off", PageSwipe::Off),
-    ("Scroll left or right with two fingers", PageSwipe::TwoFingerScroll),
+    (
+        "Scroll left or right with two fingers",
+        PageSwipe::TwoFingerScroll,
+    ),
     ("Swipe with three fingers", PageSwipe::Three),
     ("Swipe with two or three fingers", PageSwipe::TwoOrThree),
 ];
-pub const FINGERS: &[(&str, FingerChoice)] =
-    &[("Off", FingerChoice::Off), ("Swipe with three fingers", FingerChoice::Three), ("Swipe with four fingers", FingerChoice::Four)];
+pub const FINGERS: &[(&str, FingerChoice)] = &[
+    ("Off", FingerChoice::Off),
+    ("Swipe with three fingers", FingerChoice::Three),
+    ("Swipe with four fingers", FingerChoice::Four),
+];
 pub const DRAG_STYLE: &[(&str, DragStyle)] = &[
     ("Off", DragStyle::Off),
     ("Three finger drag", DragStyle::ThreeFinger),
     ("Double-tap and drag", DragStyle::DoubleTap),
-    ("Double-tap and drag with drag lock", DragStyle::DoubleTapLock),
+    (
+        "Double-tap and drag with drag lock",
+        DragStyle::DoubleTapLock,
+    ),
 ];
-pub const DRAG_BUTTON: &[(&str, MouseButton)] =
-    &[("Primary", MouseButton::Left), ("Secondary", MouseButton::Right), ("Middle", MouseButton::Middle)];
-pub const PALM: &[(&str, PalmRejection)] =
-    &[("Off", PalmRejection::Off), ("Normal", PalmRejection::Normal), ("Strict", PalmRejection::Strict)];
+pub const DRAG_BUTTON: &[(&str, MouseButton)] = &[
+    ("Primary", MouseButton::Left),
+    ("Secondary", MouseButton::Right),
+    ("Middle", MouseButton::Middle),
+];
+pub const PALM: &[(&str, PalmRejection)] = &[
+    ("Off", PalmRejection::Off),
+    ("Normal", PalmRejection::Normal),
+    ("Strict", PalmRejection::Strict),
+];
 pub const LOG_LEVEL: &[(&str, LogLevel)] = &[
     ("Off", LogLevel::Off),
     ("Errors", LogLevel::Error),
@@ -83,11 +111,20 @@ pub fn index_of<T: PartialEq>(table: &[(&str, T)], v: &T) -> i32 {
 }
 
 pub fn value_at<T: Copy>(table: &[(&str, T)], i: i32, fallback: T) -> T {
-    usize::try_from(i).ok().and_then(|i| table.get(i)).map(|(_, v)| *v).unwrap_or(fallback)
+    usize::try_from(i)
+        .ok()
+        .and_then(|i| table.get(i))
+        .map(|(_, v)| *v)
+        .unwrap_or(fallback)
 }
 
 fn labels<T>(table: &[(&str, T)]) -> ModelRc<SharedString> {
-    ModelRc::new(VecModel::from(table.iter().map(|(l, _)| SharedString::from(*l)).collect::<Vec<_>>()))
+    ModelRc::new(VecModel::from(
+        table
+            .iter()
+            .map(|(l, _)| SharedString::from(*l))
+            .collect::<Vec<_>>(),
+    ))
 }
 
 // ───────────────────────────── actions ─────────────────────────────
@@ -119,7 +156,10 @@ pub fn system_action_label(a: SystemAction) -> String {
 pub fn action_index(a: &Action) -> i32 {
     match a {
         Action::None => 0,
-        Action::System { name } => SystemAction::ALL.iter().position(|x| x == name).map_or(0, |i| i as i32 + 1),
+        Action::System { name } => SystemAction::ALL
+            .iter()
+            .position(|x| x == name)
+            .map_or(0, |i| i as i32 + 1),
         _ => SystemAction::ALL.len() as i32 + 1,
     }
 }
@@ -128,7 +168,9 @@ pub fn action_index(a: &Action) -> i32 {
 pub fn action_from_index(i: i32) -> Option<Action> {
     match i {
         0 => Some(Action::None),
-        i if i >= 1 && (i as usize) <= SystemAction::ALL.len() => Some(Action::system(SystemAction::ALL[i as usize - 1])),
+        i if i >= 1 && (i as usize) <= SystemAction::ALL.len() => {
+            Some(Action::system(SystemAction::ALL[i as usize - 1]))
+        }
         _ => None,
     }
 }
@@ -181,11 +223,15 @@ fn binding_rows(s: &Settings, table: &[(&str, &str)]) -> ModelRc<BindingRow> {
 /// English text for warning message ids. TODO [P6]: Fluent files in i18n/.
 pub fn warning_text(message_id: &str) -> &'static str {
     match message_id {
-        "warn-moved-to-four-fingers-drag" => "Set to four fingers because Three finger drag uses three.",
+        "warn-moved-to-four-fingers-drag" => {
+            "Set to four fingers because Three finger drag uses three."
+        }
         "warn-pages-two-fingers-drag" => "Set to two fingers because Three finger drag uses three.",
         "warn-pages-conflict-desktops" => "Three-finger horizontal swipes switch desktops.",
         "warn-settings-reset" => "Settings file was unreadable and has been reset.",
-        "warn-settings-unwritable" => "Settings can't be saved in the data folder. Changes last until MacPadify quits.",
+        "warn-settings-unwritable" => {
+            "Settings can't be saved in the data folder. Changes last until MacPadify quits."
+        }
         _ => "",
     }
 }
@@ -217,7 +263,13 @@ pub fn write(b: &Bridge, s: &Settings) {
     b.set_language(g.language.as_str().into());
     b.set_manage_windows_gestures(g.manage_windows_gestures);
     b.set_restore_windows_gestures_on_exit(g.restore_windows_gestures_on_exit);
-    b.set_pause_hotkey(g.pause_hotkey.as_ref().map(|c| c.0.as_str()).unwrap_or("").into());
+    b.set_pause_hotkey(
+        g.pause_hotkey
+            .as_ref()
+            .map(|c| c.0.as_str())
+            .unwrap_or("")
+            .into(),
+    );
     b.set_log_level(index_of(LOG_LEVEL, &g.log_level));
 
     let p = &s.point_click;
@@ -318,8 +370,16 @@ pub fn read(b: &Bridge, base: &Settings) -> Settings {
     z.rotate = b.get_rotate();
 
     let ge = &mut s.gestures;
-    ge.swipe_between_pages = value_at(PAGE_SWIPE, b.get_swipe_between_pages(), ge.swipe_between_pages);
-    ge.swipe_between_desktops = value_at(FINGERS, b.get_swipe_between_desktops(), ge.swipe_between_desktops);
+    ge.swipe_between_pages = value_at(
+        PAGE_SWIPE,
+        b.get_swipe_between_pages(),
+        ge.swipe_between_pages,
+    );
+    ge.swipe_between_desktops = value_at(
+        FINGERS,
+        b.get_swipe_between_desktops(),
+        ge.swipe_between_desktops,
+    );
     ge.notification_center = b.get_notification_center();
     ge.mission_control = value_at(FINGERS, b.get_mission_control(), ge.mission_control);
     ge.app_expose = value_at(FINGERS, b.get_app_expose(), ge.app_expose);
@@ -363,7 +423,11 @@ mod tests {
         for (key, _) in MAIN_BINDINGS.iter().chain(EXTRA_BINDINGS) {
             assert!(binding_mut(&mut b, key).is_some(), "{key}");
         }
-        assert_eq!(MAIN_BINDINGS.len() + EXTRA_BINDINGS.len(), 24, "one row per Bindings field");
+        assert_eq!(
+            MAIN_BINDINGS.len() + EXTRA_BINDINGS.len(),
+            24,
+            "one row per Bindings field"
+        );
     }
 
     #[test]
@@ -373,7 +437,9 @@ mod tests {
             assert_eq!(action_from_index(action_index(&action)), Some(action));
         }
         assert_eq!(action_from_index(0), Some(Action::None));
-        let custom = Action::Keys { chord: KeyChord::new("Ctrl+K") };
+        let custom = Action::Keys {
+            chord: KeyChord::new("Ctrl+K"),
+        };
         assert_eq!(action_from_index(action_index(&custom)), None);
         assert_eq!(action_labels().len(), SystemAction::ALL.len() + 2);
     }
@@ -381,7 +447,17 @@ mod tests {
     #[test]
     fn option_tables_cover_defaults() {
         let s = Settings::default();
-        assert_eq!(value_at(DRAG_STYLE, index_of(DRAG_STYLE, &s.dragging.style), DragStyle::Off), s.dragging.style);
-        assert_eq!(value_at(FINGERS, 99, FingerChoice::Four), FingerChoice::Four);
+        assert_eq!(
+            value_at(
+                DRAG_STYLE,
+                index_of(DRAG_STYLE, &s.dragging.style),
+                DragStyle::Off
+            ),
+            s.dragging.style
+        );
+        assert_eq!(
+            value_at(FINGERS, 99, FingerChoice::Four),
+            FingerChoice::Four
+        );
     }
 }

@@ -15,7 +15,9 @@ impl Default for MouseHook {
 
 impl MouseHook {
     pub fn new() -> Self {
-        MouseHook { policy: SuppressPolicy::default() }
+        MouseHook {
+            policy: SuppressPolicy::default(),
+        }
     }
 }
 
@@ -25,7 +27,9 @@ impl Suppressor for MouseHook {
             return Ok(());
         }
         let _ = policy;
-        todo!("[P5] MouseHook::set_policy — install/uninstall SetWindowsHookExW(WH_MOUSE_LL) thread")
+        todo!(
+            "[P5] MouseHook::set_policy — install/uninstall SetWindowsHookExW(WH_MOUSE_LL) thread"
+        )
     }
 
     fn is_active(&self) -> bool {

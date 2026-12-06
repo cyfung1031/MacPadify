@@ -19,8 +19,15 @@ struct FileLog {
 }
 
 pub fn init(dir: Option<PathBuf>, name: &'static str) {
-    let level = std::env::var("MACPADIFY_LOG").ok().and_then(|v| v.parse().ok()).unwrap_or(LevelFilter::Info);
-    let logger = FileLog { dir, name, file: Mutex::new(None) };
+    let level = std::env::var("MACPADIFY_LOG")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(LevelFilter::Info);
+    let logger = FileLog {
+        dir,
+        name,
+        file: Mutex::new(None),
+    };
     if log::set_boxed_logger(Box::new(logger)).is_ok() {
         log::set_max_level(level);
     }
@@ -28,13 +35,21 @@ pub fn init(dir: Option<PathBuf>, name: &'static str) {
 
 impl FileLog {
     fn path(&self, suffix: &str) -> Option<PathBuf> {
-        Some(self.dir.as_ref()?.join(format!("{}{suffix}.log", self.name)))
+        Some(
+            self.dir
+                .as_ref()?
+                .join(format!("{}{suffix}.log", self.name)),
+        )
     }
 
     fn open(&self) -> Option<(File, u64)> {
         let path = self.path("")?;
         std::fs::create_dir_all(path.parent()?).ok()?;
-        let file = OpenOptions::new().create(true).append(true).open(&path).ok()?;
+        let file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .ok()?;
         let len = file.metadata().map(|m| m.len()).unwrap_or(0);
         Some((file, len))
     }
@@ -49,12 +64,21 @@ impl Log for FileLog {
         if !self.enabled(record.metadata()) {
             return;
         }
-        let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        let line = format!("{secs} {:5} [{}] {}\n", record.level(), record.target(), record.args());
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let line = format!(
+            "{secs} {:5} [{}] {}\n",
+            record.level(),
+            record.target(),
+            record.args()
+        );
         if cfg!(debug_assertions) {
             eprint!("{line}");
         }
-        let Ok(mut guard) = self.file.lock() else { return };
+        let Ok(mut guard) = self.file.lock() else {
+            return;
+        };
         if guard.as_ref().is_some_and(|(_, len)| *len >= MAX_BYTES) {
             *guard = None;
             if let (Some(cur), Some(old)) = (self.path(""), self.path(".1")) {

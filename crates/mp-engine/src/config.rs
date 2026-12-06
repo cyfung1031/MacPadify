@@ -1,7 +1,10 @@
 //! Settings compiled into engine units once per settings change (GESTURE_ENGINE.md §7).
 //! The engine never reads `mp_config::Settings` directly.
 
-use mp_config::{DragStyle, Engine as EngineKind, FingerChoice, LookUp, Momentum, PageSwipe, PalmRejection, SecondaryClick, Settings};
+use mp_config::{
+    DragStyle, Engine as EngineKind, FingerChoice, LookUp, Momentum, PageSwipe, PalmRejection,
+    SecondaryClick, Settings,
+};
 use mp_core::{DeviceInfo, Micros, Vec2};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -56,11 +59,15 @@ impl EngineConfig {
     pub fn compile(s: &Settings, device: &DeviceInfo) -> EngineConfig {
         let a = &s.advanced;
         let g = &s.gestures;
-        let mut swipe_fingers: Vec<u8> = [g.swipe_between_desktops, g.mission_control, g.app_expose]
-            .into_iter()
-            .filter_map(FingerChoice::fingers)
-            .collect();
-        if matches!(g.swipe_between_pages, PageSwipe::Three | PageSwipe::TwoOrThree) {
+        let mut swipe_fingers: Vec<u8> =
+            [g.swipe_between_desktops, g.mission_control, g.app_expose]
+                .into_iter()
+                .filter_map(FingerChoice::fingers)
+                .collect();
+        if matches!(
+            g.swipe_between_pages,
+            PageSwipe::Three | PageSwipe::TwoOrThree
+        ) {
             swipe_fingers.push(3);
         }
         swipe_fingers.sort_unstable();
@@ -79,15 +86,22 @@ impl EngineConfig {
             tap_three_finger: look_up_tap || s.bindings.tap_three != mp_config::Action::None,
             tap_four_finger: s.bindings.tap_four != mp_config::Action::None,
             smart_zoom: s.scroll_zoom.smart_zoom,
-            secondary_click_bottom_left: s.point_click.secondary_click == SecondaryClick::BottomLeft,
+            secondary_click_bottom_left: s.point_click.secondary_click
+                == SecondaryClick::BottomLeft,
             middle_click_three: s.bindings.click_three != mp_config::Action::None,
             force_click_look_up: s.point_click.look_up == LookUp::ForceClick,
             scroll: macpadify_scroll,
             pinch: macpadify_scroll && s.scroll_zoom.zoom_in_out,
             rotate: s.scroll_zoom.rotate,
             page_swipe_two: macpadify_scroll
-                && matches!(g.swipe_between_pages, PageSwipe::TwoFingerScroll | PageSwipe::TwoOrThree),
-            page_swipe_three: matches!(g.swipe_between_pages, PageSwipe::Three | PageSwipe::TwoOrThree),
+                && matches!(
+                    g.swipe_between_pages,
+                    PageSwipe::TwoFingerScroll | PageSwipe::TwoOrThree
+                ),
+            page_swipe_three: matches!(
+                g.swipe_between_pages,
+                PageSwipe::Three | PageSwipe::TwoOrThree
+            ),
             swipe_fingers,
             edge_swipe: g.notification_center,
             thumb_pinch: g.launchpad || g.show_desktop,
@@ -126,8 +140,14 @@ mod tests {
         let c = EngineConfig::compile(&Settings::default(), &DeviceInfo::mock());
         assert!(c.three_finger_drag);
         assert_eq!(c.swipe_fingers, vec![4]);
-        assert!(c.tap_three_finger, "look up via three-finger tap is the macOS default");
-        assert!(!c.scroll && !c.pointer, "Windows owns pointer and scroll by default");
+        assert!(
+            c.tap_three_finger,
+            "look up via three-finger tap is the macOS default"
+        );
+        assert!(
+            !c.scroll && !c.pointer,
+            "Windows owns pointer and scroll by default"
+        );
         assert!(c.edge_swipe && c.thumb_pinch);
     }
 }
