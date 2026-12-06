@@ -5,7 +5,7 @@ use std::sync::Arc;
 use mp_config::{
     Action, AppRule, DragStyle, FingerChoice, MouseButton, MouseClickKind, PageSwipe, Settings,
 };
-use mp_core::{Button, Direction, Micros, OutputCommand, Vec2};
+use mp_core::{Button, CommandBatch, Direction, Micros, OutputCommand, Vec2};
 use mp_engine::{GestureEvent, GestureKind, Phase, RotateDir};
 
 use crate::keys;
@@ -24,9 +24,10 @@ pub struct MapContext {
 }
 
 /// Mapper output for one event. `skipped` feeds the gesture log ("would run: Task View").
+/// `commands` is inline (`CommandBatch`), so mapping a frame never allocates.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Mapped {
-    pub commands: Vec<OutputCommand>,
+    pub commands: CommandBatch,
     pub binding_key: Option<&'static str>,
     pub action: Option<Action>,
     pub skipped_in_sandbox: bool,
@@ -94,7 +95,7 @@ impl ActionMapper {
                     matches!(action, Action::System { name } if name.is_system_level());
                 if ctx.sandbox && system_level {
                     return Mapped {
-                        commands: Vec::new(),
+                        commands: CommandBatch::new(),
                         binding_key: Some(key),
                         action: Some(action),
                         skipped_in_sandbox: true,
@@ -119,9 +120,9 @@ impl ActionMapper {
             | GestureKind::Scroll { .. }
             | GestureKind::Pinch { .. } => {
                 log::debug!("[P5] continuous pointer/scroll/pinch event dropped (not mapped yet)");
-                Vec::new()
+                CommandBatch::new()
             }
-            _ => Vec::new(),
+            _ => CommandBatch::new(),
         };
         Mapped {
             commands,
@@ -134,15 +135,16 @@ impl ActionMapper {
     /// → sub-pixel rounding. End flushes the smoothing tail, then releases. Cancel releases at
     /// once and drops the tail (device lost, so the motion is no longer trustworthy).
     /// Change or End without a held button is ignored.
-    fn map_drag(&mut self, ev: &GestureEvent, delta: Vec2, ctx: &MapContext) -> Vec<OutputCommand> {
+    fn map_drag(&mut self, ev: &GestureEvent, delta: Vec2, ctx: &MapContext) -> CommandBatch {
         match ev.phase {
             Phase::Begin => {
                 let d = &self.settings.dragging;
                 if d.style == DragStyle::Off {
-                    return Vec::new();
+                    return CommandBatch::new();
                 }
                 let button = logical_button(d.button);
-                let mut out = Vec::new();
+                // At most three commands: the motion tail, the old button up, the new button down.
+                let mut out = CommandBatch::new();
                 if self.drag_button != Some(button) {
                     if let Some(held) = self.drag_button {
                         out.extend(self.drain_drag_tail());
@@ -162,7 +164,7 @@ impl ActionMapper {
             }
             Phase::Change => {
                 if self.drag_button.is_none() {
-                    return Vec::new();
+                    return CommandBatch::new();
                 }
                 let d = &self.settings.dragging;
                 let (cursor_speed, cursor_accel, frames) = (
@@ -174,18 +176,20 @@ impl ActionMapper {
                 let px = transfer::drag_px(delta, speed, cursor_speed, cursor_accel, ctx.dpi);
                 let avg = self.drag_smooth.push(px, frames);
                 let (dx, dy) = self.drag_px.push_px(avg);
-                if dx == 0 && dy == 0 {
-                    Vec::new()
-                } else {
-                    vec![OutputCommand::Move { dx, dy }]
+                let mut out = CommandBatch::new();
+                if dx != 0 || dy != 0 {
+                    out.push(OutputCommand::Move { dx, dy });
                 }
+                out
             }
             Phase::End => {
                 let Some(button) = self.drag_button.take() else {
                     self.reset_drag_motion(None);
-                    return Vec::new();
+                    return CommandBatch::new();
                 };
-                let mut out: Vec<OutputCommand> = self.drain_drag_tail().into_iter().collect();
+                // At most two commands: the motion tail and the button up.
+                let mut out = CommandBatch::new();
+                out.extend(self.drain_drag_tail());
                 out.push(OutputCommand::Button {
                     button,
                     down: false,
@@ -196,15 +200,15 @@ impl ActionMapper {
             Phase::Cancel => {
                 let Some(button) = self.drag_button.take() else {
                     self.reset_drag_motion(None);
-                    return Vec::new();
+                    return CommandBatch::new();
                 };
                 self.reset_drag_motion(None);
-                vec![OutputCommand::Button {
+                one(OutputCommand::Button {
                     button,
                     down: false,
-                }]
+                })
             }
-            Phase::Discrete => Vec::new(),
+            Phase::Discrete => CommandBatch::new(),
         }
     }
 
@@ -258,12 +262,19 @@ impl ActionMapper {
     }
 
     /// Stuck-button guard, called when the engine resets or the agent pauses.
-    pub fn release_all(&mut self) -> Vec<OutputCommand> {
+    pub fn release_all(&mut self) -> CommandBatch {
         self.reset_drag_motion(None);
         self.pointer_px.reset();
         self.drag_button = None;
-        vec![OutputCommand::ReleaseAll]
+        one(OutputCommand::ReleaseAll)
     }
+}
+
+/// A batch holding exactly `cmd`.
+fn one(cmd: OutputCommand) -> CommandBatch {
+    let mut b = CommandBatch::new();
+    b.push(cmd);
+    b
 }
 
 /// End or Cancel of a three-finger drag: the events that must reach the mapper even when the
@@ -393,47 +404,46 @@ pub fn resolve_action(key: &str, s: &Settings, ctx: &MapContext) -> Action {
 
 /// Commands for a discrete action. Unparseable custom chords are logged and dropped
 /// (the UI's ShortcutRecorder only produces valid ones).
-pub fn action_commands(action: &Action) -> Vec<OutputCommand> {
+pub fn action_commands(action: &Action) -> CommandBatch {
     match action {
-        Action::None => Vec::new(),
+        Action::None => CommandBatch::new(),
         Action::System { name } => match name.chord().map(keys::parse_chord) {
-            Some(Ok(strokes)) => vec![OutputCommand::Keys(strokes)],
+            Some(Ok(strokes)) => one(OutputCommand::Keys(strokes)),
             Some(Err(e)) => {
                 log::error!("chord for {name:?} invalid: {e}");
-                Vec::new()
+                CommandBatch::new()
             }
-            None => Vec::new(),
+            None => CommandBatch::new(),
         },
         Action::Keys { chord } => match keys::parse_chord(&chord.0) {
-            Ok(strokes) => vec![OutputCommand::Keys(strokes)],
+            Ok(strokes) => one(OutputCommand::Keys(strokes)),
             Err(e) => {
                 log::warn!("ignoring shortcut {:?}: {e}", chord.0);
-                Vec::new()
+                CommandBatch::new()
             }
         },
         Action::Mouse { button, kind } => {
             let button = logical_button(*button);
+            // Up to two clicks of two commands each: the batch's full capacity.
             let clicks = if *kind == MouseClickKind::DoubleClick {
                 2
             } else {
                 1
             };
-            (0..clicks)
-                .flat_map(|_| {
-                    [
-                        OutputCommand::Button { button, down: true },
-                        OutputCommand::Button {
-                            button,
-                            down: false,
-                        },
-                    ]
-                })
-                .collect()
+            let mut out = CommandBatch::new();
+            for _ in 0..clicks {
+                out.push(OutputCommand::Button { button, down: true });
+                out.push(OutputCommand::Button {
+                    button,
+                    down: false,
+                });
+            }
+            out
         }
-        Action::Launch { path, args } => vec![OutputCommand::Launch {
+        Action::Launch { path, args } => one(OutputCommand::Launch {
             path: path.clone(),
             args: args.clone(),
-        }],
+        }),
     }
 }
 
@@ -721,6 +731,48 @@ mod tests {
     }
 
     #[test]
+    fn drag_button_switch_with_pending_motion_fills_three_commands() {
+        // Worst drag Begin: motion tail, old button up, new button down. Must fit the batch.
+        let mut s = linear_settings();
+        s.dragging.smoothing_frames = 2;
+        let mut m = ActionMapper::new(Arc::new(s));
+        let ctx = ctx_dpi(25.4);
+        run(
+            &mut m,
+            &[
+                drag(Phase::Begin, 0, 0.0, 0.0),
+                drag(Phase::Change, 1_000, 4.0, 0.0),
+            ],
+            &ctx,
+        );
+        let mut s2 = linear_settings();
+        s2.dragging.button = mp_config::MouseButton::Right;
+        m.set_settings(Arc::new(s2));
+        let mapped = m.map(&drag(Phase::Begin, 2_000, 0.0, 0.0), &ctx);
+        assert_eq!(mapped.commands.len(), 3, "{:?}", mapped.commands);
+        assert_eq!(mapped.commands[1], button(Button::Primary, false));
+        assert_eq!(mapped.commands[2], button(Button::Secondary, true));
+    }
+
+    #[test]
+    fn double_click_fills_the_command_batch_exactly() {
+        let double = Action::Mouse {
+            button: mp_config::MouseButton::Left,
+            kind: MouseClickKind::DoubleClick,
+        };
+        let cmds = action_commands(&double);
+        assert_eq!(
+            cmds.len(),
+            mp_core::MAX_COMMANDS_PER_EVENT,
+            "two down/up pairs"
+        );
+        assert_eq!(cmds[0], button(Button::Primary, true));
+        assert_eq!(cmds[1], button(Button::Primary, false));
+        assert_eq!(cmds[2], button(Button::Primary, true));
+        assert_eq!(cmds[3], button(Button::Primary, false));
+    }
+
+    #[test]
     fn drag_begin_with_held_button_flushes_the_old_tail_before_release() {
         let mut s = linear_settings();
         s.dragging.smoothing_frames = 2;
@@ -870,7 +922,7 @@ mod tests {
             ],
             &ctx,
         );
-        assert_eq!(m.release_all(), vec![OutputCommand::ReleaseAll]);
+        assert_eq!(m.release_all().as_slice(), [OutputCommand::ReleaseAll]);
         assert!(
             run(&mut m, &[drag(Phase::End, 20_000, 0.0, 0.0)], &ctx).is_empty(),
             "nothing left to release"
