@@ -19,7 +19,7 @@ use mp_core::Vec2;
 
 use super::{Proposal, Recognizer, RecognizerId};
 use crate::config::EngineConfig;
-use crate::event::{GestureEvent, GestureKind, Phase};
+use crate::event::{EventBuf, GestureEvent, GestureKind, Phase};
 use crate::tracker::TouchState;
 
 /// Most contacts a swipe may use; a fifth contact is never a swipe.
@@ -85,11 +85,11 @@ impl SwipeRecognizer {
             Direction::Down
         };
         self.state = SwipeState::Done;
-        Proposal::Begin(vec![GestureEvent {
+        Proposal::Begin(EventBuf::one(GestureEvent {
             t: s.t,
             phase: Phase::Discrete,
             kind: GestureKind::Swipe { fingers, dir },
-        }])
+        }))
     }
 }
 
@@ -585,14 +585,14 @@ mod tests {
         // Only 12 mm of settled motion from the anchor (-20 -> -32) emits.
         assert_eq!(
             r.update(&at(48, 4, Vec2::new(-32.0, 0.0), true), &c),
-            Proposal::Begin(vec![GestureEvent {
+            Proposal::Begin(EventBuf::one(GestureEvent {
                 t: Micros::from_ms(48),
                 phase: Phase::Discrete,
                 kind: GestureKind::Swipe {
                     fingers: 4,
                     dir: Direction::Left
                 },
-            }])
+            }))
         );
     }
 

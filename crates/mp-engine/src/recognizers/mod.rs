@@ -3,7 +3,7 @@
 use mp_core::Micros;
 
 use crate::config::EngineConfig;
-use crate::event::GestureEvent;
+use crate::event::EventBuf;
 use crate::tracker::TouchState;
 
 /// Stable ids; also the arbiter's tie-break order (lower wins on equal priority).
@@ -28,11 +28,11 @@ pub enum Proposal {
     /// Could still recognize; keep feeding me.
     Possible,
     /// Wants ownership now; events to emit if granted.
-    Begin(Vec<GestureEvent>),
+    Begin(EventBuf),
     /// Owner only: more events.
-    Continue(Vec<GestureEvent>),
+    Continue(EventBuf),
     /// Owner only: finished; final events.
-    End(Vec<GestureEvent>),
+    End(EventBuf),
     /// Definitely not this gesture until all fingers lift.
     Fail,
 }
@@ -55,8 +55,8 @@ pub trait Recognizer: Send {
     /// `Phase::Cancel` via `cancel` first.
     fn reset(&mut self);
     /// Forced end while owning (device lost, engine disabled). Default: nothing to release.
-    fn cancel(&mut self, _now: Micros) -> Vec<GestureEvent> {
-        Vec::new()
+    fn cancel(&mut self, _now: Micros) -> EventBuf {
+        EventBuf::new()
     }
 }
 

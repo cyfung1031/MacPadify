@@ -2574,6 +2574,7 @@ dependencies = [
 name = "mp-engine"
 version = "0.1.0"
 dependencies = [
+ "arrayvec",
  "log",
  "mp-config",
  "mp-core",

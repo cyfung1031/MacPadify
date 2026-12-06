@@ -102,9 +102,13 @@ trait Recognizer {
     fn next_deadline(&self) -> Option<Micros> { None }
     fn reset(&mut self);
 }
-enum Proposal { Idle, Possible, Begin(Vec<GestureEvent>), Continue(Vec<GestureEvent>),
-                End(Vec<GestureEvent>), Fail }
+enum Proposal { Idle, Possible, Begin(EventBuf), Continue(EventBuf),
+                End(EventBuf), Fail }   // EventBuf: inline, at most MAX_EVENTS_PER_CALL (2) events
 ```
+
+`EventBuf` keeps the per-frame path free of heap allocation. Every recognizer emits at most one
+event per call today, and the second slot is headroom. An overflow asserts in debug builds and
+drops the oldest event in release builds, with an error logged.
 
 | Recognizer | File | Fingers | Emits | Default prio |
 |---|---|---|---|---|
