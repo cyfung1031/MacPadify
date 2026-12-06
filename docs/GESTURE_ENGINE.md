@@ -38,6 +38,23 @@ heuristically. We make it explicit:
   to millimetres. Y grows downward (Windows convention). Missing physical units ⇒ assume a
   100 × 65 mm pad and flag `DeviceInfo.size_is_guess`.
 
+Clarified behaviour (implemented in `mp-core/src/assembler.rs`):
+- A hybrid frame completes at N unique ids; a parallel report (`contact_count == contacts.len()`)
+  is complete even if duplicate ids reduced its unique count.
+- `contact_count > 10` (capacity) drops the report. `Some(0)` with contacts and nothing pending
+  is dropped. `Some(0)` with no contacts is an empty frame: every touching contact lifts.
+- A partial frame with no contacts received is dropped, not padded. Padding uses every touching
+  contact of the last frame that did not arrive, capacity permitting. This is the spec rule;
+  `references/threefingerdragonwindows.md` §3 says to invent positions instead, which we do not do.
+- A touching contact missing from a complete frame is emitted as `Up` in that frame. A tip-0
+  contact that was never touching is dropped silently. Idle empty reports emit nothing.
+- Silence: `on_tick` lifts at `now ≥ last report + silence`. A later report whose gap exceeds
+  `silence` lifts first. Partial frames are dropped at the same point.
+- Frame time: Scan Time deltas (100 µs units, 16-bit wrap) from the last accepted report. The first
+  value after inactivity is only a base; a step of at least half the range is out of order and
+  keeps the clock. Without Scan Time, host time. Frame times never decrease.
+- Zero heap allocation: `push` and `on_tick` use inline `ArrayVec`s; the caller owns `out`.
+
 ## 3. ContactTracker (`mp-engine/src/tracker.rs`)
 
 Per contact id: `down_at`, `start_pos`, `pos`, `prev_pos`, `velocity` (EMA, α=0.4, mm/ms),
