@@ -608,7 +608,10 @@ mod tests {
             let mut s = Settings::default();
             s.advanced.finger_settle_ms = raw;
             normalize(&mut s);
-            assert_eq!(s.advanced.finger_settle_ms, FINGER_SETTLE_MAX_MS, "raw {raw}");
+            assert_eq!(
+                s.advanced.finger_settle_ms, FINGER_SETTLE_MAX_MS,
+                "raw {raw}"
+            );
             assert!(
                 u64::from(s.advanced.finger_settle_ms) * 1_000 < SCAN_CLOCK_HALF_RANGE.0,
                 "silence must stay under the 3.2768 s scan-clock half range"
@@ -617,7 +620,10 @@ mod tests {
         let mut s = Settings::default();
         s.advanced.finger_settle_ms = 120;
         normalize(&mut s);
-        assert_eq!(s.advanced.finger_settle_ms, 120, "values inside the bound are kept");
+        assert_eq!(
+            s.advanced.finger_settle_ms, 120,
+            "values inside the bound are kept"
+        );
     }
 
     #[test]

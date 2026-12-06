@@ -229,7 +229,11 @@ mod tests {
     fn size_to_mm_is_clamped_to_zero_and_the_span() {
         let a = axis(0, 1000, 100.0);
         assert_eq!(a.size_to_mm(500), 50.0);
-        assert_eq!(a.size_to_mm(-500), 0.0, "a size has no origin: negative is 0");
+        assert_eq!(
+            a.size_to_mm(-500),
+            0.0,
+            "a size has no origin: negative is 0"
+        );
         assert_eq!(a.size_to_mm(i32::MIN), 0.0);
         assert_eq!(a.size_to_mm(i32::MAX), 100.0);
     }
