@@ -1,7 +1,7 @@
 //! Hybrid/parallel report stitching + unit conversion. Spec: docs/GESTURE_ENGINE.md §2.
 //! Background: references/windows-precision-touchpad.md §3, references/threefingerdragonwindows.md §3.
 
-use crate::device::{AxisInfo, DeviceInfo};
+use crate::device::DeviceInfo;
 use crate::frame::{
     Contact, ContactPhase, Contacts, Frame, RawContact, RawContacts, RawReport, MAX_CONTACTS,
 };
@@ -12,6 +12,12 @@ use crate::time::Micros;
 const SCAN_UNIT_US: u64 = 100;
 /// A 16-bit scan-time step of at least half the range is read as "went backwards" (out of order).
 const SCAN_HALF_RANGE: u32 = 0x8000;
+
+/// Shortest device-clock gap that the scan-time clock reads as backwards: 0x8000 units, 3.2768 s.
+/// The scan base is only trusted across gaps shorter than the silence timeout, so a silence
+/// (`advanced.finger_settle_ms`) at or above this value would let a 16-bit wrap be misread.
+/// `mp-config` clamps the setting well below it.
+pub const SCAN_CLOCK_HALF_RANGE: Micros = Micros(SCAN_HALF_RANGE as u64 * SCAN_UNIT_US);
 
 /// Device-clock reference: scan time of the last accepted report and the frame time it maps to.
 #[derive(Debug, Clone, Copy)]
@@ -306,14 +312,14 @@ impl FrameAssembler {
     fn contact(&self, rc: &RawContact, phase: ContactPhase) -> Contact {
         let size = match (rc.width, rc.height) {
             (Some(w), Some(h)) => Some(Vec2::new(
-                size_to_mm(&self.device.x, w),
-                size_to_mm(&self.device.y, h),
+                self.device.x.size_to_mm(w),
+                self.device.y.size_to_mm(h),
             )),
             _ => None,
         };
         Contact {
             id: rc.id,
-            pos: Vec2::new(to_mm(&self.device.x, rc.x), to_mm(&self.device.y, rc.y)),
+            pos: Vec2::new(self.device.x.to_mm(rc.x), self.device.y.to_mm(rc.y)),
             phase,
             confidence: rc.confidence,
             size,
@@ -380,37 +386,6 @@ fn dedup_into(dst: &mut RawContacts, src: &[RawContact], limit: usize) {
         if dst.try_push(*rc).is_err() {
             break;
         }
-    }
-}
-
-/// Raw position → millimetres along `axis`. Out-of-range input is clamped to the logical range;
-/// a non-finite result (bad physical extent) becomes 0. Computed in i64 so no input overflows.
-fn to_mm(axis: &AxisInfo, raw: i32) -> f32 {
-    let (lo, hi) = (
-        axis.logical_min.min(axis.logical_max),
-        axis.logical_min.max(axis.logical_max),
-    );
-    let span = (i64::from(hi) - i64::from(lo)).max(1) as f32;
-    let v = (i64::from(raw.clamp(lo, hi)) - i64::from(lo)) as f32 / span * axis.extent_mm;
-    finite_or_zero(v)
-}
-
-/// Contact width/height (a size, so no origin offset) → millimetres along `axis`.
-fn size_to_mm(axis: &AxisInfo, raw: i32) -> f32 {
-    let (lo, hi) = (
-        axis.logical_min.min(axis.logical_max),
-        axis.logical_min.max(axis.logical_max),
-    );
-    let span = (i64::from(hi) - i64::from(lo)).max(1);
-    let v = i64::from(raw.max(0)).min(span) as f32 / span as f32 * axis.extent_mm;
-    finite_or_zero(v)
-}
-
-fn finite_or_zero(v: f32) -> f32 {
-    if v.is_finite() {
-        v
-    } else {
-        0.0
     }
 }
 
@@ -1079,6 +1054,16 @@ mod tests {
             Micros(500 * 100),
             "rewound report keeps the last frame time"
         );
+    }
+
+    #[test]
+    fn scan_wrap_is_decoded_across_the_longest_gap_a_200_ms_silence_keeps() {
+        // 200 ms is the `finger_settle_ms` maximum. A 199 ms gap keeps the scan base, so the
+        // 16-bit wrap inside it (65 000 → 1 454 is 1 990 units) is decoded, not read as backwards.
+        let mut a = FrameAssembler::new(DeviceInfo::mock(), Micros::from_ms(200));
+        feed(&mut a, &scanned(0, 65_000, Some(1), &[rc(0, 1, 1)]));
+        let out = feed(&mut a, &scanned(199_000, 1_454, Some(1), &[rc(0, 1, 1)]));
+        assert_eq!(out[0].t, Micros(199_000));
     }
 
     #[test]
