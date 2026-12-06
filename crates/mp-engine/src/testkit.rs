@@ -33,11 +33,22 @@ impl Default for Script {
 
 impl Script {
     pub fn new() -> Self {
-        Script { t: Micros::ZERO, contacts: Contacts::new(), next_id: 0, frames: Vec::new(), button: false }
+        Script {
+            t: Micros::ZERO,
+            contacts: Contacts::new(),
+            next_id: 0,
+            frames: Vec::new(),
+            button: false,
+        }
     }
 
     fn emit(&mut self) {
-        self.frames.push(Frame { device: DeviceId(1), t: self.t, contacts: self.contacts.clone(), button: self.button });
+        self.frames.push(Frame {
+            device: DeviceId(1),
+            t: self.t,
+            contacts: self.contacts.clone(),
+            button: self.button,
+        });
         self.contacts.retain(|c| c.phase != ContactPhase::Up);
         for c in &mut self.contacts {
             c.phase = ContactPhase::Move;
@@ -48,7 +59,13 @@ impl Script {
     /// Put new fingers down at the given positions (mm).
     pub fn down(mut self, at: &[Vec2]) -> Self {
         for p in at {
-            self.contacts.push(Contact { id: self.next_id, pos: *p, phase: ContactPhase::Down, confidence: true, size: None });
+            self.contacts.push(Contact {
+                id: self.next_id,
+                pos: *p,
+                phase: ContactPhase::Down,
+                confidence: true,
+                size: None,
+            });
             self.next_id += 1;
         }
         self.emit();

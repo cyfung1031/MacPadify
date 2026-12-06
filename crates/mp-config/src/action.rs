@@ -7,10 +7,21 @@ use serde::{Deserialize, Serialize};
 pub enum Action {
     #[default]
     None,
-    System { name: SystemAction },
-    Mouse { button: MouseButton, kind: MouseClickKind },
-    Keys { chord: KeyChord },
-    Launch { path: String, #[serde(default)] args: Vec<String> },
+    System {
+        name: SystemAction,
+    },
+    Mouse {
+        button: MouseButton,
+        kind: MouseClickKind,
+    },
+    Keys {
+        chord: KeyChord,
+    },
+    Launch {
+        path: String,
+        #[serde(default)]
+        args: Vec<String>,
+    },
 }
 
 impl Action {
@@ -58,12 +69,37 @@ pub enum SystemAction {
 
 impl SystemAction {
     pub const ALL: &'static [SystemAction] = &[
-        Self::TaskView, Self::ShowDesktop, Self::StartMenu, Self::NotificationCenter, Self::QuickSettings,
-        Self::NextDesktop, Self::PrevDesktop, Self::BrowserBack, Self::BrowserForward, Self::ZoomIn,
-        Self::ZoomOut, Self::ZoomReset, Self::AppSwitcher, Self::Search, Self::SnapLeft, Self::SnapRight,
-        Self::Maximize, Self::Minimize, Self::CloseWindow, Self::Copy, Self::Paste, Self::Undo, Self::LookUp,
-        Self::MediaPlayPause, Self::MediaNext, Self::MediaPrev, Self::VolumeUp, Self::VolumeDown, Self::Mute,
-        Self::ShowAppWindows, Self::MagnifierToggle,
+        Self::TaskView,
+        Self::ShowDesktop,
+        Self::StartMenu,
+        Self::NotificationCenter,
+        Self::QuickSettings,
+        Self::NextDesktop,
+        Self::PrevDesktop,
+        Self::BrowserBack,
+        Self::BrowserForward,
+        Self::ZoomIn,
+        Self::ZoomOut,
+        Self::ZoomReset,
+        Self::AppSwitcher,
+        Self::Search,
+        Self::SnapLeft,
+        Self::SnapRight,
+        Self::Maximize,
+        Self::Minimize,
+        Self::CloseWindow,
+        Self::Copy,
+        Self::Paste,
+        Self::Undo,
+        Self::LookUp,
+        Self::MediaPlayPause,
+        Self::MediaNext,
+        Self::MediaPrev,
+        Self::VolumeUp,
+        Self::VolumeDown,
+        Self::Mute,
+        Self::ShowAppWindows,
+        Self::MagnifierToggle,
     ];
 
     /// The Windows shortcut implementing this action, or `None` when Windows has no

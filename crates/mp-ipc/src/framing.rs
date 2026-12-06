@@ -55,11 +55,31 @@ mod tests {
     #[test]
     fn roundtrip_and_eof() {
         let mut buf = Vec::new();
-        write_message(&mut buf, &UiToAgent::Hello { protocol: PROTOCOL_VERSION }).unwrap();
-        write_message(&mut buf, &UiToAgent::SetSettings { settings: Box::default() }).unwrap();
+        write_message(
+            &mut buf,
+            &UiToAgent::Hello {
+                protocol: PROTOCOL_VERSION,
+            },
+        )
+        .unwrap();
+        write_message(
+            &mut buf,
+            &UiToAgent::SetSettings {
+                settings: Box::default(),
+            },
+        )
+        .unwrap();
         let mut r = buf.as_slice();
-        assert_eq!(read_message::<UiToAgent>(&mut r).unwrap(), Some(UiToAgent::Hello { protocol: PROTOCOL_VERSION }));
-        assert!(matches!(read_message::<UiToAgent>(&mut r).unwrap(), Some(UiToAgent::SetSettings { .. })));
+        assert_eq!(
+            read_message::<UiToAgent>(&mut r).unwrap(),
+            Some(UiToAgent::Hello {
+                protocol: PROTOCOL_VERSION
+            })
+        );
+        assert!(matches!(
+            read_message::<UiToAgent>(&mut r).unwrap(),
+            Some(UiToAgent::SetSettings { .. })
+        ));
         assert_eq!(read_message::<UiToAgent>(&mut r).unwrap(), None);
     }
 }
