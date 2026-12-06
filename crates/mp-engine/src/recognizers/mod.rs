@@ -102,7 +102,7 @@ pub fn build(cfg: &EngineConfig) -> Vec<Box<dyn Recognizer>> {
 /// the first touch.
 macro_rules! stub_recognizer {
     ($ty:ident, $id:expr, $prio:expr, $counts:pat, $phase:literal, $spec:literal) => {
-        #[doc = concat!("Inert until ", $phase, ": ", $spec, ".")]
+        #[doc = concat!("Inert until `", $phase, "`: ", $spec, ".")]
         #[derive(Default)]
         pub struct $ty {
             _private: (),
