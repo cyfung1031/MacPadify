@@ -1,0 +1,115 @@
+name: CI
+
+on:
+  # Branch pushes are covered by the pull_request trigger; running both would build every PR twice.
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  # Superseded PR runs are cancelled; runs on main are always completed.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+# This repository uses the SHA-256 object format. actions/checkout creates a SHA-1 repository on
+# the runner and fails with "mismatched algorithms: client sha1; server sha256", so each job
+# checks out with plain git instead. github.ref is refs/pull/N/merge on PRs and refs/heads/* on
+# pushes. Requires git 2.29+ (all GitHub-hosted runners have it).
+jobs:
+  linux:
+    name: Format, clippy, test, docs (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out (SHA-256 repository)
+        shell: bash
+        run: |
+          git init --quiet --object-format=sha256 .
+          git remote add origin "https://github.com/${{ github.repository }}"
+          git fetch --no-tags --depth=1 origin "${{ github.ref }}"
+          git checkout --quiet --detach FETCH_HEAD
+      # Slint's software renderer links fontconfig through pkg-config at build time
+      # (yeslogic-fontconfig-sys). Wayland, X11 and xkbcommon are dlopen-ed at run time, so
+      # they need no -dev packages.
+      - name: Install system packages
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libfontconfig1-dev
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+      - name: Docs
+        run: cargo doc --workspace --no-deps --locked
+        env:
+          RUSTDOCFLAGS: -D warnings
+
+  cross-check:
+    name: Check Windows targets (cross, Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out (SHA-256 repository)
+        shell: bash
+        run: |
+          git init --quiet --object-format=sha256 .
+          git remote add origin "https://github.com/${{ github.repository }}"
+          git fetch --no-tags --depth=1 origin "${{ github.ref }}"
+          git checkout --quiet --detach FETCH_HEAD
+      - name: Install system packages
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libfontconfig1-dev
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc, aarch64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo check --workspace --locked --target x86_64-pc-windows-msvc
+      - run: cargo check --workspace --locked --target aarch64-pc-windows-msvc
+
+  windows:
+    name: Clippy, test and build (Windows x64)
+    runs-on: windows-latest
+    steps:
+      - name: Check out (SHA-256 repository)
+        shell: bash
+        run: |
+          git init --quiet --object-format=sha256 .
+          git remote add origin "https://github.com/${{ github.repository }}"
+          git fetch --no-tags --depth=1 origin "${{ github.ref }}"
+          git checkout --quiet --detach FETCH_HEAD
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      # Windows-only modules (cfg(windows)) are compiled only here, so lint them natively.
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+      - run: cargo build --release --locked -p macpadify
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macpadify-windows-x64
+          path: target/release/macpadify.exe
+          if-no-files-found: error
+
+  msrv:
+    name: Minimum supported Rust version (1.95)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out (SHA-256 repository)
+        shell: bash
+        run: |
+          git init --quiet --object-format=sha256 .
+          git remote add origin "https://github.com/${{ github.repository }}"
+          git fetch --no-tags --depth=1 origin "${{ github.ref }}"
+          git checkout --quiet --detach FETCH_HEAD
+      - name: Install system packages
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libfontconfig1-dev
+      # Must match `rust-version` in the workspace Cargo.toml.
+      - uses: dtolnay/rust-toolchain@1.95
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo check --workspace --locked
