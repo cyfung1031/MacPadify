@@ -122,13 +122,42 @@ enum Proposal { Idle, Possible, Begin(Vec<GestureEvent>), Continue(Vec<GestureEv
 ### 4.1 ThreeFingerDrag state machine (port of reference `ThreeFingerDrag.cs` + `FingerCounter.cs`)
 
 ```
-Idle ──3 settled fingers, travel ≥ start_distance_mm, gesture origin had 3 fingers──► Dragging
-Dragging ──frame, ≥2 fingers, same ids──► Dragging (emit Move; restart release timer)
+Idle ──3 settled fingers, travel ≥ start_distance_mm, origin = 3──► Dragging (emit Begin)
+Idle ──origin > 3, or origin = 3 and count ≠ 3──► Failed (until all lift)
+Dragging ──frame, ≥2 fingers, same ids──► Dragging (emit Change; restart release timer)
 Dragging ──fingers < 2 or origin≠3──► Releasing (deadline = now + release_delay_ms)
-Releasing ──3 fingers return within delay──► Dragging (no new mouse-down)
+Releasing ──3 fingers return within delay, origin = 3──► Dragging (no new mouse-down)
 Releasing ──deadline──► Idle (emit End)
-Any ──engine reset / device lost──► Idle (emit End)  // stuck-button guard
+Any ──engine reset / device lost──► Idle (emit Cancel)  // stuck-button guard
 ```
+Decisions (recognizer `drag.rs`):
+- **Origin** = `TouchState.session_max_count`: the largest finger count since all fingers were last
+  lifted. It is the reference's `originalFingersCount`, and it does not shrink while fingers stay down.
+- **Failed** (not in the reference's state list): a touch whose origin exceeds 3, or whose origin is 3
+  and whose count later drops below 3, can never start a drag. Re-placing fingers does not re-arm it.
+  Only all-lift returns to `Idle`. Otherwise a three-finger touch that loses one finger before the
+  start would re-arm when a finger returns.
+- **Travel** (`Idle` → `Dragging`): the longest per-finger *net* displacement from each finger's anchor.
+  Anchors are the positions when arming began (or when the contact ids last changed, with travel reset to
+  zero). The arming frame is the anchor, so its own motion is not counted. Non-finite positions are ignored.
+  Net displacement does not depend on frame rate. Zero-mean sensor noise stays bounded and cannot start
+  a drag, while a slow, steady start still reaches `start_distance_mm`. Travel can fall when fingers drift back.
+  The reference's per-frame summing with a per-frame floor was rejected: it never started a slow drag, and
+  its result depended on the sample rate.
+- **Four or more fingers while dragging** go to `Releasing` (origin ≠ 3). `accepts_count` is true while
+  the drag owns the touch, so the arbiter does not cut the owner off on a 4th finger. The Releasing
+  grace then applies, and the origin keeps the drag from resuming.
+- **Two fingers while dragging** keep the drag when `continue_with_two_fingers` is on, and otherwise
+  enter `Releasing`.
+- **`release_delay_ms = 0`** ends the drag on the frame that leaves `Dragging`, with no `Releasing` state.
+- **Still frames** while `Dragging` emit `Change` with zero delta. The mapper's `smoothing_frames`
+  window counts frames (reference `CursorAveraging`). Dropping still frames would hold pending motion
+  until the next move. Frames dropped by the jump filter, id changes or non-finite deltas emit nothing.
+- **Cancel vs End**: a forced end (reset, device lost, arbiter rebuild) emits `Phase::Cancel`, not
+  `End`, through `Recognizer::cancel`. The button is released either way. `Cancel` is emitted only
+  while the button is held (`Dragging`/`Releasing`).
+- Deadlines are `t + release_delay` with saturating arithmetic. Timestamps are never subtracted.
+
 Motion = longest per-finger displacement among settled, common ids (reference
 `DistanceManager.GetLongestDist2D`) — more robust than centroid when one finger slips.
 
