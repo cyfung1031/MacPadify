@@ -9,6 +9,9 @@
 //!   the body is then unread, so the stream is out of sync and the connection must be closed.
 //! - The body buffer grows only with bytes actually received, never by the peer's claimed length.
 //! - Partial reads and writes, and `ErrorKind::Interrupted`, are retried internally.
+//! - `ErrorKind::WouldBlock` is not retried: it surfaces as [`FrameError::Io`]. A partly read
+//!   frame cannot be resumed, so the stream must be blocking (or read with a timeout that is
+//!   treated as fatal).
 //! - [`FrameError::is_recoverable`] tells whether the next frame can still be read.
 
 use std::io::{self, Read, Write};
@@ -66,6 +69,10 @@ impl FrameError {
     /// [`read_message`] call can read the following frame. Only a body that was consumed in full
     /// and then rejected ([`Json`](Self::Json)) or a zero-length header ([`Empty`](Self::Empty))
     /// qualify. Callers should close the connection on any other error.
+    ///
+    /// Conservative for [`TooLarge`](Self::TooLarge) from [`write_message`]: nothing was written,
+    /// so the stream is intact, but the variant is reported as fatal because it is also what a
+    /// read returns for an oversized header. New variants default to fatal.
     pub fn is_recoverable(&self) -> bool {
         matches!(self, FrameError::Json(_) | FrameError::Empty)
     }
@@ -124,14 +131,22 @@ pub fn read_message<T: DeserializeOwned>(r: &mut impl Read) -> Result<Option<T>,
             limit,
         });
     }
+    let body = read_body(r, len)?;
+    Ok(Some(serde_json::from_slice(&body)?))
+}
+
+/// Reads exactly `len` body bytes, or reports `Truncated` if the stream ends first.
+///
+/// The buffer starts empty and grows only as bytes arrive, so a peer that claims a large length
+/// and then sends little costs memory proportional to what it sent, not to what it claimed.
+fn read_body(r: &mut impl Read, len: u32) -> Result<Vec<u8>, FrameError> {
     let expected = len as usize;
-    // Grows with the bytes that actually arrive; a lying header cannot force a large allocation.
     let mut body = Vec::new();
     let received = r.by_ref().take(u64::from(len)).read_to_end(&mut body)?;
     if received != expected {
         return Err(FrameError::Truncated { expected, received });
     }
-    Ok(Some(serde_json::from_slice(&body)?))
+    Ok(body)
 }
 
 /// Fills `buf` as far as the stream allows. Returns the bytes read; short only at EOF.
@@ -696,6 +711,52 @@ mod tests {
             matches!(res, Err(FrameError::Truncated { expected, received }) if expected == MAX_MESSAGE_BYTES as usize - 1 && received == 10),
             "{res:?}"
         );
+    }
+
+    #[test]
+    fn body_buffer_capacity_tracks_received_bytes_not_claimed_length() {
+        // A peer claiming the full 1 MiB and sending 10 bytes must not make us reserve 1 MiB.
+        let mut r: &[u8] = b"0123456789";
+        let res = read_body(&mut r, MAX_MESSAGE_BYTES);
+        assert!(matches!(
+            res,
+            Err(FrameError::Truncated { expected, received: 10 }) if expected == MAX_MESSAGE_BYTES as usize
+        ));
+        // Successful reads of a small body also stay near their size.
+        let mut r: &[u8] = b"0123456789";
+        let body = read_body(&mut r, 10).unwrap();
+        assert_eq!(body, b"0123456789");
+        assert!(body.capacity() < 4096, "capacity {}", body.capacity());
+    }
+
+    #[test]
+    fn would_block_is_fatal_io_not_retried() {
+        // Non-blocking streams are out of contract: a retry would have to keep the partial
+        // frame, which this decoder does not do. WouldBlock must surface as a fatal Io error
+        // rather than being spun on or silently dropping bytes.
+        struct WouldBlockAfterHeader(Vec<u8>);
+        impl Read for WouldBlockAfterHeader {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                if self.0.is_empty() {
+                    return Err(io::Error::from(io::ErrorKind::WouldBlock));
+                }
+                let n = buf.len().min(self.0.len());
+                buf[..n].copy_from_slice(&self.0[..n]);
+                self.0.drain(..n);
+                Ok(n)
+            }
+        }
+        let full = encode(&UiToAgent::Quit);
+        let mut r = WouldBlockAfterHeader(full[..full.len() - 2].to_vec());
+        match read_message::<UiToAgent>(&mut r) {
+            Err(e @ FrameError::Io(_)) => {
+                assert!(!e.is_recoverable());
+                assert!(
+                    matches!(e, FrameError::Io(ref io) if io.kind() == io::ErrorKind::WouldBlock)
+                );
+            }
+            other => panic!("expected Io(WouldBlock), got {other:?}"),
+        }
     }
 
     // ---- zero-length and malformed bodies ----------------------------------------------------

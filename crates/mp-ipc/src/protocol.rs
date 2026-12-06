@@ -232,6 +232,64 @@ mod tests {
     }
 
     #[test]
+    fn hello_handshake_over_framing_accepts_match_and_rejects_mismatch() {
+        use crate::framing::{read_message, write_message};
+
+        let mut wire = Vec::new();
+        write_message(
+            &mut wire,
+            &UiToAgent::Hello {
+                protocol: PROTOCOL_VERSION,
+            },
+        )
+        .unwrap();
+        write_message(
+            &mut wire,
+            &UiToAgent::Hello {
+                protocol: PROTOCOL_VERSION + 1,
+            },
+        )
+        .unwrap();
+        let mut r = wire.as_slice();
+
+        let UiToAgent::Hello { protocol } = read_message(&mut r).unwrap().unwrap() else {
+            panic!("expected Hello");
+        };
+        assert_eq!(check_protocol(protocol), Ok(()));
+
+        let UiToAgent::Hello { protocol } = read_message(&mut r).unwrap().unwrap() else {
+            panic!("expected Hello");
+        };
+        assert_eq!(
+            check_protocol(protocol).unwrap_err().peer,
+            PROTOCOL_VERSION + 1
+        );
+    }
+
+    #[test]
+    fn welcome_carries_the_agent_protocol_version() {
+        use crate::framing::{read_message, write_message};
+
+        let welcome = AgentToUi::Welcome {
+            protocol: PROTOCOL_VERSION,
+            state: Box::new(AgentState {
+                settings: mp_config::Settings::default(),
+                warnings: Vec::new(),
+                devices: Vec::new(),
+                status: AgentStatus::default(),
+                capabilities: Capabilities::default(),
+            }),
+        };
+        let mut wire = Vec::new();
+        write_message(&mut wire, &welcome).unwrap();
+        let got: AgentToUi = read_message(&mut wire.as_slice()).unwrap().unwrap();
+        match got {
+            AgentToUi::Welcome { protocol, .. } => assert_eq!(check_protocol(protocol), Ok(())),
+            other => panic!("expected Welcome, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn protocol_mismatch_message_names_both_versions() {
         let msg = check_protocol(99).unwrap_err().to_string();
         assert!(
