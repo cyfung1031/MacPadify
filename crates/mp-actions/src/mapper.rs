@@ -6,8 +6,8 @@ use mp_config::{Action, AppRule, FingerChoice, MouseButton, MouseClickKind, Page
 use mp_core::{Button, Direction, OutputCommand};
 use mp_engine::{GestureEvent, GestureKind, RotateDir};
 
-use crate::transfer::SubpixelAccumulator;
 use crate::keys;
+use crate::transfer::SubpixelAccumulator;
 
 /// Per-call context gathered by the agent (cheap; ForegroundApp is cached).
 #[derive(Debug, Clone, Default)]
@@ -58,19 +58,31 @@ impl ActionMapper {
             }
         }
         match ev.kind {
-            GestureKind::Drag { .. } | GestureKind::PointerMove { .. } | GestureKind::Scroll { .. } | GestureKind::Pinch { .. } => {
-                self.map_continuous(ev, ctx)
-            }
+            GestureKind::Drag { .. }
+            | GestureKind::PointerMove { .. }
+            | GestureKind::Scroll { .. }
+            | GestureKind::Pinch { .. } => self.map_continuous(ev, ctx),
             _ => {
                 let Some(key) = binding_key(&ev.kind, &self.settings) else {
                     return Mapped::default();
                 };
                 let action = resolve_action(key, &self.settings, ctx);
-                let system_level = matches!(action, Action::System { name } if name.is_system_level());
+                let system_level =
+                    matches!(action, Action::System { name } if name.is_system_level());
                 if ctx.sandbox && system_level {
-                    return Mapped { commands: Vec::new(), binding_key: Some(key), action: Some(action), skipped_in_sandbox: true };
+                    return Mapped {
+                        commands: Vec::new(),
+                        binding_key: Some(key),
+                        action: Some(action),
+                        skipped_in_sandbox: true,
+                    };
                 }
-                Mapped { commands: action_commands(&action), binding_key: Some(key), action: Some(action), skipped_in_sandbox: false }
+                Mapped {
+                    commands: action_commands(&action),
+                    binding_key: Some(key),
+                    action: Some(action),
+                    skipped_in_sandbox: false,
+                }
             }
         }
     }
@@ -79,7 +91,13 @@ impl ActionMapper {
     /// `transfer::drag_acceleration` × dpi and `dragging.smoothing_frames`, End/Cancel → Button up.
     /// PointerMove/Scroll/Pinch: GESTURE_ENGINE.md §6; natural scrolling inverts wheel sign.
     fn map_continuous(&mut self, ev: &GestureEvent, ctx: &MapContext) -> Mapped {
-        let _ = (ev, ctx, &mut self.drag_px, &mut self.pointer_px, &mut self.drag_button);
+        let _ = (
+            ev,
+            ctx,
+            &mut self.drag_px,
+            &mut self.pointer_px,
+            &mut self.drag_button,
+        );
         todo!("[P1] ActionMapper::map_continuous — drag first, then [P5] pointer/scroll/pinch")
     }
 
@@ -94,7 +112,9 @@ impl ActionMapper {
 
 fn matching_rule<'a>(rules: &'a [AppRule], ctx: &MapContext) -> Option<&'a AppRule> {
     let process = ctx.foreground_process.as_deref()?;
-    rules.iter().find(|r| r.process.eq_ignore_ascii_case(process))
+    rules
+        .iter()
+        .find(|r| r.process.eq_ignore_ascii_case(process))
 }
 
 /// Which `Bindings` field a discrete gesture triggers under the current settings.
@@ -103,27 +123,57 @@ pub fn binding_key(kind: &GestureKind, s: &Settings) -> Option<&'static str> {
     let owns = |choice: FingerChoice, fingers: u8| choice.fingers() == Some(fingers);
     Some(match *kind {
         GestureKind::Tap { fingers: 3 } => {
-            if s.point_click.look_up == mp_config::LookUp::ThreeFingerTap { "look_up" } else { "tap_three" }
+            if s.point_click.look_up == mp_config::LookUp::ThreeFingerTap {
+                "look_up"
+            } else {
+                "tap_three"
+            }
         }
         GestureKind::Tap { fingers: 4 } => "tap_four",
         GestureKind::DoubleTap { fingers: 2 } if s.scroll_zoom.smart_zoom => "smart_zoom",
-        GestureKind::Click { kind: mp_engine::ClickKind::Middle } => "click_three",
-        GestureKind::Click { kind: mp_engine::ClickKind::Force } => "look_up",
-        GestureKind::Rotate { dir: RotateDir::Clockwise } => "rotate_cw",
-        GestureKind::Rotate { dir: RotateDir::CounterClockwise } => "rotate_ccw",
+        GestureKind::Click {
+            kind: mp_engine::ClickKind::Middle,
+        } => "click_three",
+        GestureKind::Click {
+            kind: mp_engine::ClickKind::Force,
+        } => "look_up",
+        GestureKind::Rotate {
+            dir: RotateDir::Clockwise,
+        } => "rotate_cw",
+        GestureKind::Rotate {
+            dir: RotateDir::CounterClockwise,
+        } => "rotate_ccw",
         GestureKind::EdgeSwipeFromRight => "notification_center",
         GestureKind::ThumbPinch { inward: true } if g.launchpad => "launchpad",
         GestureKind::ThumbPinch { inward: false } if g.show_desktop => "show_desktop",
-        GestureKind::PageSwipe { dir: Direction::Left, .. } => "swipe_pages_left",
-        GestureKind::PageSwipe { dir: Direction::Right, .. } => "swipe_pages_right",
+        GestureKind::PageSwipe {
+            dir: Direction::Left,
+            ..
+        } => "swipe_pages_left",
+        GestureKind::PageSwipe {
+            dir: Direction::Right,
+            ..
+        } => "swipe_pages_right",
         GestureKind::Swipe { fingers, dir } => match dir {
             Direction::Left | Direction::Right if owns(g.swipe_between_desktops, fingers) => {
-                if dir == Direction::Left { "desktops_left" } else { "desktops_right" }
+                if dir == Direction::Left {
+                    "desktops_left"
+                } else {
+                    "desktops_right"
+                }
             }
             Direction::Left | Direction::Right
-                if fingers == 3 && matches!(g.swipe_between_pages, PageSwipe::Three | PageSwipe::TwoOrThree) =>
+                if fingers == 3
+                    && matches!(
+                        g.swipe_between_pages,
+                        PageSwipe::Three | PageSwipe::TwoOrThree
+                    ) =>
             {
-                if dir == Direction::Left { "swipe_pages_left" } else { "swipe_pages_right" }
+                if dir == Direction::Left {
+                    "swipe_pages_left"
+                } else {
+                    "swipe_pages_right"
+                }
             }
             Direction::Up if owns(g.mission_control, fingers) => "mission_control",
             Direction::Down if owns(g.app_expose, fingers) => "app_expose",
@@ -201,12 +251,27 @@ pub fn action_commands(action: &Action) -> Vec<OutputCommand> {
         },
         Action::Mouse { button, kind } => {
             let button = logical_button(*button);
-            let clicks = if *kind == MouseClickKind::DoubleClick { 2 } else { 1 };
+            let clicks = if *kind == MouseClickKind::DoubleClick {
+                2
+            } else {
+                1
+            };
             (0..clicks)
-                .flat_map(|_| [OutputCommand::Button { button, down: true }, OutputCommand::Button { button, down: false }])
+                .flat_map(|_| {
+                    [
+                        OutputCommand::Button { button, down: true },
+                        OutputCommand::Button {
+                            button,
+                            down: false,
+                        },
+                    ]
+                })
                 .collect()
         }
-        Action::Launch { path, args } => vec![OutputCommand::Launch { path: path.clone(), args: args.clone() }],
+        Action::Launch { path, args } => vec![OutputCommand::Launch {
+            path: path.clone(),
+            args: args.clone(),
+        }],
     }
 }
 
@@ -226,15 +291,34 @@ mod tests {
     use mp_engine::Phase;
 
     fn discrete(kind: GestureKind) -> GestureEvent {
-        GestureEvent { t: mp_core::Micros(0), phase: Phase::Discrete, kind }
+        GestureEvent {
+            t: mp_core::Micros(0),
+            phase: Phase::Discrete,
+            kind,
+        }
     }
 
     #[test]
     fn default_four_finger_up_is_task_view() {
         let s = Settings::default();
-        assert_eq!(binding_key(&GestureKind::Swipe { fingers: 4, dir: Direction::Up }, &s), Some("mission_control"));
+        assert_eq!(
+            binding_key(
+                &GestureKind::Swipe {
+                    fingers: 4,
+                    dir: Direction::Up
+                },
+                &s
+            ),
+            Some("mission_control")
+        );
         let mut m = ActionMapper::new(Arc::new(s));
-        let out = m.map(&discrete(GestureKind::Swipe { fingers: 4, dir: Direction::Up }), &MapContext::default());
+        let out = m.map(
+            &discrete(GestureKind::Swipe {
+                fingers: 4,
+                dir: Direction::Up,
+            }),
+            &MapContext::default(),
+        );
         assert_eq!(out.commands.len(), 1);
         assert!(matches!(&out.commands[0], OutputCommand::Keys(k) if k.len() == 4));
     }
@@ -242,7 +326,10 @@ mod tests {
     #[test]
     fn sandbox_skips_system_level_actions() {
         let mut m = ActionMapper::new(Arc::new(Settings::default()));
-        let ctx = MapContext { sandbox: true, ..Default::default() };
+        let ctx = MapContext {
+            sandbox: true,
+            ..Default::default()
+        };
         let out = m.map(&discrete(GestureKind::EdgeSwipeFromRight), &ctx);
         assert!(out.skipped_in_sandbox);
         assert!(out.commands.is_empty());
@@ -251,19 +338,37 @@ mod tests {
     #[test]
     fn app_rule_overrides_and_disables() {
         let mut s = Settings::default();
-        let mut rule = AppRule { process: "Game.exe".into(), ..Default::default() };
+        let mut rule = AppRule {
+            process: "Game.exe".into(),
+            ..Default::default()
+        };
         rule.bindings.insert("show_desktop".into(), Action::None);
         s.app_rules.push(rule);
-        let ctx = MapContext { foreground_process: Some("game.exe".into()), ..Default::default() };
+        let ctx = MapContext {
+            foreground_process: Some("game.exe".into()),
+            ..Default::default()
+        };
         assert_eq!(resolve_action("show_desktop", &s, &ctx), Action::None);
         s.app_rules[0].disable_all = true;
         let mut m = ActionMapper::new(Arc::new(s));
-        assert_eq!(m.map(&discrete(GestureKind::Tap { fingers: 3 }), &ctx), Mapped::default());
+        assert_eq!(
+            m.map(&discrete(GestureKind::Tap { fingers: 3 }), &ctx),
+            Mapped::default()
+        );
     }
 
     #[test]
     fn three_finger_horizontal_without_owner_uses_generic_binding() {
         let s = Settings::default();
-        assert_eq!(binding_key(&GestureKind::Swipe { fingers: 3, dir: Direction::Left }, &s), Some("swipe_left_three"));
+        assert_eq!(
+            binding_key(
+                &GestureKind::Swipe {
+                    fingers: 3,
+                    dir: Direction::Left
+                },
+                &s
+            ),
+            Some("swipe_left_three")
+        );
     }
 }

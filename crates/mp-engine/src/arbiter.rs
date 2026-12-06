@@ -17,7 +17,11 @@ pub struct Arbiter {
 
 impl Arbiter {
     pub fn new(cfg: &EngineConfig) -> Self {
-        Arbiter { recognizers: recognizers::build(cfg), owner: None, cooldown: None }
+        Arbiter {
+            recognizers: recognizers::build(cfg),
+            owner: None,
+            cooldown: None,
+        }
     }
 
     /// Rebuild after a settings change; cancels the owner first (stuck-button guard).
@@ -37,7 +41,11 @@ impl Arbiter {
     }
 
     pub fn next_deadline(&self) -> Option<Micros> {
-        let rec = self.recognizers.iter().filter_map(|r| r.next_deadline()).min();
+        let rec = self
+            .recognizers
+            .iter()
+            .filter_map(|r| r.next_deadline())
+            .min();
         let cool = self.cooldown.map(|(_, until)| until);
         rec.into_iter().chain(cool).min()
     }
