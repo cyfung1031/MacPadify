@@ -10,13 +10,10 @@ pub struct NamedMutexInstance {
     handle: Option<isize>,
 }
 
-impl Default for NamedMutexInstance {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl NamedMutexInstance {
+    // No `Default`: this type owns a kernel mutex handle, and an unclaimed instance from
+    // `default()` would read as a ready single-instance guard. Construct it only via `new()`.
+    #[allow(clippy::new_without_default)]
     pub fn new() -> Self {
         NamedMutexInstance { handle: None }
     }
