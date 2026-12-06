@@ -1,29 +1,47 @@
 //! Messages between the settings window (client) and the agent (server); both are `macpadify.exe`.
 //! ARCHITECTURE.md §2, UI_DESIGN.md §7. Bump `PROTOCOL_VERSION` on any breaking change.
 
-use serde::{Deserialize, Serialize};
 use mp_config::{Settings, Warning};
 use mp_core::{DeviceInfo, Frame};
+use serde::{Deserialize, Serialize};
 
 pub const PROTOCOL_VERSION: u32 = 1;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum UiToAgent {
-    Hello { protocol: u32 },
+    Hello {
+        protocol: u32,
+    },
     /// Replace settings. Agent validates, persists, applies, replies `SettingsApplied`.
-    SetSettings { settings: Box<Settings> },
+    SetSettings {
+        settings: Box<Settings>,
+    },
     /// Live contacts for the visualizer (UI_DESIGN.md §4 `TouchpadLive`).
-    SubscribeFrames { enabled: bool },
+    SubscribeFrames {
+        enabled: bool,
+    },
     /// Recognized gestures + resulting actions for the gesture log.
-    SubscribeGestures { enabled: bool },
+    SubscribeGestures {
+        enabled: bool,
+    },
     /// Try-it sandbox: system-level actions are logged, not executed.
-    SetSandbox { enabled: bool, perform_system_actions: bool },
-    SetPaused { paused: bool },
+    SetSandbox {
+        enabled: bool,
+        perform_system_actions: bool,
+    },
+    SetPaused {
+        paused: bool,
+    },
     /// One UAC prompt; agent relaunches through the elevated task (WINDOWS_INTEGRATION.md §6).
-    SetWorkWithAdminApps { enabled: bool },
+    SetWorkWithAdminApps {
+        enabled: bool,
+    },
     /// Record raw reports to a `.mprec` file until stopped; agent replies with the path.
-    Record { enabled: bool, note: String },
+    Record {
+        enabled: bool,
+        note: String,
+    },
     OpenLogsFolder,
     /// Sent by a second `macpadify.exe` launch: focus the open settings window or start one.
     OpenSettings,
@@ -32,17 +50,38 @@ pub enum UiToAgent {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
+// `Frame` is streamed per frame to the settings preview; boxing it would heap-allocate on that path (ARCHITECTURE.md §11).
+#[allow(clippy::large_enum_variant)]
 pub enum AgentToUi {
     /// Reply to `Hello`; full state snapshot.
-    Welcome { protocol: u32, state: Box<AgentState> },
+    Welcome {
+        protocol: u32,
+        state: Box<AgentState>,
+    },
     /// Settings after validation + the warnings to render under rows.
-    SettingsApplied { settings: Box<Settings>, warnings: Vec<Warning> },
-    Status { status: AgentStatus },
-    Devices { devices: Vec<DeviceInfo> },
-    Frame { frame: Frame },
-    Gesture { entry: GestureLogEntry },
-    RecordingSaved { path: String },
-    Error { message_id: String, detail: String },
+    SettingsApplied {
+        settings: Box<Settings>,
+        warnings: Vec<Warning>,
+    },
+    Status {
+        status: AgentStatus,
+    },
+    Devices {
+        devices: Vec<DeviceInfo>,
+    },
+    Frame {
+        frame: Frame,
+    },
+    Gesture {
+        entry: GestureLogEntry,
+    },
+    RecordingSaved {
+        path: String,
+    },
+    Error {
+        message_id: String,
+        detail: String,
+    },
     /// Bring the window to the front (another launch asked for settings).
     Activate,
 }

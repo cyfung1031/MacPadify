@@ -25,7 +25,9 @@ pub struct MockOptions {
 
 pub fn platform(options: &MockOptions) -> Platform {
     Platform {
-        input: Box::new(MockInput { options: options.clone() }),
+        input: Box::new(MockInput {
+            options: options.clone(),
+        }),
         output: Box::new(LogOutput::default()),
         suppressor: Box::new(MockSuppressor::default()),
         system_touchpad: Box::new(MemorySystemTouchpad::default()),
@@ -60,16 +62,25 @@ impl InputSource for MockInput {
         let stop = Arc::new(AtomicBool::new(false));
         let recording = match &self.options.script {
             Some(path) => {
-                let file = std::fs::File::open(path)
-                    .map_err(|e| Error::Os { api: "open script", detail: format!("{}: {e}", path.display()) })?;
+                let file = std::fs::File::open(path).map_err(|e| Error::Os {
+                    api: "open script",
+                    detail: format!("{}: {e}", path.display()),
+                })?;
                 Some(
-                    mp_core::record::read(std::io::BufReader::new(file))
-                        .map_err(|e| Error::Os { api: "read script", detail: e.to_string() })?,
+                    mp_core::record::read(std::io::BufReader::new(file)).map_err(|e| {
+                        Error::Os {
+                            api: "read script",
+                            detail: e.to_string(),
+                        }
+                    })?,
                 )
             }
             None => None,
         };
-        let device = recording.as_ref().map(|r| r.header.device.clone()).unwrap_or_else(DeviceInfo::mock);
+        let device = recording
+            .as_ref()
+            .map(|r| r.header.device.clone())
+            .unwrap_or_else(DeviceInfo::mock);
         let looping = self.options.loop_script;
         let stop_flag = stop.clone();
         std::thread::Builder::new()
@@ -86,10 +97,15 @@ impl InputSource for MockInput {
                             return;
                         }
                         if let Some(prev) = prev {
-                            std::thread::sleep(Duration::from_micros(report.t.0.saturating_sub(prev)));
+                            std::thread::sleep(Duration::from_micros(
+                                report.t.0.saturating_sub(prev),
+                            ));
                         }
                         prev = Some(report.t.0);
-                        let report = mp_core::RawReport { t: crate::now(), ..report.clone() };
+                        let report = mp_core::RawReport {
+                            t: crate::now(),
+                            ..report.clone()
+                        };
                         if sink.send(InputEvent::Report(report)).is_err() {
                             return;
                         }
@@ -100,7 +116,10 @@ impl InputSource for MockInput {
                     std::thread::sleep(Duration::from_millis(500));
                 }
             })
-            .map_err(|e| Error::Os { api: "spawn", detail: e.to_string() })?;
+            .map_err(|e| Error::Os {
+                api: "spawn",
+                detail: e.to_string(),
+            })?;
         Ok(Box::new(StopOnDrop(stop)))
     }
 }
@@ -147,7 +166,12 @@ pub struct MemorySystemTouchpad(BTreeMap<SystemTouchpadKey, u32>);
 
 impl SystemTouchpad for MemorySystemTouchpad {
     fn capabilities(&self) -> Result<SystemCapabilities> {
-        Ok(SystemCapabilities { touchpad_present: true, haptics: false, click_force: false, live_apply: true })
+        Ok(SystemCapabilities {
+            touchpad_present: true,
+            haptics: false,
+            click_force: false,
+            live_apply: true,
+        })
     }
     fn read(&self, key: SystemTouchpadKey) -> Result<Option<u32>> {
         Ok(self.0.get(&key).copied())

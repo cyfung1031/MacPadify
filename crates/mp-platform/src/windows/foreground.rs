@@ -7,6 +7,12 @@ pub struct WindowsForeground {
     cache: Option<(isize, String)>,
 }
 
+impl Default for WindowsForeground {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl WindowsForeground {
     pub fn new() -> Self {
         WindowsForeground { cache: None }

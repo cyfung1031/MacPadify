@@ -25,9 +25,18 @@ pub struct AgentOptions {
 /// Run the agent until Quit / sign-out. Returns the process exit code.
 pub fn run(opts: AgentOptions, paths: Paths) -> i32 {
     mp_platform::perf::init_process();
-    log::info!("MacPadify {} data folder {} (portable: {})", env!("CARGO_PKG_VERSION"), paths.root.display(), paths.portable);
+    log::info!(
+        "MacPadify {} data folder {} (portable: {})",
+        env!("CARGO_PKG_VERSION"),
+        paths.root.display(),
+        paths.portable
+    );
     let mut platform = mp_platform::current(&opts.mock);
-    let wait = if opts.wait_for_previous { Duration::from_secs(5) } else { Duration::ZERO };
+    let wait = if opts.wait_for_previous {
+        Duration::from_secs(5)
+    } else {
+        Duration::ZERO
+    };
     match claim(platform.instance.as_mut(), wait) {
         Ok(InstanceRole::Primary) => {}
         Ok(InstanceRole::Secondary) => {
@@ -58,11 +67,16 @@ pub fn run(opts: AgentOptions, paths: Paths) -> i32 {
 }
 
 /// Claim the agent role, retrying for up to `wait` while another instance holds it.
-fn claim(instance: &mut dyn mp_platform::SingleInstance, wait: Duration) -> mp_platform::Result<InstanceRole> {
+fn claim(
+    instance: &mut dyn mp_platform::SingleInstance,
+    wait: Duration,
+) -> mp_platform::Result<InstanceRole> {
     let deadline = Instant::now() + wait;
     loop {
         match instance.claim()? {
-            InstanceRole::Secondary if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(200)),
+            InstanceRole::Secondary if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(200))
+            }
             role => return Ok(role),
         }
     }
@@ -70,7 +84,9 @@ fn claim(instance: &mut dyn mp_platform::SingleInstance, wait: Duration) -> mp_p
 
 /// `macpadify --restore-windows`: stop a running agent, put Windows touchpad settings back.
 pub fn restore_windows(paths: &Paths) -> i32 {
-    let Some(mut platform) = take_over() else { return 1 };
+    let Some(mut platform) = take_over() else {
+        return 1;
+    };
     system::Originals::load(paths).restore(platform.system_touchpad.as_mut());
     0
 }
@@ -78,7 +94,9 @@ pub fn restore_windows(paths: &Paths) -> i32 {
 /// `macpadify --uninstall`: the portable app's uninstaller. Removes autostart and the elevated
 /// logon task and restores Windows settings; the user then deletes the exe (and data folder).
 pub fn uninstall(paths: &Paths) -> i32 {
-    let Some(mut platform) = take_over() else { return 1 };
+    let Some(mut platform) = take_over() else {
+        return 1;
+    };
     system::Originals::load(paths).restore(platform.system_touchpad.as_mut());
     if let Err(e) = platform.autostart.set_mode(AutostartMode::Off) {
         log::error!("removing autostart failed: {e}");

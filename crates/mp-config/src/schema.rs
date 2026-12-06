@@ -3,8 +3,8 @@
 
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Serialize};
 use mp_core::DeviceKey;
+use serde::{Deserialize, Serialize};
 
 use crate::action::{Action, KeyChord, MouseButton, MouseClickKind, SystemAction};
 
@@ -353,7 +353,10 @@ impl Default for Bindings {
             show_desktop: Action::system(S::ShowDesktop),
             tap_three: Action::None,
             tap_four: Action::None,
-            click_three: Action::Mouse { button: MouseButton::Middle, kind: MouseClickKind::Click },
+            click_three: Action::Mouse {
+                button: MouseButton::Middle,
+                kind: MouseClickKind::Click,
+            },
             swipe_up_three: Action::None,
             swipe_down_three: Action::None,
             swipe_left_three: Action::None,
@@ -379,7 +382,12 @@ pub struct DeviceOverrides {
 
 impl Default for DeviceOverrides {
     fn default() -> Self {
-        DeviceOverrides { name: None, enabled: true, tracking_speed: None, dragging_cursor_speed: None }
+        DeviceOverrides {
+            name: None,
+            enabled: true,
+            tracking_speed: None,
+            dragging_cursor_speed: None,
+        }
     }
 }
 

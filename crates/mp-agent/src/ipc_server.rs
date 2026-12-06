@@ -17,64 +17,69 @@ pub fn spawn(agent: Sender<AgentMsg>) -> std::io::Result<()> {
     let name = endpoint_name();
     let listener = Listener::bind(&name)?;
     log::info!("ipc listening on {name}");
-    std::thread::Builder::new().name("ipc-accept".into()).spawn(move || {
-        static NEXT_ID: AtomicU64 = AtomicU64::new(1);
-        let live = Arc::new(AtomicUsize::new(0));
-        loop {
-            let stream = match listener.accept() {
-                Ok(s) => s,
-                Err(e) => {
-                    log::warn!("ipc accept failed: {e}");
-                    continue;
-                }
-            };
-            if live.load(Ordering::Acquire) >= MAX_CLIENTS {
-                log::warn!("ipc: refusing client, {MAX_CLIENTS} already connected");
-                continue;
-            }
-            let client = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-            let mut reader = stream;
-            let mut writer = match reader.try_clone_box() {
-                Ok(w) => w,
-                Err(e) => {
-                    log::warn!("ipc clone failed: {e}");
-                    continue;
-                }
-            };
-            let (tx, rx) = bounded::<AgentToUi>(CLIENT_QUEUE);
-            if agent.send(AgentMsg::ClientConnected { client, tx }).is_err() {
-                return;
-            }
-            live.fetch_add(1, Ordering::AcqRel);
-            let live = live.clone();
-            std::thread::spawn(move || {
-                for msg in rx {
-                    if let Err(e) = write_message(&mut writer, &msg) {
-                        log::debug!("ipc client {client} write ended: {e}");
-                        break;
+    std::thread::Builder::new()
+        .name("ipc-accept".into())
+        .spawn(move || {
+            static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+            let live = Arc::new(AtomicUsize::new(0));
+            loop {
+                let stream = match listener.accept() {
+                    Ok(s) => s,
+                    Err(e) => {
+                        log::warn!("ipc accept failed: {e}");
+                        continue;
                     }
+                };
+                if live.load(Ordering::Acquire) >= MAX_CLIENTS {
+                    log::warn!("ipc: refusing client, {MAX_CLIENTS} already connected");
+                    continue;
                 }
-            });
-            let agent = agent.clone();
-            std::thread::spawn(move || {
-                loop {
-                    match read_message::<UiToAgent>(&mut reader) {
-                        Ok(Some(msg)) => {
-                            if agent.send(AgentMsg::Ui { client, msg }).is_err() {
-                                break;
-                            }
-                        }
-                        Ok(None) => break,
-                        Err(e) => {
-                            log::warn!("ipc client {client} sent invalid data: {e}");
+                let client = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+                let mut reader = stream;
+                let mut writer = match reader.try_clone_box() {
+                    Ok(w) => w,
+                    Err(e) => {
+                        log::warn!("ipc clone failed: {e}");
+                        continue;
+                    }
+                };
+                let (tx, rx) = bounded::<AgentToUi>(CLIENT_QUEUE);
+                if agent
+                    .send(AgentMsg::ClientConnected { client, tx })
+                    .is_err()
+                {
+                    return;
+                }
+                live.fetch_add(1, Ordering::AcqRel);
+                let live = live.clone();
+                std::thread::spawn(move || {
+                    for msg in rx {
+                        if let Err(e) = write_message(&mut writer, &msg) {
+                            log::debug!("ipc client {client} write ended: {e}");
                             break;
                         }
                     }
-                }
-                live.fetch_sub(1, Ordering::AcqRel);
-                let _ = agent.send(AgentMsg::ClientGone { client });
-            });
-        }
-    })?;
+                });
+                let agent = agent.clone();
+                std::thread::spawn(move || {
+                    loop {
+                        match read_message::<UiToAgent>(&mut reader) {
+                            Ok(Some(msg)) => {
+                                if agent.send(AgentMsg::Ui { client, msg }).is_err() {
+                                    break;
+                                }
+                            }
+                            Ok(None) => break,
+                            Err(e) => {
+                                log::warn!("ipc client {client} sent invalid data: {e}");
+                                break;
+                            }
+                        }
+                    }
+                    live.fetch_sub(1, Ordering::AcqRel);
+                    let _ = agent.send(AgentMsg::ClientGone { client });
+                });
+            }
+        })?;
     Ok(())
 }
