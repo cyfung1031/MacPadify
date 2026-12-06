@@ -26,10 +26,10 @@ Columns
 | `general.launch_at_login` | bool | `true` | `Autostart`. |
 | `general.work_with_admin_apps` | bool | `false` | Elevated scheduled task (UIPI). |
 | `general.show_tray_icon` | bool | `true` | Hidden ⇒ relaunching the exe opens Settings. |
-| `general.language` | `"system"` or BCP-47 | `"system"` | en-US, fr-FR, ja-JP, zh-CN, zh-TW at launch (reference parity). |
+| `general.language` | `"system"` or BCP-47 | `"system"` | en-US, fr-FR, ja-JP, zh-CN, zh-TW at launch (reference parity). A value that is not `"system"` or a basic language tag (`en`, `en-US`, `zh-Hant-TW`) resets to `"system"`. |
 | `general.manage_windows_gestures` | bool | `true` | Let MacPadify switch off conflicting Windows gestures (§8). |
 | `general.restore_windows_gestures_on_exit` | bool | `true` | Restore originals on quit/disable. |
-| `general.pause_hotkey` | KeyChord or none | `Ctrl+Alt+Shift+T` | Toggles `enabled`. |
+| `general.pause_hotkey` | KeyChord or `"none"` | `Ctrl+Alt+Shift+T` | Toggles `enabled`. `"none"` (or an empty string) disables it. |
 | `general.log_level` | off/error/warn/info/debug/trace | `info` | |
 
 ## 2. `point_click` (macOS: Point & Click)
@@ -131,6 +131,11 @@ drag — are not rebindable): `look_up`, `smart_zoom`, `rotate_cw`, `rotate_ccw`
 
 ## 8. `advanced` (collapsed "Fine tuning" in UI; every value in mm/ms)
 
+Clamped on load and on every edit (`mp-config::validate`): tap_max_duration_ms 50‥500,
+tap_max_travel_mm 0.2‥5, double_tap_window_ms 100‥800, finger_settle_ms 0‥200,
+swipe_min_distance_mm 3‥50, swipe_direction_ratio 1‥5, edge_zone_mm 1‥20, pinch_min_scale
+0.02‥1, rotate_min_deg 5‥90, thumb_zone_mm 0‥40, gesture_cooldown_ms 0‥2000. NaN resets to the default.
+
 | Key | Default | Meaning |
 |---|---|---|
 | `advanced.tap_max_duration_ms` | 180 | Max contact time for a tap |
@@ -146,10 +151,12 @@ drag — are not rebindable): `look_up`, `smart_zoom`, `rotate_cw`, `rotate_ccw`
 | `advanced.thumb_zone_mm` | 15 | Bottom band where a 4th/5th contact is treated as a thumb |
 | `advanced.gesture_cooldown_ms` | 350 | After a discrete gesture fires, ignore same-finger-count swipes |
 
-## 9. Conflict resolution (implemented in `mp-config::resolve_conflicts`)
+## 9. Conflict resolution and clamping (implemented in `mp-config::validate::normalize`)
 
-Applied after every edit; each forced change returns a `Warning` the UI shows inline under
-the affected row (never a modal).
+Applied after every load and every edit; each forced change returns a `Warning` the UI shows
+inline under the affected row (never a modal). Values are clamped, never rejected. Device
+overrides that are NaN become "inherit". An app rule with no process name is dropped; an unknown
+binding key is dropped from its rule, not the whole rule (both logged only).
 
 1. `dragging.style = three_finger` ⇒ every `FingerChoice` set to `three` becomes `four`;
    `swipe_between_pages = three | two_or_three` becomes `two_finger_scroll`;
@@ -169,3 +176,30 @@ the affected row (never a modal).
    MacPadify to own two-finger tap (OS `twoFingerTapEnabled = off`, engine emits the secondary
    click after `double_tap_window_ms` when no second tap follows — exactly macOS's delay).
    Until that lands (ROADMAP P5) the UI marks Smart zoom "Preview".
+
+---
+
+## 10. File format and versions (`settings.toml`, implemented in `mp-config::{store, migrate}`)
+
+- `version = 1` is written by every build at the current schema. A file without `version` is
+  version 1 and is not rewritten just to add it.
+- **Older versions** are migrated step by step on the raw TOML table before typed
+  deserialization. The file is rewritten at the current version once, after the migration.
+- **Newer versions** (`version` greater than this build's): the file is never read as this
+  schema, never rewritten and never downgraded. The app runs on defaults with a warning
+  (`warn-settings-newer`), and saving is refused so the newer file is not overwritten. If the
+  file is not valid TOML for this build, a top-level `version = N` line is still looked for, so
+  a newer file is recognised even when its body is unreadable here.
+- **Unknown keys** are ignored on load (forward compatibility: a newer build may add keys to the
+  same version) and kept on every rewrite. Keys inside `[[app_rules]]` entries are dropped on
+  rewrite, because array elements are not merged.
+- **Corrupt content** (not UTF-8, invalid TOML, invalid `version`, or a value the schema rejects,
+  such as an unknown enum name) moves the file to `settings.toml.bad`, or `settings.toml.bad.N`
+  when that name is taken, so earlier backups are never overwritten. Defaults are written and a
+  warning (`warn-settings-reset`) is shown. A UTF-8 byte-order mark is accepted.
+- **Unreadable file or unwritable folder**: the settings are used in memory and a warning is
+  shown (`warn-settings-unreadable` or `warn-settings-unwritable`). Startup never fails on
+  content or I/O.
+- **Writes** are atomic: a uniquely named temp file in the same folder, `fsync`, rename over the
+  target, and directory `fsync` on Unix. Missing folders are created. Saving clamps and resolves
+  first, so the file never holds out-of-range values.
