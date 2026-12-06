@@ -9,9 +9,9 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use crossbeam_channel::Sender;
-use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use mp_config::{Settings, Warning};
 use mp_ipc::{AgentToUi, UiToAgent};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use ipc_client::Incoming;
 
@@ -69,7 +69,9 @@ fn run_window() -> Result<(), slint::PlatformError> {
         bridge.on_edited(move || {
             let Some(ui) = weak.upgrade() else { return };
             let settings = STATE.with(|s| vm::read(&ui.global::<Bridge>(), &s.borrow().settings));
-            let _ = tx.send(UiToAgent::SetSettings { settings: Box::new(settings) });
+            let _ = tx.send(UiToAgent::SetSettings {
+                settings: Box::new(settings),
+            });
         });
     }
     {
@@ -86,7 +88,9 @@ fn run_window() -> Result<(), slint::PlatformError> {
                 }
                 st
             });
-            let _ = tx.send(UiToAgent::SetSettings { settings: Box::new(settings) });
+            let _ = tx.send(UiToAgent::SetSettings {
+                settings: Box::new(settings),
+            });
         });
     }
     bridge.on_warning_for(|key, _serial| {
@@ -107,7 +111,10 @@ fn run_window() -> Result<(), slint::PlatformError> {
             let Some(ui) = weak.upgrade() else { return };
             let b = ui.global::<Bridge>();
             b.set_sandbox_open(open);
-            let _ = tx.send(UiToAgent::SetSandbox { enabled: open, perform_system_actions: b.get_sandbox_perform_system() });
+            let _ = tx.send(UiToAgent::SetSandbox {
+                enabled: open,
+                perform_system_actions: b.get_sandbox_perform_system(),
+            });
             let _ = tx.send(UiToAgent::SubscribeFrames { enabled: open });
             let _ = tx.send(UiToAgent::SubscribeGestures { enabled: open });
         });
@@ -117,7 +124,9 @@ fn run_window() -> Result<(), slint::PlatformError> {
         let weak = ui.as_weak();
         bridge.on_toggle_paused(move || {
             if let Some(ui) = weak.upgrade() {
-                let _ = tx.send(UiToAgent::SetPaused { paused: !ui.global::<Bridge>().get_paused() });
+                let _ = tx.send(UiToAgent::SetPaused {
+                    paused: !ui.global::<Bridge>().get_paused(),
+                });
             }
         });
     }
@@ -130,7 +139,10 @@ fn run_window() -> Result<(), slint::PlatformError> {
     {
         let tx = tx.clone();
         bridge.on_record(move |on| {
-            let _ = tx.send(UiToAgent::Record { enabled: on, note: String::new() });
+            let _ = tx.send(UiToAgent::Record {
+                enabled: on,
+                note: String::new(),
+            });
         });
     }
     bridge.on_set_device(|i| log::info!("device {i} selected; per-device overrides are [P5]"));
@@ -218,7 +230,12 @@ fn refresh(b: &Bridge, st: &State) {
         .devices
         .iter()
         .map(|d| {
-            st.settings.devices.get(&d.key).and_then(|o| o.name.clone()).unwrap_or_else(|| d.display_name.clone()).into()
+            st.settings
+                .devices
+                .get(&d.key)
+                .and_then(|o| o.name.clone())
+                .unwrap_or_else(|| d.display_name.clone())
+                .into()
         })
         .collect();
     b.set_devices(ModelRc::new(VecModel::from(names)));

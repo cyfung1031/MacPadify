@@ -80,6 +80,8 @@ pub enum UiToAgent {
 /// that falls behind drops them; control messages are never dropped while the client is connected.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
+// `Frame` is streamed per frame to the settings preview; boxing it would heap-allocate on that path (ARCHITECTURE.md §11).
+#[allow(clippy::large_enum_variant)]
 pub enum AgentToUi {
     /// Reply to `Hello` with a full state snapshot.
     Welcome {

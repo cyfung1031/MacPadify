@@ -9,9 +9,16 @@ use crate::{Result, SystemCapabilities, SystemTouchpad};
 
 pub const SPI_GETTOUCHPADPARAMETERS: u32 = 0x00AE;
 pub const SPI_SETTOUCHPADPARAMETERS: u32 = 0x00AF;
-pub const PRECISION_TOUCHPAD_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\PrecisionTouchPad";
+pub const PRECISION_TOUCHPAD_KEY: &str =
+    r"Software\Microsoft\Windows\CurrentVersion\PrecisionTouchPad";
 
 pub struct WindowsSystemTouchpad;
+
+impl Default for WindowsSystemTouchpad {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl WindowsSystemTouchpad {
     pub fn new() -> Self {

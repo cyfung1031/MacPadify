@@ -15,7 +15,10 @@ pub struct Warning {
 
 impl Warning {
     fn new(key: &str, message_id: &str) -> Self {
-        Warning { key: key.into(), message_id: message_id.into() }
+        Warning {
+            key: key.into(),
+            message_id: message_id.into(),
+        }
     }
 }
 
@@ -28,7 +31,10 @@ pub fn normalize(s: &mut Settings) -> Vec<Warning> {
     if s.dragging.style == DragStyle::ThreeFinger {
         let g = &mut s.gestures;
         for (key, choice) in [
-            ("gestures.swipe_between_desktops", &mut g.swipe_between_desktops),
+            (
+                "gestures.swipe_between_desktops",
+                &mut g.swipe_between_desktops,
+            ),
             ("gestures.mission_control", &mut g.mission_control),
             ("gestures.app_expose", &mut g.app_expose),
         ] {
@@ -37,9 +43,15 @@ pub fn normalize(s: &mut Settings) -> Vec<Warning> {
                 w.push(Warning::new(key, "warn-moved-to-four-fingers-drag"));
             }
         }
-        if matches!(g.swipe_between_pages, PageSwipe::Three | PageSwipe::TwoOrThree) {
+        if matches!(
+            g.swipe_between_pages,
+            PageSwipe::Three | PageSwipe::TwoOrThree
+        ) {
             g.swipe_between_pages = PageSwipe::TwoFingerScroll;
-            w.push(Warning::new("gestures.swipe_between_pages", "warn-pages-two-fingers-drag"));
+            w.push(Warning::new(
+                "gestures.swipe_between_pages",
+                "warn-pages-two-fingers-drag",
+            ));
         }
     }
 
@@ -47,10 +59,16 @@ pub fn normalize(s: &mut Settings) -> Vec<Warning> {
     // (Mission Control = up, App Exposé = down, so vertical gestures never collide.)
     let g = &mut s.gestures;
     if g.swipe_between_desktops == FingerChoice::Three
-        && matches!(g.swipe_between_pages, PageSwipe::Three | PageSwipe::TwoOrThree)
+        && matches!(
+            g.swipe_between_pages,
+            PageSwipe::Three | PageSwipe::TwoOrThree
+        )
     {
         g.swipe_between_pages = PageSwipe::TwoFingerScroll;
-        w.push(Warning::new("gestures.swipe_between_pages", "warn-pages-conflict-desktops"));
+        w.push(Warning::new(
+            "gestures.swipe_between_pages",
+            "warn-pages-conflict-desktops",
+        ));
     }
 
     // Rule 5 is runtime (hook install failure) and reported by the agent, not here.
@@ -59,10 +77,18 @@ pub fn normalize(s: &mut Settings) -> Vec<Warning> {
 
 fn clamp_ranges(s: &mut Settings) {
     fn unit(v: &mut f32) {
-        *v = if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.5 };
+        *v = if v.is_finite() {
+            v.clamp(0.0, 1.0)
+        } else {
+            0.5
+        };
     }
     fn range(v: &mut f32, lo: f32, hi: f32, default: f32) {
-        *v = if v.is_finite() { v.clamp(lo, hi) } else { default };
+        *v = if v.is_finite() {
+            v.clamp(lo, hi)
+        } else {
+            default
+        };
     }
 
     let p = &mut s.point_click;

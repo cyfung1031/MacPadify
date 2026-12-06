@@ -24,7 +24,11 @@ pub struct Engine {
 impl Engine {
     pub fn new(cfg: EngineConfig) -> Self {
         let arbiter = Arbiter::new(&cfg);
-        Engine { cfg, tracker: ContactTracker::new(), arbiter }
+        Engine {
+            cfg,
+            tracker: ContactTracker::new(),
+            arbiter,
+        }
     }
 
     pub fn config(&self) -> &EngineConfig {
