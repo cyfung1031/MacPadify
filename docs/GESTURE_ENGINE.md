@@ -74,6 +74,9 @@ Classification
 - `Thumb`: the lowest non-palm contact, inside `thumb_zone_mm` of the bottom edge, when there
   are ≥4 non-palm contacts (resting thumb), or ≥3 and it moves against the mean motion of the
   others (speed ≥ 0.02 mm/ms on both). Classified per frame.
+  A thumb is not a finger. It is excluded from `count`, the origin, arming, the finger centroid
+  and `ids_changed` (§3 TouchState), so a three-finger gesture with a thumb on the pad reads as
+  three fingers. The thumb stays in `contacts` with `class = Thumb` for thumb gestures.
 
 Timing and identity
 - `dt` = gap to the previous frame, saturating at zero. A zero or backwards step moves positions
@@ -83,13 +86,20 @@ Timing and identity
   (beyond 1000 mm of the origin) hold the previous position; a new contact with such a position
   is dropped.
 
-TouchState (what recognizers see): `contacts` (non-palm: touching, plus those lifted this
-frame), `count` (touching non-palm), `ids_changed` (membership of touching non-palm set changed),
-`session_max_count` (largest count since a touch began from zero fingers; kept through the
-release frame), `centroid` and `spread_mm` (over touching non-palm), `centroid_delta` (mean
-displacement of contacts present on both frames, so landing or lifting fingers do not move it),
-`button`, `t`, `dt`. `update` returns a reference to a snapshot the tracker owns, so the hot path
-does not allocate.
+TouchState (what recognizers see):
+- `contacts`: non-palm contacts, touching ones plus those that lifted this frame. Thumbs are
+  included, with `class = Thumb`.
+- `touching()`: the touching contacts in `contacts`, thumbs included.
+- `fingers()`: the touching contacts that are not thumbs. Finger-count recognizers use this.
+- `count`: `fingers().count()`. `ids_changed`: the finger set changed. `session_max_count`: the
+  largest finger count since a touch began from zero fingers (kept through the release frame).
+- `centroid`, `spread_mm`, `centroid_delta`: over fingers. `centroid_delta` is the mean
+  displacement of fingers present on both frames, so landing or lifting fingers do not move it.
+- `button`, `t`, `dt`.
+
+A recognizer that needs a thumb reads it from `contacts` (`ThumbPinch`). It never reads
+`count` for that, because a resting thumb is not a finger. `update` returns a reference to a
+snapshot the tracker owns, so the hot path does not allocate.
 
 ## 4. Recognizers (`mp-engine/src/recognizers/*.rs`)
 
@@ -113,7 +123,7 @@ drops the oldest event in release builds, with an error logged.
 | Recognizer | File | Fingers | Emits | Default prio |
 |---|---|---|---|---|
 | `Pointer` | `pointer.rs` | 1 | `PointerMove{dx_mm,dy_mm}` (only when pointer_engine=macpadify) | 10 |
-| `Tap` | `tap.rs` | 1–4 | `Tap{n}` (look up = 3), `DoubleTap{2}` (smart zoom) | 40 |
+| `Tap` | `tap.rs` | 3, 4; 2 for double tap | `Tap{3}` (look up), `Tap{4}`, `DoubleTap{2}` (smart zoom). One- and two-finger taps emit nothing: tap to click and right click belong to Windows | 40 |
 | `Click` | `click.rs` | any + button | `SecondaryClick`, `MiddleClick` (3-finger click) | 90 |
 | `Scroll` | `scroll.rs` | 2 | `Scroll{dx,dy}` + `Momentum`, `PageSwipe{dir}` | 50 |
 | `Pinch` | `pinch.rs` | 2 | `Pinch{scale}` (only if scroll_engine=macpadify; else OS) | 55 |
@@ -142,12 +152,17 @@ Decisions (recognizer `drag.rs`):
   Only all-lift returns to `Idle`. Otherwise a three-finger touch that loses one finger before the
   start would re-arm when a finger returns.
 - **Travel** (`Idle` → `Dragging`): the longest per-finger *net* displacement from each finger's anchor.
-  Anchors are the positions when arming began (or when the contact ids last changed, with travel reset to
-  zero). The arming frame is the anchor, so its own motion is not counted. Non-finite positions are ignored.
-  Net displacement does not depend on frame rate. Zero-mean sensor noise stays bounded and cannot start
-  a drag, while a slow, steady start still reaches `start_distance_mm`. Travel can fall when fingers drift back.
-  The reference's per-frame summing with a per-frame floor was rejected: it never started a slow drag, and
-  its result depended on the sample rate.
+  Anchors are the positions when the arming window opened (or when the finger ids last changed, with travel
+  reset to zero). The opening frame is the anchor, so its own motion is not counted. Non-finite positions are
+  ignored. Net displacement does not depend on frame rate. Zero-mean sensor noise stays bounded and cannot
+  start a drag. Travel can fall when fingers drift back.
+- **Arming window**: travel must reach `drag_start_mm` within `ARM_WINDOW` (1 s) of the window opening.
+  A window that expires first re-anchors at the current positions and opens a new one, so a creep of
+  about 2 mm over several seconds never starts a drag (at most about 1 mm per window), while a deliberate
+  start does (2 mm in ~300 ms; at the default 2 mm, any start averaging 2 mm/s or faster). The 1 s value is
+  MacPadify's choice: neither libinput's nor Apple's public docs state a timing. It is listed for hardware
+  calibration in `references/macos-trackpad.md` §3. The reference's per-frame summing with a per-frame floor
+  was rejected: it never started a slow drag, and its result depended on the sample rate.
 - **Four or more fingers while dragging** go to `Releasing` (origin ≠ 3). `accepts_count` is true while
   the drag owns the touch, so the arbiter does not cut the owner off on a 4th finger. The Releasing
   grace then applies, and the origin keeps the drag from resuming.
@@ -194,8 +209,9 @@ as soon as travel exceeds `tap_max_travel_mm`, which is below `start_distance_mm
   - Drag accel: the reference sigmoid
     `0.7 + 0.8·σ(2.6a·(v − 1 + (3 − log2(0.8/0.3 − 1))/(2.6a)) − 3)` with a = acceleration×2;
     a=0 ⇒ 1.0. Velocity v normalized to "1 = average speed" ≈ 0.08 mm/ms.
-    Continuity at a→0: the raw sigmoid tends to ≈0.959 there, so the output is blended toward 1.0
-    as `1 + min(a,1)·(raw − 1)`. a ≥ 1 (default, slider 0.5) is the raw sigmoid unchanged; a→0⁺ → 1.0.
+    Deliberate taper below the default: for sliders under 0.5 (a < 1) the output is blended toward 1.0
+    as `1 + min(a,1)·(raw − 1)`. The raw sigmoid tends to ≈0.959 at a→0⁺, so this meets the flat a=0
+    curve (1.0) without a jump. a ≥ 1 (default slider 0.5 and above) is the raw sigmoid unchanged.
   - Finger speed for `a` is `|delta| / Δt` of the drag frame (ms); a frame with no time elapsed
     reuses the previous speed. The speed is clamped to 0‥4 × average (NaN counts as 0).
   - `dragging.smoothing_frames` = N averages the last N frames of px motion. The lag is owed,

@@ -61,7 +61,7 @@ impl Engine {
         self.arbiter.next_deadline()
     }
 
-    /// Device lost / engine paused: end everything and release held buttons.
+    /// Device lost / engine paused: cancel everything and release held buttons.
     pub fn reset(&mut self, now: Micros, out: &mut Vec<GestureEvent>) {
         self.arbiter.cancel_owner(now, out);
         self.tracker.reset();

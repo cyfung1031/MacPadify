@@ -112,10 +112,10 @@ impl Recognizer for EdgeSwipeRecognizer {
                 if s.button || s.count > 2 {
                     return self.fail();
                 }
-                if s.count < 2 || !s.touching().all(|c| c.settled) {
+                if s.count < 2 || !s.fingers().all(|c| c.settled) {
                     return Proposal::Possible;
                 }
-                if !s.touching().all(|c| Self::in_zone(c.start_pos, cfg)) {
+                if !s.fingers().all(|c| Self::in_zone(c.start_pos, cfg)) {
                     return self.fail();
                 }
                 let anchor = s.centroid;

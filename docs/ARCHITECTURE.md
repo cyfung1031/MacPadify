@@ -96,6 +96,19 @@ Why one executable (decision record):
 Single writer rule: **only the agent reads/writes the settings file.** The UI sends
 `SetSettings` and receives the validated result. There is no file watching.
 
+### IPC decode errors
+
+- Messages are length-prefixed frames of JSON (`mp-ipc::framing`), internally tagged by `type`
+  (`mp-ipc::protocol`). Unknown fields on a known message are ignored, so additive changes do
+  not break older peers.
+- An unknown `type` (a message from a newer peer) is a decode error, `FrameError::Json`. It is
+  never skipped silently. The frame was read in full, so the stream is still at a frame
+  boundary: `FrameError::is_recoverable()` is true for it, and not for truncation or I/O errors.
+- The readers in `mp-agent` (`ipc_server`) and `mp-settings` (`ipc_client`) log the error and
+  then end that connection's read loop, so today a recoverable error still disconnects the peer.
+  The UI reconnects and gets a fresh `Welcome`. Continuing to read after a recoverable error
+  would be a separate change to both loops.
+
 ---
 
 ## 3. Crate map

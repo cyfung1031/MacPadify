@@ -125,7 +125,7 @@ impl Recognizer for SwipeRecognizer {
                     return self.fail();
                 }
                 let listened = cfg.swipe_fingers.contains(&s.count);
-                if listened && s.touching().all(|c| c.settled) {
+                if listened && s.fingers().all(|c| c.settled) {
                     let anchor = s.centroid;
                     self.state = SwipeState::Tracking {
                         fingers: s.count,

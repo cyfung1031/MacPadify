@@ -54,7 +54,7 @@ pub trait Recognizer: Send {
     /// Lost arbitration or engine reset. Owners that hold a button must have emitted
     /// `Phase::Cancel` via `cancel` first.
     fn reset(&mut self);
-    /// Forced end while owning (device lost, engine disabled). Default: nothing to release.
+    /// Forced cancel while owning (device lost, engine disabled). Default: nothing to release.
     fn cancel(&mut self, _now: Micros) -> EventBuf {
         EventBuf::new()
     }

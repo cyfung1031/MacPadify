@@ -48,35 +48,46 @@ pub struct TrackedContact {
 pub struct TouchState {
     pub t: Micros,
     pub dt: Micros,
-    /// Non-palm contacts: touching ones, plus those that lifted on this frame.
+    /// Non-palm contacts: touching ones (thumbs included), plus those that lifted on this frame.
     pub contacts: Vec<TrackedContact>,
-    /// Number of non-palm contacts touching (excludes `lifted`).
+    /// Touching fingers: `fingers()`, the touching non-palm contacts that are not thumbs. A
+    /// resting or pinch thumb is not a finger, so a three-finger drag with a thumb on the pad
+    /// reads as three.
     pub count: u8,
-    /// True when the set of touching non-palm ids differs from the previous frame.
+    /// True when the set of touching fingers differs from the previous frame.
     pub ids_changed: bool,
     /// Largest finger count of the current touch session. Kept after the last finger lifts
     /// (so the release frame still reports the gesture's count) and restarted when a new
     /// touch begins from zero fingers (reference "originalFingersCount").
     pub session_max_count: u8,
-    /// Mean position of touching non-palm contacts, mm.
+    /// Mean position of the fingers, mm.
     pub centroid: Vec2,
-    /// Mean displacement since last frame of the touching non-palm contacts that were also
-    /// touching last frame. Zero when there are none; landing or lifting fingers do not move it.
+    /// Mean displacement since last frame of the fingers that were also touching last frame.
+    /// Zero when there are none; landing or lifting fingers do not move it.
     pub centroid_delta: Vec2,
-    /// Mean distance of touching non-palm contacts to the centroid, mm.
+    /// Mean distance of the fingers to the centroid, mm.
     pub spread_mm: f32,
     pub button: bool,
 }
 
 impl TouchState {
+    /// Every touching non-palm contact, thumbs included.
     pub fn touching(&self) -> impl Iterator<Item = &TrackedContact> {
         self.contacts.iter().filter(|c| !c.lifted)
     }
 
-    /// Longest per-finger displacement since last frame among settled contacts
+    /// The touching contacts that are fingers: not palms (already excluded) and not thumbs.
+    /// `count`, `centroid`, `spread_mm` and `ids_changed` describe exactly this set. Finger-count
+    /// recognizers must use it instead of `touching()`. A thumb stays visible as a
+    /// `ContactClass::Thumb` contact for recognizers that use it, such as `ThumbPinch`.
+    pub fn fingers(&self) -> impl Iterator<Item = &TrackedContact> {
+        self.touching().filter(|c| c.class != ContactClass::Thumb)
+    }
+
+    /// Longest per-finger displacement since last frame among settled fingers
     /// (reference `DistanceManager.GetLongestDist2D`).
     pub fn longest_settled_delta(&self) -> Vec2 {
-        self.touching()
+        self.fingers()
             .filter(|c| c.settled)
             .map(|c| c.pos - c.prev_pos)
             .fold(Vec2::ZERO, |best, d| {
@@ -96,8 +107,10 @@ struct Slot {
     c: TrackedContact,
     /// Reported in the current frame. Slots still unset after pass 1 vanished without a lift.
     seen: bool,
-    /// Counted as a touching finger at the end of the previous frame.
-    was_counted: bool,
+    /// Touching (non-palm, not lifted) at the end of the previous frame.
+    was_touching: bool,
+    /// Touching finger at the end of the previous frame.
+    was_finger: bool,
 }
 
 /// Folds frames into per-contact state. Scratch space is reserved in `new`, so `update`
@@ -182,7 +195,7 @@ impl ContactTracker {
                     let s = &mut self.slots[i];
                     s.seen = true;
                     s.c.class = class;
-                    let reanchor = !palm && !s.was_counted;
+                    let reanchor = !palm && !s.was_touching;
                     let p = pos.unwrap_or(s.c.pos);
                     fold(&mut s.c, reanchor, p, t, dt_ms);
                     if lifting {
@@ -208,7 +221,8 @@ impl ContactTracker {
                             lifted: false,
                         },
                         seen: true,
-                        was_counted: false,
+                        was_touching: false,
+                        was_finger: false,
                     });
                 }
             }
@@ -225,7 +239,8 @@ impl ContactTracker {
         // Pass 3: thumb classification from this frame's velocities.
         classify_thumb(&mut self.slots, cfg);
 
-        // Pass 4: snapshot.
+        // Pass 4: snapshot. Palms stay out. Thumbs stay in `contacts` but are not fingers, so
+        // the finger fields below skip them.
         let Self {
             slots, snapshot, ..
         } = self;
@@ -237,22 +252,23 @@ impl ContactTracker {
         let mut common = 0usize;
         let mut delta_sum = Vec2::ZERO;
         for s in slots.iter_mut() {
-            let counted = is_counted(&s.c);
             if s.c.class != ContactClass::Palm {
                 snapshot.contacts.push(s.c);
             }
-            if counted != s.was_counted {
+            let finger = is_finger(&s.c);
+            if finger != s.was_finger {
                 changed = true;
             }
-            if counted {
+            if finger {
                 count += 1;
                 sum += s.c.pos;
-                if s.was_counted {
+                if s.was_finger {
                     common += 1;
                     delta_sum += s.c.pos - s.c.prev_pos;
                 }
             }
-            s.was_counted = counted;
+            s.was_finger = finger;
+            s.was_touching = is_touching(&s.c);
         }
 
         let count_u8 = u8::try_from(count).unwrap_or(u8::MAX);
@@ -269,7 +285,7 @@ impl ContactTracker {
             snapshot.centroid = sum.scale(1.0 / n);
             snapshot.spread_mm = slots
                 .iter()
-                .filter(|s| is_counted(&s.c))
+                .filter(|s| is_finger(&s.c))
                 .map(|s| s.c.pos.dist(snapshot.centroid))
                 .sum::<f32>()
                 / n;
@@ -297,9 +313,14 @@ impl ContactTracker {
     }
 }
 
-/// A touching contact that counts toward finger totals.
-fn is_counted(c: &TrackedContact) -> bool {
+/// A touching non-palm contact: a finger or a thumb.
+fn is_touching(c: &TrackedContact) -> bool {
     !c.lifted && c.class != ContactClass::Palm
+}
+
+/// A touching contact that counts toward finger totals: touching and not a thumb.
+fn is_finger(c: &TrackedContact) -> bool {
+    is_touching(c) && c.class == ContactClass::Finger
 }
 
 /// Folds one observation into a contact. `reanchor` starts a new lifetime at `pos`.
@@ -328,7 +349,7 @@ fn classify_thumb(slots: &mut [Slot], cfg: &EngineConfig) {
     let mut lowest: Option<usize> = None;
     let mut velocity_sum = Vec2::ZERO;
     for (i, s) in slots.iter().enumerate() {
-        if !is_counted(&s.c) {
+        if !is_touching(&s.c) {
             continue;
         }
         count += 1;
@@ -725,11 +746,99 @@ mod tests {
             ),
             &cfg,
         );
-        assert_eq!(s.count, 4);
+        assert_eq!(s.count, 3, "the resting thumb is not a finger");
         assert_eq!(find(s, 4).class, ContactClass::Thumb);
         for id in 1..=3 {
             assert_eq!(find(s, id).class, ContactClass::Finger);
         }
+    }
+
+    #[test]
+    fn resting_thumb_is_excluded_from_fingers_but_still_touching() {
+        let cfg = cfg();
+        let mut tr = ContactTracker::new();
+        let s = tr.update(
+            &frame(
+                0,
+                &[
+                    down(1, 10.0, 20.0),
+                    down(2, 30.0, 30.0),
+                    down(3, 50.0, 40.0),
+                    down(4, 70.0, 60.0),
+                ],
+            ),
+            &cfg,
+        );
+        assert_eq!(s.count, 3);
+        assert_eq!(s.touching().count(), 4, "the thumb still touches the pad");
+        assert_eq!(s.fingers().count(), 3);
+        assert!(s.fingers().all(|c| c.class == ContactClass::Finger));
+        assert_eq!(find(s, 4).class, ContactClass::Thumb);
+    }
+
+    #[test]
+    fn thumb_landing_on_three_fingers_keeps_origin_and_finger_ids() {
+        let cfg = cfg();
+        let mut tr = ContactTracker::new();
+        let three = [
+            down(1, 10.0, 20.0),
+            down(2, 30.0, 30.0),
+            down(3, 50.0, 40.0),
+        ];
+        let s = tr.update(&frame(0, &three), &cfg);
+        assert_eq!(s.session_max_count, 3);
+        let s = tr.update(
+            &frame(
+                8,
+                &[
+                    mv(1, 10.0, 20.0),
+                    mv(2, 30.0, 30.0),
+                    mv(3, 50.0, 40.0),
+                    down(4, 70.0, 60.0),
+                ],
+            ),
+            &cfg,
+        );
+        assert_eq!(s.count, 3, "a thumb does not make a fourth finger");
+        assert_eq!(s.session_max_count, 3, "the origin stays three");
+        assert!(
+            !s.ids_changed,
+            "the thumb is not a finger membership change"
+        );
+    }
+
+    #[test]
+    fn thumb_does_not_move_the_finger_centroid_or_delta() {
+        let cfg = cfg();
+        let mut tr = ContactTracker::new();
+        tr.update(
+            &frame(
+                0,
+                &[
+                    down(1, 10.0, 20.0),
+                    down(2, 30.0, 30.0),
+                    down(3, 50.0, 40.0),
+                    down(4, 70.0, 60.0),
+                ],
+            ),
+            &cfg,
+        );
+        // Fingers rest; the thumb wobbles 1 mm per frame.
+        let s = tr.update(
+            &frame(
+                8,
+                &[
+                    mv(1, 10.0, 20.0),
+                    mv(2, 30.0, 30.0),
+                    mv(3, 50.0, 40.0),
+                    mv(4, 71.0, 60.0),
+                ],
+            ),
+            &cfg,
+        );
+        approx_v(s.centroid, Vec2::new(30.0, 30.0));
+        approx_v(s.centroid_delta, Vec2::ZERO);
+        assert!(!s.ids_changed);
     }
 
     #[test]
@@ -1183,7 +1292,7 @@ mod tests {
             ),
             &cfg,
         );
-        assert_eq!(s.count, 4);
+        assert_eq!(s.count, 3, "the thumb is not a finger");
         assert_eq!(
             find(s, 4).class,
             ContactClass::Thumb,

@@ -211,6 +211,22 @@ impl Pipeline {
         }
     }
 
+    /// Moves only the first `n` contacts on the pad by (`dx`, `dy`) raw units in `steps` reports.
+    /// The rest stay where they are, as a resting thumb does.
+    fn slide_first(&mut self, n: usize, dx: i32, dy: i32, steps: i32) {
+        assert!(
+            dx % steps == 0 && dy % steps == 0,
+            "slide {dx},{dy} must divide into {steps} whole raw-unit steps"
+        );
+        for _ in 0..steps {
+            for c in self.hand.iter_mut().take(n) {
+                c.x += dx / steps;
+                c.y += dy / steps;
+            }
+            self.report_hand();
+        }
+    }
+
     /// Reports every finger with tip switch released, then clears the hand.
     fn lift_all(&mut self) {
         for c in &mut self.hand {
@@ -680,4 +696,153 @@ fn three_finger_rest_with_jitter_never_starts_a_drag() {
         p.events
     );
     assert!(p.out.is_empty(), "a rest sends nothing: {:?}", p.out);
+}
+
+// ─────────────────────────── resting thumb ───────────────────────────
+
+/// Thumb 5 mm above the bottom edge (raw y 600): inside the thumb zone, so it is a thumb.
+const THUMB_AT: (i32, i32) = (350, 600);
+
+/// A thumb resting on the pad during a three-finger drag is not a finger. The fingers drag the
+/// cursor, and the thumb neither turns the touch into a four-finger swipe nor moves the cursor.
+#[test]
+fn three_finger_drag_with_resting_thumb_is_a_drag_not_a_four_finger_swipe() {
+    let mut p = Pipeline::new(linear_drag());
+    p.place(&[(200, 300), (300, 300), (400, 300)]);
+    p.hold(100);
+    p.place(&[THUMB_AT]);
+    p.hold(100);
+    p.slide_first(3, 300, 0, 100); // fingers 30 mm over 100 reports; the thumb stays
+    let t_lift = p.now;
+    p.lift_all();
+    p.advance_to(t_lift + RELEASE_DELAY);
+
+    assert!(
+        p.events
+            .iter()
+            .all(|e| matches!(e.kind, GestureKind::Drag { .. })),
+        "only drag events: {:?}",
+        p.events
+    );
+    assert!(
+        p.out
+            .iter()
+            .all(|(_, c)| !matches!(c, OutputCommand::Keys(_))),
+        "no keystrokes"
+    );
+    assert_eq!(p.button_commands().len(), 2, "one press, one release");
+    // Begin at the 2 mm report (report 7), then 93 Change frames of 0.3 mm each.
+    assert_eq!(p.moved_px(), (px_for_mm(27.9), 0));
+}
+
+/// Four fingers swipe left with a thumb resting on the pad: the thumb is not a fifth finger, so
+/// the four-finger swipe still switches desktops.
+#[test]
+fn four_finger_swipe_with_resting_thumb_still_switches_desktop() {
+    let xs = [400, 500, 600, 700];
+    let mut p = Pipeline::new(Settings::default());
+    let fingers: Vec<(i32, i32)> = xs.iter().map(|&x| (x, 320)).collect();
+    p.place(&fingers);
+    p.hold(60);
+    p.place(&[THUMB_AT]);
+    p.hold(60);
+    p.slide_first(4, -240, 0, 80);
+    p.lift_all();
+    p.idle(600);
+
+    assert_single_swipe(&p, 4, Direction::Left);
+    assert_eq!(p.commands(), vec![chord(&[VK_CTRL, VK_WIN, VK_RIGHT])]);
+}
+
+/// A three-finger tap with a resting thumb still counts as a three-finger tap.
+#[test]
+fn three_finger_tap_with_resting_thumb_still_sends_the_tap_three_chord() {
+    let mut s = Settings::default();
+    s.point_click.look_up = LookUp::Off;
+    s.bindings.tap_three = Action::Keys {
+        chord: KeyChord::new("Win+Tab"),
+    };
+    let mut p = Pipeline::new(s);
+    p.place(&[(200, 300), (300, 300), (400, 300)]);
+    p.hold(40);
+    p.place(&[THUMB_AT]);
+    p.hold(40);
+    p.lift_all();
+    p.idle(10);
+
+    assert_eq!(p.events.len(), 1, "{:?}", p.events);
+    assert_eq!(p.events[0].kind, GestureKind::Tap { fingers: 3 });
+    assert_eq!(p.commands(), vec![chord(&[VK_WIN, VK_TAB])]);
+}
+
+// ─────────────────────────── drag arming window ───────────────────────────
+
+/// Two millimetres in 300 ms is a deliberate start: it begins the drag inside the arming window.
+#[test]
+fn two_mm_in_300_ms_starts_a_three_finger_drag() {
+    let mut p = Pipeline::new(linear_drag());
+    p.place(&[(200, 300), (300, 300), (400, 300)]);
+    p.hold(100);
+    let slide_start = p.now;
+    p.slide(30, 0, 30); // 3 mm over 30 reports (240 ms); 2 mm is reached inside 300 ms
+    p.lift_all();
+    p.advance_to(p.now + RELEASE_DELAY);
+
+    let begin = p.events.first().expect("a drag begins");
+    assert_eq!(begin.phase, Phase::Begin);
+    assert!(
+        begin.t <= slide_start + Micros::from_ms(300),
+        "begins at {:?}, after {:?}",
+        begin.t,
+        slide_start + Micros::from_ms(300)
+    );
+    assert_eq!(p.button_commands().len(), 2, "one press, one release");
+}
+
+/// Three resting fingers creep 2 mm over 4 s, 0.1 mm at a time. Each window sees only a fraction
+/// of that, so no drag starts and nothing is sent.
+#[test]
+fn three_finger_creep_of_two_mm_over_four_seconds_never_starts_a_drag() {
+    let mut p = Pipeline::new(Settings::default());
+    p.place(&[(300, 300), (400, 300), (500, 300)]);
+    // 500 reports (4 s). One raw unit (0.1 mm) on every 25th report: 20 units, 2 mm.
+    for i in 0..500 {
+        if i % 25 == 24 {
+            for c in &mut p.hand {
+                c.x += 1;
+            }
+        }
+        p.report_hand();
+    }
+    p.lift_all();
+    p.idle(600);
+
+    assert!(
+        p.events.is_empty(),
+        "creep is not a gesture: {:?}",
+        p.events
+    );
+    assert!(p.out.is_empty(), "creep sends nothing: {:?}", p.out);
+}
+
+/// Fingers rest for three seconds, then slide 2 mm in well under 300 ms. The rest does not use up
+/// the window, so the slide still starts the drag.
+#[test]
+fn three_finger_drag_after_a_long_rest_begins_on_a_quick_slide() {
+    let mut p = Pipeline::new(linear_drag());
+    p.place(&[(200, 300), (300, 300), (400, 300)]);
+    p.hold(3_000);
+    let slide_start = p.now;
+    p.slide(30, 0, 30);
+    p.lift_all();
+    p.advance_to(p.now + RELEASE_DELAY);
+
+    let begin = p.events.first().expect("a drag begins after the rest");
+    assert_eq!(begin.phase, Phase::Begin);
+    assert!(
+        begin.t <= slide_start + Micros::from_ms(300),
+        "begin at {:?}",
+        begin.t
+    );
+    assert_eq!(p.button_commands().len(), 2, "one press, one release");
 }
