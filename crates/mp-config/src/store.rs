@@ -10,7 +10,7 @@
 //! - unwritable folder: the settings are used in memory and a warning is shown.
 //!
 //! Unknown keys survive a rewrite: keys that the schema does not know are copied back into the
-//! file on every save. Keys inside `[[app_rules]]` entries are the exception; see [`unknown_keys`].
+//! file on every save. Keys inside `[[app_rules]]` entries are the exception; see `unknown_keys`.
 
 use std::fs;
 use std::io;

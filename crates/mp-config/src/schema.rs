@@ -301,7 +301,7 @@ pub enum DragStyle {
 pub struct Dragging {
     pub style: DragStyle,
     /// Logical button, written `"primary" | "secondary" | "middle"` (`primary` respects swapped
-    /// buttons). Only Left, Right and Middle are valid; see [`drag_button`].
+    /// buttons). Only Left, Right and Middle are valid; see `drag_button`.
     #[serde(with = "drag_button")]
     pub button: MouseButton,
     pub release_delay_ms: u32,
