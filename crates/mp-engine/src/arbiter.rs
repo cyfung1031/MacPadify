@@ -3,8 +3,8 @@
 use mp_core::Micros;
 
 use crate::config::EngineConfig;
-use crate::event::GestureEvent;
-use crate::recognizers::{self, Recognizer};
+use crate::event::{GestureEvent, Phase};
+use crate::recognizers::{self, Proposal, Recognizer};
 use crate::tracker::TouchState;
 
 pub struct Arbiter {
@@ -13,11 +13,29 @@ pub struct Arbiter {
     owner: Option<usize>,
     /// (finger count, until) — discrete gestures of this count are ignored until `until`.
     cooldown: Option<(u8, Micros)>,
+    /// Finger count of the most recent touch frame. Used when a cooldown starts from a tick.
+    count: u8,
+}
+
+/// What a recognizer is fed this round.
+#[derive(Clone, Copy)]
+enum Input<'a> {
+    Touch(&'a TouchState),
+    Tick,
 }
 
 impl Arbiter {
     pub fn new(cfg: &EngineConfig) -> Self {
-        Arbiter { recognizers: recognizers::build(cfg), owner: None, cooldown: None }
+        Arbiter::with_recognizers(recognizers::build(cfg))
+    }
+
+    fn with_recognizers(recognizers: Vec<Box<dyn Recognizer>>) -> Self {
+        Arbiter {
+            recognizers,
+            owner: None,
+            cooldown: None,
+            count: 0,
+        }
     }
 
     /// Rebuild after a settings change; cancels the owner first (stuck-button guard).
@@ -26,18 +44,46 @@ impl Arbiter {
         *self = Arbiter::new(cfg);
     }
 
+    /// Feed one touch frame. Rules (GESTURE_ENGINE.md §5):
+    /// - An owner receives every frame. It ends by returning `End` or `Fail`. If the finger count
+    ///   is one it does not accept (`accepts_count`), it is cancelled.
+    /// - With no owner, every recognizer is fed. Among `Begin` proposals the highest priority wins,
+    ///   with the lower `RecognizerId` breaking ties. The other recognizers are reset.
+    /// - A `Begin` containing a `Discrete` event is one-shot: it ends at once and starts a
+    ///   cooldown for the current finger count. Discrete begins of that count are dropped during
+    ///   the cooldown.
     pub fn update(&mut self, s: &TouchState, cfg: &EngineConfig, out: &mut Vec<GestureEvent>) {
-        let _ = (s, cfg, out, self.cooldown);
-        todo!("[P1] Arbiter::update — owner gets updates; else collect Begin, highest priority wins, reset others")
+        self.count = s.count;
+        self.expire_cooldown(s.t);
+        match self.owner {
+            Some(i) => {
+                self.feed_owner(i, Input::Touch(s), s.t, cfg, out);
+                if let Some(i) = self.owner {
+                    if !self.recognizers[i].accepts_count(s.count) {
+                        out.extend(self.recognizers[i].cancel(s.t));
+                        self.release();
+                    }
+                }
+            }
+            None => self.arbitrate(Input::Touch(s), s.t, cfg, out),
+        }
     }
 
+    /// Deliver a deadline. Only recognizers whose `next_deadline` has passed are ticked.
     pub fn tick(&mut self, now: Micros, cfg: &EngineConfig, out: &mut Vec<GestureEvent>) {
-        let _ = (now, cfg, out);
-        todo!("[P1] Arbiter::tick — forward to recognizers whose deadline passed")
+        self.expire_cooldown(now);
+        match self.owner {
+            Some(i) => self.feed_owner(i, Input::Tick, now, cfg, out),
+            None => self.arbitrate(Input::Tick, now, cfg, out),
+        }
     }
 
     pub fn next_deadline(&self) -> Option<Micros> {
-        let rec = self.recognizers.iter().filter_map(|r| r.next_deadline()).min();
+        let rec = self
+            .recognizers
+            .iter()
+            .filter_map(|r| r.next_deadline())
+            .min();
         let cool = self.cooldown.map(|(_, until)| until);
         rec.into_iter().chain(cool).min()
     }
@@ -54,5 +100,849 @@ impl Arbiter {
 
     pub fn recognizer_count(&self) -> usize {
         self.recognizers.len()
+    }
+
+    /// Feed the owner and act on its proposal. Does nothing when a tick is not yet due.
+    fn feed_owner(
+        &mut self,
+        i: usize,
+        input: Input,
+        now: Micros,
+        cfg: &EngineConfig,
+        out: &mut Vec<GestureEvent>,
+    ) {
+        let Some(proposal) = poll(self.recognizers[i].as_mut(), input, now, cfg) else {
+            return;
+        };
+        match proposal {
+            Proposal::Idle | Proposal::Possible => {}
+            Proposal::Continue(events) => out.extend(events),
+            Proposal::End(events) => {
+                out.extend(events);
+                self.release();
+            }
+            Proposal::Fail => self.release(),
+            Proposal::Begin(_) => {
+                log::debug!(
+                    "{:?} proposed Begin while owning the touch; ignored",
+                    self.recognizers[i].id()
+                );
+            }
+        }
+    }
+
+    /// Give up ownership without emitting anything and reset every recognizer.
+    fn release(&mut self) {
+        self.owner = None;
+        for r in &mut self.recognizers {
+            r.reset();
+        }
+    }
+
+    /// No owner: gather `Begin` proposals and grant the best one.
+    fn arbitrate(
+        &mut self,
+        input: Input,
+        now: Micros,
+        cfg: &EngineConfig,
+        out: &mut Vec<GestureEvent>,
+    ) {
+        let mut winner: Option<(usize, Vec<GestureEvent>)> = None;
+        for i in 0..self.recognizers.len() {
+            let Some(proposal) = poll(self.recognizers[i].as_mut(), input, now, cfg) else {
+                continue;
+            };
+            let Proposal::Begin(events) = proposal else {
+                continue;
+            };
+            if self.suppressed(&events) {
+                self.recognizers[i].reset();
+                continue;
+            }
+            let beats = match &winner {
+                None => true,
+                Some((j, _)) => self.beats(i, *j),
+            };
+            if beats {
+                winner = Some((i, events));
+            }
+        }
+
+        let Some((w, events)) = winner else { return };
+        for (k, r) in self.recognizers.iter_mut().enumerate() {
+            if k != w {
+                r.reset();
+            }
+        }
+        let discrete = events.iter().any(|e| e.phase == Phase::Discrete);
+        out.extend(events);
+        if discrete {
+            self.recognizers[w].reset();
+            self.owner = None;
+            if cfg.cooldown > Micros::ZERO {
+                self.cooldown = Some((self.count, now + cfg.cooldown));
+            }
+        } else {
+            self.owner = Some(w);
+        }
+    }
+
+    /// True when `i` should beat `j`: higher priority, or equal priority and lower id.
+    fn beats(&self, i: usize, j: usize) -> bool {
+        let (a, b) = (&self.recognizers[i], &self.recognizers[j]);
+        a.priority() > b.priority() || (a.priority() == b.priority() && a.id() < b.id())
+    }
+
+    /// A discrete begin of the cooldown's finger count is ignored.
+    fn suppressed(&self, events: &[GestureEvent]) -> bool {
+        matches!(self.cooldown, Some((c, _)) if c == self.count)
+            && events.iter().any(|e| e.phase == Phase::Discrete)
+    }
+
+    fn expire_cooldown(&mut self, now: Micros) {
+        if let Some((_, until)) = self.cooldown {
+            if now >= until {
+                self.cooldown = None;
+            }
+        }
+    }
+}
+
+/// Input for one recognizer, or `None` when a tick is not due for it.
+fn poll(r: &mut dyn Recognizer, input: Input, now: Micros, cfg: &EngineConfig) -> Option<Proposal> {
+    match input {
+        Input::Touch(s) => Some(r.update(s, cfg)),
+        Input::Tick => {
+            if r.next_deadline().is_some_and(|d| d <= now) {
+                Some(r.tick(now, cfg))
+            } else {
+                None
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::VecDeque;
+    use std::sync::{Arc, Mutex};
+
+    use mp_config::Settings;
+    use mp_core::{DeviceInfo, Vec2};
+
+    use crate::event::GestureKind;
+    use crate::recognizers::RecognizerId;
+
+    fn cfg() -> EngineConfig {
+        EngineConfig::compile(&Settings::default(), &DeviceInfo::mock())
+    }
+
+    /// Scripted recognizer. Everything it is asked to do is written to a shared log so tests
+    /// can inspect it after the arbiter owns it.
+    #[derive(Default)]
+    struct Shared {
+        calls: Vec<(RecognizerId, &'static str)>,
+        /// Proposals returned by `update` and `tick`, front first. `Idle` when empty.
+        script: VecDeque<Proposal>,
+        deadline: Option<Micros>,
+    }
+
+    type Handle = Arc<Mutex<Shared>>;
+
+    struct Fake {
+        id: RecognizerId,
+        priority: u8,
+        accepts: fn(u8) -> bool,
+        h: Handle,
+    }
+
+    impl Fake {
+        fn boxed(
+            id: RecognizerId,
+            priority: u8,
+            accepts: fn(u8) -> bool,
+        ) -> (Box<dyn Recognizer>, Handle) {
+            let h: Handle = Arc::new(Mutex::new(Shared::default()));
+            (
+                Box::new(Fake {
+                    id,
+                    priority,
+                    accepts,
+                    h: h.clone(),
+                }),
+                h,
+            )
+        }
+
+        fn log(&self, what: &'static str) {
+            self.h.lock().unwrap().calls.push((self.id, what));
+        }
+
+        fn next(&self) -> Proposal {
+            self.h
+                .lock()
+                .unwrap()
+                .script
+                .pop_front()
+                .unwrap_or(Proposal::Idle)
+        }
+    }
+
+    impl Recognizer for Fake {
+        fn id(&self) -> RecognizerId {
+            self.id
+        }
+        fn priority(&self) -> u8 {
+            self.priority
+        }
+        fn accepts_count(&self, n: u8) -> bool {
+            (self.accepts)(n)
+        }
+        fn update(&mut self, _s: &TouchState, _cfg: &EngineConfig) -> Proposal {
+            self.log("update");
+            self.next()
+        }
+        fn tick(&mut self, _now: Micros, _cfg: &EngineConfig) -> Proposal {
+            self.log("tick");
+            let p = self.next();
+            self.h.lock().unwrap().deadline = None;
+            p
+        }
+        fn next_deadline(&self) -> Option<Micros> {
+            self.h.lock().unwrap().deadline
+        }
+        fn reset(&mut self) {
+            self.log("reset");
+        }
+        fn cancel(&mut self, _now: Micros) -> Vec<GestureEvent> {
+            self.log("cancel");
+            vec![ev(0, Phase::Cancel)]
+        }
+    }
+
+    fn ev(t_ms: u64, phase: Phase) -> GestureEvent {
+        GestureEvent {
+            t: Micros::from_ms(t_ms),
+            phase,
+            kind: GestureKind::Drag { delta: Vec2::ZERO },
+        }
+    }
+
+    fn discrete(t_ms: u64) -> GestureEvent {
+        GestureEvent {
+            t: Micros::from_ms(t_ms),
+            phase: Phase::Discrete,
+            kind: GestureKind::Tap { fingers: 3 },
+        }
+    }
+
+    fn touch(t_ms: u64, count: u8) -> TouchState {
+        TouchState {
+            t: Micros::from_ms(t_ms),
+            count,
+            ..TouchState::default()
+        }
+    }
+
+    fn arbiter(recs: Vec<(Box<dyn Recognizer>, Handle)>) -> (Arbiter, Vec<Handle>) {
+        let handles = recs.iter().map(|(_, h)| h.clone()).collect();
+        let arb = Arbiter::with_recognizers(recs.into_iter().map(|(r, _)| r).collect());
+        (arb, handles)
+    }
+
+    fn any_count(_: u8) -> bool {
+        true
+    }
+
+    fn only_two(n: u8) -> bool {
+        n == 2
+    }
+
+    fn calls(h: &Handle) -> Vec<&'static str> {
+        h.lock().unwrap().calls.iter().map(|(_, w)| *w).collect()
+    }
+
+    fn script(h: &Handle, proposals: Vec<Proposal>) {
+        h.lock().unwrap().script.extend(proposals);
+    }
+
+    fn set_deadline(h: &Handle, t: Option<Micros>) {
+        h.lock().unwrap().deadline = t;
+    }
+
+    #[test]
+    fn empty_arbiter_is_inert() {
+        let cfg = cfg();
+        let mut arb = Arbiter::with_recognizers(Vec::new());
+        let mut out = Vec::new();
+        arb.update(&touch(0, 2), &cfg, &mut out);
+        arb.tick(Micros::from_ms(100), &cfg, &mut out);
+        assert!(out.is_empty());
+        assert_eq!(arb.next_deadline(), None);
+        assert_eq!(arb.recognizer_count(), 0);
+    }
+
+    #[test]
+    fn begin_grants_ownership_and_emits_events() {
+        let cfg = cfg();
+        let (r, h) = Fake::boxed(RecognizerId::Scroll, 50, any_count);
+        let (mut arb, _) = arbiter(vec![(r, h.clone())]);
+        script(&h, vec![Proposal::Begin(vec![ev(1, Phase::Begin)])]);
+        let mut out = Vec::new();
+        arb.update(&touch(1, 2), &cfg, &mut out);
+        assert_eq!(out, vec![ev(1, Phase::Begin)]);
+        assert_eq!(arb.owner, Some(0));
+    }
+
+    #[test]
+    fn owner_receives_updates_and_others_do_not() {
+        let cfg = cfg();
+        let (a, ha) = Fake::boxed(RecognizerId::Scroll, 50, any_count);
+        let (b, hb) = Fake::boxed(RecognizerId::Rotate, 45, any_count);
+        let (mut arb, _) = arbiter(vec![(a, ha.clone()), (b, hb.clone())]);
+        script(
+            &ha,
+            vec![
+                Proposal::Begin(vec![ev(1, Phase::Begin)]),
+                Proposal::Continue(vec![ev(2, Phase::Change)]),
+            ],
+        );
+        let mut out = Vec::new();
+        arb.update(&touch(1, 2), &cfg, &mut out);
+        let before_b = calls(&hb).len();
+        arb.update(&touch(9, 2), &cfg, &mut out);
+        assert_eq!(out, vec![ev(1, Phase::Begin), ev(2, Phase::Change)]);
+        assert_eq!(
+            calls(&hb).len(),
+            before_b,
+            "non-owner must not be fed while owned"
+        );
+        assert_eq!(calls(&ha).last(), Some(&"update"));
+    }
+
+    #[test]
+    fn highest_priority_begin_wins_and_others_are_reset() {
+        let cfg = cfg();
+        let (lo, hlo) = Fake::boxed(RecognizerId::Pointer, 10, any_count);
+        let (hi, hhi) = Fake::boxed(RecognizerId::Click, 90, any_count);
+        let (mid, hmid) = Fake::boxed(RecognizerId::Scroll, 50, any_count);
+        let (mut arb, _) = arbiter(vec![
+            (lo, hlo.clone()),
+            (hi, hhi.clone()),
+            (mid, hmid.clone()),
+        ]);
+        script(&hlo, vec![Proposal::Begin(vec![ev(1, Phase::Begin)])]);
+        script(&hhi, vec![Proposal::Begin(vec![ev(2, Phase::Begin)])]);
+        script(&hmid, vec![Proposal::Begin(vec![ev(3, Phase::Begin)])]);
+        let mut out = Vec::new();
+        arb.update(&touch(1, 2), &cfg, &mut out);
+        assert_eq!(out, vec![ev(2, Phase::Begin)]);
+        assert_eq!(arb.owner, Some(1));
+        assert!(calls(&hlo).contains(&"reset"));
+        assert!(calls(&hmid).contains(&"reset"));
+        assert!(!calls(&hhi).contains(&"reset"), "the winner is not reset");
+    }
+
+    #[test]
+    fn equal_priority_ties_go_to_lower_recognizer_id() {
+        let cfg = cfg();
+        let (a, ha) = Fake::boxed(RecognizerId::Swipe, 60, any_count);
+        let (b, hb) = Fake::boxed(RecognizerId::Pinch, 60, any_count);
+        // Listed in reverse id order so the tie-break is not just list order.
+        let (mut arb, _) = arbiter(vec![(b, hb.clone()), (a, ha.clone())]);
+        script(&ha, vec![Proposal::Begin(vec![ev(1, Phase::Begin)])]);
+        script(&hb, vec![Proposal::Begin(vec![ev(2, Phase::Begin)])]);
+        let mut out = Vec::new();
+        arb.update(&touch(1, 3), &cfg, &mut out);
+        assert_eq!(out, vec![ev(1, Phase::Begin)], "Swipe < Pinch");
+        assert_eq!(arb.owner, Some(1), "Swipe sits at index 1 in this arbiter");
+    }
+
+    #[test]
+    fn non_begin_proposals_do_not_reset_others_or_grant() {
+        let cfg = cfg();
+        let (a, ha) = Fake::boxed(RecognizerId::Scroll, 50, any_count);
+        let (b, hb) = Fake::boxed(RecognizerId::Pinch, 55, any_count);
+        let (mut arb, _) = arbiter(vec![(a, ha.clone()), (b, hb.clone())]);
+        script(&ha, vec![Proposal::Possible, Proposal::Idle]);
+        script(&hb, vec![Proposal::Fail]);
+        let mut out = Vec::new();
+        arb.update(&touch(1, 2), &cfg, &mut out);
+        arb.update(&touch(2, 2), &cfg, &mut out);
+        assert!(out.is_empty());
+        assert_eq!(arb.owner, None);
+        assert!(!calls(&ha).contains(&"reset"));
+        assert!(!calls(&hb).contains(&"reset"));
+    }
+
+    #[test]
+    fn owner_possible_and_idle_keep_ownership() {
+        let cfg = cfg();
+        let (a, ha) = Fake::boxed(RecognizerId::Scroll, 50, any_count);
+        let (mut arb, _) = arbiter(vec![(a, ha.clone())]);
+        script(
+            &ha,
+            vec![
+                Proposal::Begin(vec![ev(1, Phase::Begin)]),
+                Proposal::Idle,
+                Proposal::Possible,
+            ],
+        );
+        let mut out = Vec::new();
+        arb.update(&touch(1, 2), &cfg, &mut out);
+        arb.update(&touch(2, 2), &cfg, &mut out);
+        arb.update(&touch(3, 2), &cfg, &mut out);
+        assert_eq!(arb.owner, Some(0));
+        assert_eq!(out, vec![ev(1, Phase::Begin)]);
+    }
+
+    #[test]
+    fn owner_end_emits_final_events_and_releases() {
+        let cfg = cfg();
+        let (a, ha) = Fake::boxed(RecognizerId::Scroll, 50, any_count);
+        let (mut arb, _) = arbiter(vec![(a, ha.clone())]);
+        script(
+            &ha,
+            vec![
+                Proposal::Begin(vec![ev(1, Phase::Begin)]),
+                Proposal::End(vec![ev(2, Phase::End)]),
+            ],
+        );
+        let mut out = Vec::new();
+        arb.update(&touch(1, 2), &cfg, &mut out);
+        arb.update(&touch(2, 2), &cfg, &mut out);
+        assert_eq!(out, vec![ev(1, Phase::Begin), ev(2, Phase::End)]);
+        assert_eq!(arb.owner, None);
+        assert!(calls(&ha).contains(&"reset"), "owner is reset when it ends");
+    }
+
+    #[test]
+    fn owner_fail_releases_silently() {
+        let cfg = cfg();
+        let (a, ha) = Fake::boxed(RecognizerId::Scroll, 50, any_count);
+        let (mut arb, _) = arbiter(vec![(a, ha.clone())]);
+        script(
+            &ha,
+            vec![Proposal::Begin(vec![ev(1, Phase::Begin)]), Proposal::Fail],
+        );
+        let mut out = Vec::new();
+        arb.update(&touch(1, 2), &cfg, &mut out);
+        arb.update(&touch(2, 2), &cfg, &mut out);
+        assert_eq!(out, vec![ev(1, Phase::Begin)]);
+        assert_eq!(arb.owner, None);
+    }
+
+    #[test]
+    fn owner_begin_proposal_while_owning_is_ignored() {
+        let cfg = cfg();
+        let (a, ha) = Fake::boxed(RecognizerId::Scroll, 50, any_count);
+        let (mut arb, _) = arbiter(vec![(a, ha.clone())]);
+        script(
+            &ha,
+            vec![
+                Proposal::Begin(vec![ev(1, Phase::Begin)]),
+                Proposal::Begin(vec![ev(2, Phase::Begin)]),
+            ],
+        );
+        let mut out = Vec::new();
+        arb.update(&touch(1, 2), &cfg, &mut out);
+        arb.update(&touch(2, 2), &cfg, &mut out);
+        assert_eq!(out, vec![ev(1, Phase::Begin)]);
+        assert_eq!(arb.owner, Some(0));
+    }
+
+    #[test]
+    fn non_owner_continue_or_end_is_ignored() {
+        let cfg = cfg();
+        let (a, ha) = Fake::boxed(RecognizerId::Scroll, 50, any_count);
+        let (mut arb, _) = arbiter(vec![(a, ha.clone())]);
+        script(
+            &ha,
+            vec![
+                Proposal::Continue(vec![ev(1, Phase::Change)]),
+                Proposal::End(vec![ev(2, Phase::End)]),
+            ],
+        );
+        let mut out = Vec::new();
+        arb.update(&touch(1, 2), &cfg, &mut out);
+        arb.update(&touch(2, 2), &cfg, &mut out);
+        assert!(out.is_empty());
+        assert_eq!(arb.owner, None);
+    }
+
+    #[test]
+    fn owner_is_cancelled_when_finger_count_is_not_accepted() {
+        let cfg = cfg();
+        let (a, ha) = Fake::boxed(RecognizerId::Scroll, 50, only_two);
+        let (mut arb, _) = arbiter(vec![(a, ha.clone())]);
+        script(&ha, vec![Proposal::Begin(vec![ev(1, Phase::Begin)])]);
+        let mut out = Vec::new();
+        arb.update(&touch(1, 2), &cfg, &mut out);
+        arb.update(&touch(2, 3), &cfg, &mut out);
+        assert_eq!(out, vec![ev(1, Phase::Begin), ev(0, Phase::Cancel)]);
+        assert_eq!(arb.owner, None);
+        assert!(calls(&ha).contains(&"cancel"));
+    }
+
+    #[test]
+    fn owner_end_on_unaccepted_count_does_not_double_cancel() {
+        let cfg = cfg();
+        let (a, ha) = Fake::boxed(RecognizerId::Scroll, 50, only_two);
+        let (mut arb, _) = arbiter(vec![(a, ha.clone())]);
+        script(
+            &ha,
+            vec![
+                Proposal::Begin(vec![ev(1, Phase::Begin)]),
+                Proposal::End(vec![ev(2, Phase::End)]),
+            ],
+        );
+        let mut out = Vec::new();
+        arb.update(&touch(1, 2), &cfg, &mut out);
+        arb.update(&touch(2, 3), &cfg, &mut out);
+        assert_eq!(out, vec![ev(1, Phase::Begin), ev(2, Phase::End)]);
+        assert!(!calls(&ha).contains(&"cancel"));
+    }
+
+    #[test]
+    fn discrete_begin_ends_at_once_and_starts_cooldown_for_count() {
+        let mut cfg = cfg();
+        cfg.cooldown = Micros::from_ms(350);
+        let (a, ha) = Fake::boxed(RecognizerId::Swipe, 60, any_count);
+        let (mut arb, _) = arbiter(vec![(a, ha.clone())]);
+        script(&ha, vec![Proposal::Begin(vec![discrete(10)])]);
+        let mut out = Vec::new();
+        arb.update(&touch(10, 4), &cfg, &mut out);
+        assert_eq!(out, vec![discrete(10)]);
+        assert_eq!(arb.owner, None, "discrete gestures never own the touch");
+        assert_eq!(arb.cooldown, Some((4, Micros::from_ms(360))));
+        assert_eq!(arb.next_deadline(), Some(Micros::from_ms(360)));
+    }
+
+    #[test]
+    fn discrete_begin_of_cooldown_count_is_suppressed() {
+        let mut cfg = cfg();
+        cfg.cooldown = Micros::from_ms(350);
+        let (a, ha) = Fake::boxed(RecognizerId::Swipe, 60, any_count);
+        let (mut arb, _) = arbiter(vec![(a, ha.clone())]);
+        script(
+            &ha,
+            vec![
+                Proposal::Begin(vec![discrete(10)]),
+                Proposal::Begin(vec![discrete(50)]),
+            ],
+        );
+        let mut out = Vec::new();
+        arb.update(&touch(10, 4), &cfg, &mut out);
+        arb.update(&touch(50, 4), &cfg, &mut out);
+        assert_eq!(
+            out,
+            vec![discrete(10)],
+            "second swipe within cooldown is ignored"
+        );
+        assert!(
+            calls(&ha).contains(&"reset"),
+            "suppressed recognizer is reset"
+        );
+    }
+
+    #[test]
+    fn discrete_begin_of_other_count_is_allowed_during_cooldown() {
+        let mut cfg = cfg();
+        cfg.cooldown = Micros::from_ms(350);
+        let (a, ha) = Fake::boxed(RecognizerId::Swipe, 60, any_count);
+        let (mut arb, _) = arbiter(vec![(a, ha.clone())]);
+        script(
+            &ha,
+            vec![
+                Proposal::Begin(vec![discrete(10)]),
+                Proposal::Begin(vec![discrete(50)]),
+            ],
+        );
+        let mut out = Vec::new();
+        arb.update(&touch(10, 4), &cfg, &mut out);
+        arb.update(&touch(50, 3), &cfg, &mut out);
+        assert_eq!(out, vec![discrete(10), discrete(50)]);
+    }
+
+    #[test]
+    fn discrete_begin_is_allowed_again_after_cooldown_expires() {
+        let mut cfg = cfg();
+        cfg.cooldown = Micros::from_ms(350);
+        let (a, ha) = Fake::boxed(RecognizerId::Swipe, 60, any_count);
+        let (mut arb, _) = arbiter(vec![(a, ha.clone())]);
+        script(
+            &ha,
+            vec![
+                Proposal::Begin(vec![discrete(10)]),
+                Proposal::Begin(vec![discrete(360)]),
+            ],
+        );
+        let mut out = Vec::new();
+        arb.update(&touch(10, 4), &cfg, &mut out);
+        arb.update(&touch(360, 4), &cfg, &mut out);
+        assert_eq!(out, vec![discrete(10), discrete(360)]);
+    }
+
+    #[test]
+    fn continuous_begin_is_not_affected_by_cooldown() {
+        let mut cfg = cfg();
+        cfg.cooldown = Micros::from_ms(350);
+        let (a, ha) = Fake::boxed(RecognizerId::Swipe, 60, any_count);
+        let (b, hb) = Fake::boxed(RecognizerId::Scroll, 50, any_count);
+        let (mut arb, _) = arbiter(vec![(a, ha.clone()), (b, hb.clone())]);
+        script(&ha, vec![Proposal::Begin(vec![discrete(10)])]);
+        script(
+            &hb,
+            vec![Proposal::Idle, Proposal::Begin(vec![ev(20, Phase::Begin)])],
+        );
+        let mut out = Vec::new();
+        arb.update(&touch(10, 4), &cfg, &mut out);
+        arb.update(&touch(20, 4), &cfg, &mut out);
+        assert_eq!(out, vec![discrete(10), ev(20, Phase::Begin)]);
+        assert_eq!(arb.owner, Some(1));
+    }
+
+    #[test]
+    fn suppressed_discrete_does_not_block_a_lower_priority_continuous_begin() {
+        let mut cfg = cfg();
+        cfg.cooldown = Micros::from_ms(350);
+        let (hi, hhi) = Fake::boxed(RecognizerId::Swipe, 60, any_count);
+        let (lo, hlo) = Fake::boxed(RecognizerId::Scroll, 50, any_count);
+        let (mut arb, _) = arbiter(vec![(hi, hhi.clone()), (lo, hlo.clone())]);
+        // Frame 1 starts the cooldown with a discrete swipe.
+        script(
+            &hhi,
+            vec![
+                Proposal::Begin(vec![discrete(10)]),
+                Proposal::Begin(vec![discrete(50)]),
+            ],
+        );
+        script(
+            &hlo,
+            vec![Proposal::Idle, Proposal::Begin(vec![ev(50, Phase::Begin)])],
+        );
+        let mut out = Vec::new();
+        arb.update(&touch(10, 4), &cfg, &mut out);
+        arb.update(&touch(50, 4), &cfg, &mut out);
+        assert_eq!(out, vec![discrete(10), ev(50, Phase::Begin)]);
+        assert_eq!(arb.owner, Some(1));
+    }
+
+    #[test]
+    fn zero_cooldown_does_not_suppress_or_schedule() {
+        let mut cfg = cfg();
+        cfg.cooldown = Micros::ZERO;
+        let (a, ha) = Fake::boxed(RecognizerId::Swipe, 60, any_count);
+        let (mut arb, _) = arbiter(vec![(a, ha.clone())]);
+        script(
+            &ha,
+            vec![
+                Proposal::Begin(vec![discrete(10)]),
+                Proposal::Begin(vec![discrete(10)]),
+            ],
+        );
+        let mut out = Vec::new();
+        arb.update(&touch(10, 4), &cfg, &mut out);
+        arb.update(&touch(10, 4), &cfg, &mut out);
+        assert_eq!(out.len(), 2);
+        assert_eq!(arb.cooldown, None);
+        assert_eq!(arb.next_deadline(), None);
+    }
+
+    #[test]
+    fn tick_is_forwarded_only_to_recognizers_whose_deadline_passed() {
+        let cfg = cfg();
+        let (a, ha) = Fake::boxed(RecognizerId::Tap, 40, any_count);
+        let (b, hb) = Fake::boxed(RecognizerId::Pointer, 10, any_count);
+        let (mut arb, _) = arbiter(vec![(a, ha.clone()), (b, hb.clone())]);
+        set_deadline(&ha, Some(Micros::from_ms(100)));
+        set_deadline(&hb, Some(Micros::from_ms(300)));
+        let mut out = Vec::new();
+        arb.tick(Micros::from_ms(99), &cfg, &mut out);
+        assert!(!calls(&ha).contains(&"tick"), "not yet due");
+        arb.tick(Micros::from_ms(100), &cfg, &mut out);
+        assert!(calls(&ha).contains(&"tick"), "due exactly at the deadline");
+        assert!(!calls(&hb).contains(&"tick"));
+    }
+
+    #[test]
+    fn tick_begin_from_non_owner_is_arbitrated() {
+        let cfg = cfg();
+        let (a, ha) = Fake::boxed(RecognizerId::Tap, 40, any_count);
+        let (mut arb, _) = arbiter(vec![(a, ha.clone())]);
+        set_deadline(&ha, Some(Micros::from_ms(100)));
+        script(&ha, vec![Proposal::Begin(vec![ev(100, Phase::Begin)])]);
+        let mut out = Vec::new();
+        arb.tick(Micros::from_ms(100), &cfg, &mut out);
+        assert_eq!(out, vec![ev(100, Phase::Begin)]);
+        assert_eq!(arb.owner, Some(0));
+    }
+
+    #[test]
+    fn tick_discrete_begin_starts_cooldown_for_last_seen_count() {
+        let mut cfg = cfg();
+        cfg.cooldown = Micros::from_ms(350);
+        let (a, ha) = Fake::boxed(RecognizerId::Tap, 40, any_count);
+        let (mut arb, _) = arbiter(vec![(a, ha.clone())]);
+        // A touch frame sets the count, then the tap timeout fires.
+        script(
+            &ha,
+            vec![Proposal::Idle, Proposal::Begin(vec![discrete(100)])],
+        );
+        let mut out = Vec::new();
+        arb.update(&touch(90, 2), &cfg, &mut out);
+        set_deadline(&ha, Some(Micros::from_ms(100)));
+        arb.tick(Micros::from_ms(100), &cfg, &mut out);
+        assert_eq!(out, vec![discrete(100)]);
+        assert_eq!(arb.cooldown, Some((2, Micros::from_ms(450))));
+    }
+
+    #[test]
+    fn owner_tick_only_fires_when_its_deadline_passed() {
+        let cfg = cfg();
+        let (a, ha) = Fake::boxed(RecognizerId::ThreeFingerDrag, 75, any_count);
+        let (mut arb, _) = arbiter(vec![(a, ha.clone())]);
+        script(
+            &ha,
+            vec![
+                Proposal::Begin(vec![ev(1, Phase::Begin)]),
+                Proposal::End(vec![ev(50, Phase::End)]),
+            ],
+        );
+        let mut out = Vec::new();
+        arb.update(&touch(1, 3), &cfg, &mut out);
+        set_deadline(&ha, Some(Micros::from_ms(50)));
+        arb.tick(Micros::from_ms(49), &cfg, &mut out);
+        assert_eq!(out, vec![ev(1, Phase::Begin)]);
+        assert_eq!(arb.owner, Some(0));
+        arb.tick(Micros::from_ms(50), &cfg, &mut out);
+        assert_eq!(out, vec![ev(1, Phase::Begin), ev(50, Phase::End)]);
+        assert_eq!(arb.owner, None);
+    }
+
+    #[test]
+    fn cooldown_expires_on_tick_and_clears_deadline() {
+        let mut cfg = cfg();
+        cfg.cooldown = Micros::from_ms(350);
+        let (a, ha) = Fake::boxed(RecognizerId::Swipe, 60, any_count);
+        let (mut arb, _) = arbiter(vec![(a, ha.clone())]);
+        script(&ha, vec![Proposal::Begin(vec![discrete(0)])]);
+        let mut out = Vec::new();
+        arb.update(&touch(0, 3), &cfg, &mut out);
+        assert_eq!(arb.next_deadline(), Some(Micros::from_ms(350)));
+        arb.tick(Micros::from_ms(349), &cfg, &mut out);
+        assert!(arb.cooldown.is_some());
+        arb.tick(Micros::from_ms(350), &cfg, &mut out);
+        assert_eq!(arb.cooldown, None);
+        assert_eq!(arb.next_deadline(), None);
+    }
+
+    #[test]
+    fn next_deadline_is_earliest_of_recognizers_and_cooldown() {
+        let mut cfg = cfg();
+        cfg.cooldown = Micros::from_ms(350);
+        let (a, ha) = Fake::boxed(RecognizerId::Tap, 40, any_count);
+        let (b, hb) = Fake::boxed(RecognizerId::Pointer, 10, any_count);
+        let (mut arb, _) = arbiter(vec![(a, ha.clone()), (b, hb.clone())]);
+        set_deadline(&ha, Some(Micros::from_ms(200)));
+        set_deadline(&hb, Some(Micros::from_ms(120)));
+        assert_eq!(arb.next_deadline(), Some(Micros::from_ms(120)));
+        script(&ha, vec![Proposal::Begin(vec![discrete(0)])]);
+        let mut out = Vec::new();
+        arb.update(&touch(0, 3), &cfg, &mut out);
+        assert_eq!(arb.next_deadline(), Some(Micros::from_ms(120)));
+        set_deadline(&hb, None);
+        assert_eq!(arb.next_deadline(), Some(Micros::from_ms(200)));
+    }
+
+    #[test]
+    fn cancel_owner_cancels_owner_resets_all_and_clears_cooldown() {
+        let mut cfg = cfg();
+        cfg.cooldown = Micros::from_ms(350);
+        let (a, ha) = Fake::boxed(RecognizerId::ThreeFingerDrag, 75, any_count);
+        let (b, hb) = Fake::boxed(RecognizerId::Tap, 40, any_count);
+        let (mut arb, _) = arbiter(vec![(a, ha.clone()), (b, hb.clone())]);
+        script(&ha, vec![Proposal::Begin(vec![ev(1, Phase::Begin)])]);
+        let mut out = Vec::new();
+        arb.update(&touch(1, 3), &cfg, &mut out);
+        arb.cooldown = Some((3, Micros::from_ms(400)));
+        out.clear();
+        arb.cancel_owner(Micros::from_ms(5), &mut out);
+        assert_eq!(out, vec![ev(0, Phase::Cancel)]);
+        assert_eq!(arb.owner, None);
+        assert_eq!(arb.cooldown, None);
+        assert!(calls(&ha).contains(&"cancel"));
+        assert!(calls(&hb).contains(&"reset"));
+    }
+
+    #[test]
+    fn cancel_owner_without_owner_emits_nothing() {
+        let (a, ha) = Fake::boxed(RecognizerId::Tap, 40, any_count);
+        let (mut arb, _) = arbiter(vec![(a, ha.clone())]);
+        let mut out = Vec::new();
+        arb.cancel_owner(Micros::ZERO, &mut out);
+        assert!(out.is_empty());
+        assert!(calls(&ha).contains(&"reset"));
+    }
+
+    #[test]
+    fn engine_reset_during_owned_touch_releases_and_next_touch_arbitrates_again() {
+        let cfg = cfg();
+        let (a, ha) = Fake::boxed(RecognizerId::ThreeFingerDrag, 75, any_count);
+        let (mut arb, _) = arbiter(vec![(a, ha.clone())]);
+        script(
+            &ha,
+            vec![
+                Proposal::Begin(vec![ev(1, Phase::Begin)]),
+                Proposal::Begin(vec![ev(9, Phase::Begin)]),
+            ],
+        );
+        let mut out = Vec::new();
+        arb.update(&touch(1, 3), &cfg, &mut out);
+        arb.cancel_owner(Micros::from_ms(2), &mut out);
+        arb.update(&touch(9, 3), &cfg, &mut out);
+        assert_eq!(
+            out,
+            vec![
+                ev(1, Phase::Begin),
+                ev(0, Phase::Cancel),
+                ev(9, Phase::Begin)
+            ]
+        );
+    }
+
+    #[test]
+    fn equal_begin_priority_across_three_recognizers_picks_lowest_id() {
+        let cfg = cfg();
+        let (a, ha) = Fake::boxed(RecognizerId::Rotate, 45, any_count);
+        let (b, hb) = Fake::boxed(RecognizerId::Scroll, 45, any_count);
+        let (c, hc) = Fake::boxed(RecognizerId::Pinch, 45, any_count);
+        let (mut arb, _) = arbiter(vec![(c, hc.clone()), (b, hb.clone()), (a, ha.clone())]);
+        script(&ha, vec![Proposal::Begin(vec![ev(1, Phase::Begin)])]);
+        script(&hb, vec![Proposal::Begin(vec![ev(2, Phase::Begin)])]);
+        script(&hc, vec![Proposal::Begin(vec![ev(3, Phase::Begin)])]);
+        let mut out = Vec::new();
+        arb.update(&touch(1, 2), &cfg, &mut out);
+        assert_eq!(
+            out,
+            vec![ev(3, Phase::Begin)],
+            "Pinch precedes Scroll and Rotate in RecognizerId order"
+        );
+    }
+
+    #[test]
+    fn update_with_no_begin_leaves_state_untouched() {
+        let cfg = cfg();
+        let (a, ha) = Fake::boxed(RecognizerId::Tap, 40, any_count);
+        let (mut arb, _) = arbiter(vec![(a, ha.clone())]);
+        let mut out = Vec::new();
+        for i in 0..5 {
+            arb.update(&touch(i, 1), &cfg, &mut out);
+        }
+        assert!(out.is_empty());
+        assert_eq!(arb.owner, None);
+        assert_eq!(arb.cooldown, None);
+        assert_eq!(calls(&ha), vec!["update"; 5]);
     }
 }
