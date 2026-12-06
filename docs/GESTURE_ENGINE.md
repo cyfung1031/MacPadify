@@ -79,14 +79,18 @@ Classification
     them. Four fingers that land level, or a thumb with one other finger, are fingers. A thumb
     that settles before the others land stays a finger.
   - Promotion, one decision per lifetime. Once its net displacement from the landing point
-    exceeds `THUMB_PROMOTE_MM` (1 mm) and the other fingers have also moved ≥1 mm, the contact
-    becomes a `Finger` for the rest of its lifetime if it moved with them (positive dot
+    exceeds the promotion threshold and the other fingers have also moved at least that far, the
+    contact becomes a `Finger` for the rest of its lifetime if it moved with them (positive dot
     product). If it moved against them it is a pinch thumb and is never promoted. Net
     displacement, not path length, so jitter never promotes.
+    - Threshold = `min(THUMB_PROMOTE_MM, 0.5 × drag_start_mm)`, with `THUMB_PROMOTE_MM` = 1 mm.
+      At the default 2 mm drag start that is 1 mm. At the 0.5 mm minimum it is 0.25 mm.
+      `EngineConfig::drag_start_mm` is the only input, so the tracker stays allocation-free.
   - Pinch thumb, any time while `Open`: the lowest contact in the zone with ≥3 touching
     contacts, moving against the others at ≥0.02 mm/ms on both. It is `Thumb{promotable: false}`.
-  - `THUMB_PROMOTE_MM` must stay below the default `drag_start_mm` (2.0) so a four-finger swipe
-    promotes its fourth contact before a three-finger drag can arm (a test enforces this).
+  - Invariant: the promotion threshold is at most half of `drag_start_mm`, so a four-finger swipe
+    promotes its fourth contact before a three-finger drag can arm. It holds for every
+    `drag_start_mm` in the configurable range 0.5..=10.0 (a test steps through that range).
   - A thumb is not a finger. It is excluded from `count`, the origin, arming, the finger centroid
   and `ids_changed` (§3 TouchState), so a three-finger gesture with a thumb on the pad reads as
   three fingers. The thumb stays in `contacts` with `class = Thumb` for thumb gestures.

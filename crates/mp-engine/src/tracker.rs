@@ -22,9 +22,14 @@ const RESTING_THUMB_MIN_OTHERS: usize = 2;
 const THUMB_MIN_GAP_MM: f32 = 10.0;
 /// Net displacement from the landing point at which a latched resting thumb is promoted to a
 /// finger, if it moves with the other fingers. Net, not path length, so jitter never promotes.
-/// Must stay below the default `drag_start_mm` (2.0): a four-finger swipe promotes its fourth
-/// contact before a three-finger drag can arm.
+/// This is the ceiling. The effective threshold is `promote_threshold_mm`, which is lower when
+/// `drag_start_mm` is small.
 const THUMB_PROMOTE_MM: f32 = 1.0;
+/// Invariant: the promotion threshold is at most this fraction of `drag_start_mm`, so promotion
+/// happens before a three-finger drag can arm. A four-finger swipe whose fourth contact started
+/// low is then a four-finger swipe, not a drag. `drag_start_mm` ranges over 0.5..=10.0
+/// (mp-config `validate.rs`), so the threshold ranges over 0.25..=1.0 mm. Tested across that range.
+const PROMOTE_DRAG_START_FRACTION: f32 = 0.5;
 /// With this many touching non-palm contacts, a lowest contact in the thumb zone moving against
 /// the others is a thumb (pinch with a thumb).
 const PINCH_THUMB_MIN_COUNT: u8 = 3;
@@ -180,8 +185,9 @@ impl ContactTracker {
     /// - Thumb: latched per contact lifetime, never re-decided per frame. A lowest contact in
     ///   `thumb_zone_mm` of the bottom edge becomes a resting thumb if it lands (within
     ///   `finger_settle`) with two or more other fingers and `THUMB_MIN_GAP_MM` below them. It
-    ///   is promoted to a finger for good once it moves `THUMB_PROMOTE_MM` with the others. A
-    ///   pinch thumb, moving against the others, is never promoted.
+    ///   is promoted to a finger for good once it moves `promote_threshold_mm` with the others
+    ///   (at most `THUMB_PROMOTE_MM`, and at most half of `drag_start_mm`). A pinch thumb,
+    ///   moving against the others, is never promoted.
     /// - A contact that is reported with `Phase::Up`, or that vanishes without one, lifts. It
     ///   stays in `contacts` (flagged `lifted`) for one frame.
     /// - Duplicate ids within a frame: the first wins. Non-finite or out-of-range positions hold
@@ -407,6 +413,14 @@ fn in_thumb_zone(cfg: &EngineConfig, pos: Vec2) -> bool {
     cfg.pad_size_mm.y - pos.y <= cfg.thumb_zone_mm
 }
 
+/// Promotion threshold for a resting thumb, mm of net displacement. The lower of
+/// `THUMB_PROMOTE_MM` and `PROMOTE_DRAG_START_FRACTION * drag_start_mm`. Every value is below
+/// `drag_start_mm`, so a four-finger swipe promotes its fourth contact before a three-finger drag
+/// can arm. A non-finite `drag_start_mm` falls back to `THUMB_PROMOTE_MM` (`f32::min` ignores NaN).
+fn promote_threshold_mm(cfg: &EngineConfig) -> f32 {
+    THUMB_PROMOTE_MM.min(PROMOTE_DRAG_START_FRACTION * cfg.drag_start_mm)
+}
+
 /// Latches or promotes thumbs for this frame. Each contact lifetime is decided at most once per
 /// transition (see `Thumbness`), so the class is stable from frame to frame.
 ///
@@ -415,9 +429,9 @@ fn in_thumb_zone(cfg: &EngineConfig, pos: Vec2) -> bool {
 ///   the lowest of them.
 /// - Pinch: an open lowest contact in the zone that moves against the others at pinch speed is
 ///   a thumb that is never promoted (`PINCH_THUMB_MIN_COUNT` touching contacts).
-/// - Promotion: a resting thumb whose net displacement from landing exceeds `THUMB_PROMOTE_MM`
-///   becomes a finger when the other fingers have moved with it. Moving against them keeps it a
-///   pinch thumb. Jitter never promotes.
+/// - Promotion: a resting thumb whose net displacement from landing exceeds
+///   `promote_threshold_mm` becomes a finger when the other fingers have moved with it. Moving
+///   against them keeps it a pinch thumb. Jitter never promotes.
 fn classify_thumb(slots: &mut [Slot], cfg: &EngineConfig) {
     let mut count = 0usize;
     let mut lowest: Option<usize> = None;
@@ -454,13 +468,14 @@ fn classify_thumb(slots: &mut [Slot], cfg: &EngineConfig) {
         }
     }
 
+    let promote_mm = promote_threshold_mm(cfg);
     for i in 0..slots.len() {
         let s = slots[i];
         if s.thumb != (Thumbness::Thumb { promotable: true }) || !is_touching(&s.c) {
             continue;
         }
         let disp = s.c.pos - s.c.start_pos;
-        if disp.length() <= THUMB_PROMOTE_MM {
+        if disp.length() <= promote_mm {
             continue;
         }
         let others = other_fingers(slots, i);
@@ -468,7 +483,7 @@ fn classify_thumb(slots: &mut [Slot], cfg: &EngineConfig) {
             continue;
         }
         let others_disp = others.disp_sum.scale(1.0 / others.n as f32);
-        if others_disp.length() < THUMB_PROMOTE_MM {
+        if others_disp.length() < promote_mm {
             // The fingers have not moved enough to show which way the hand is going.
             continue;
         }
@@ -1325,11 +1340,81 @@ mod tests {
     }
 
     #[test]
-    fn promote_threshold_is_below_the_default_drag_start() {
-        assert!(
-            THUMB_PROMOTE_MM < cfg().drag_start_mm,
-            "a four-finger swipe must promote its fourth contact before a three-finger drag arms"
+    fn promote_threshold_is_below_drag_start_across_the_configurable_range() {
+        // mp-config clamps `dragging.start_distance_mm` to 0.5..=10.0. Every step of that range
+        // (0.05 mm apart, endpoints included) must keep the invariant, and must survive
+        // `normalize` unchanged so it is a value a user can actually set.
+        for i in 10..=200u32 {
+            let start = i as f32 / 20.0;
+            let mut s = Settings::default();
+            s.dragging.start_distance_mm = start;
+            mp_config::normalize(&mut s);
+            assert_eq!(
+                s.dragging.start_distance_mm, start,
+                "{start} mm is configurable"
+            );
+
+            let mut c = cfg();
+            c.drag_start_mm = s.dragging.start_distance_mm;
+            let promote = promote_threshold_mm(&c);
+            assert!(
+                promote <= PROMOTE_DRAG_START_FRACTION * start,
+                "drag start {start} mm: promotion at {promote} mm is not half of it"
+            );
+            assert!(
+                promote < start,
+                "drag start {start} mm: a four-finger swipe must promote its fourth contact \
+                 before a three-finger drag arms"
+            );
+        }
+    }
+
+    #[test]
+    fn promote_threshold_is_the_ceiling_at_the_default_drag_start() {
+        assert_eq!(promote_threshold_mm(&cfg()), THUMB_PROMOTE_MM);
+    }
+
+    #[test]
+    fn non_finite_drag_start_keeps_the_promote_ceiling() {
+        let mut c = cfg();
+        for bad in [f32::NAN, f32::INFINITY] {
+            c.drag_start_mm = bad;
+            assert_eq!(
+                promote_threshold_mm(&c),
+                THUMB_PROMOTE_MM,
+                "drag start {bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn small_drag_start_promotes_a_resting_thumb_before_a_drag_could_arm() {
+        let mut c = cfg();
+        c.drag_start_mm = 0.5;
+        let mut tr = ContactTracker::new();
+        tr.update(&frame(0, &quad_downs((70.0, 60.0))), &c);
+        // All four slide right 0.3 mm per report. A three-finger drag arms at 0.5 mm of travel,
+        // so the fourth contact must be a finger by then. At 0.3 mm it is past the 0.25 mm
+        // threshold for a 0.5 mm drag start, but still short of the 1 mm ceiling.
+        let mut x = [10.0_f32, 30.0, 50.0, 70.0];
+        for v in &mut x {
+            *v += 0.3;
+        }
+        let s = tr.update(
+            &frame(
+                8,
+                &[
+                    mv(1, x[0], 20.0),
+                    mv(2, x[1], 30.0),
+                    mv(3, x[2], 40.0),
+                    mv(4, x[3], 60.0),
+                ],
+            ),
+            &c,
         );
+        assert_eq!(find(s, 4).class, ContactClass::Finger);
+        assert_eq!(s.count, 4);
+        assert!(s.ids_changed, "promotion is a membership change");
     }
 
     #[test]

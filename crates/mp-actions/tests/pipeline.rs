@@ -789,6 +789,28 @@ fn four_finger_swipe_with_a_lower_fourth_finger_is_promoted_before_a_drag_arms()
     assert!(p.button_commands().is_empty(), "no drag button press");
 }
 
+/// The same touch with `dragging.start_distance_mm` at its 0.5 mm minimum. A three-finger drag
+/// would arm after 0.5 mm of travel, well before the 1 mm ceiling. The promotion threshold drops
+/// to half the drag start (0.25 mm), so the fourth contact is a finger after one 0.3 mm report
+/// and the drag never arms.
+#[test]
+fn four_finger_swipe_with_a_lower_fourth_finger_beats_a_minimum_drag_start() {
+    let mut s = Settings::default();
+    s.dragging.start_distance_mm = 0.5;
+    let mut p = Pipeline::new(s);
+    p.place(&[(400, 320), (500, 320), (600, 320)]);
+    p.hold(60);
+    p.place(&[(700, 600)]);
+    p.hold(60);
+    p.slide(-240, 0, 80); // 0.3 mm per report, all four together
+    p.lift_all();
+    p.idle(600);
+
+    assert_single_swipe(&p, 4, Direction::Left);
+    assert_eq!(p.commands(), vec![chord(&[VK_CTRL, VK_WIN, VK_RIGHT])]);
+    assert!(p.button_commands().is_empty(), "no drag button press");
+}
+
 /// A three-finger tap with a resting thumb still counts as a three-finger tap.
 #[test]
 fn three_finger_tap_with_resting_thumb_still_sends_the_tap_three_chord() {
