@@ -8,6 +8,12 @@ use crate::{Autostart, AutostartMode, Result};
 
 pub struct WindowsAutostart;
 
+impl Default for WindowsAutostart {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl WindowsAutostart {
     pub fn new() -> Self {
         WindowsAutostart

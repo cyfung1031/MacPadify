@@ -2,7 +2,9 @@ use serde::{Deserialize, Serialize};
 
 /// Monotonic host timestamp in microseconds. The platform layer stamps reports
 /// (QueryPerformanceCounter on Windows); the engine never reads a clock itself.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
+)]
 #[serde(transparent)]
 pub struct Micros(pub u64);
 

@@ -124,7 +124,10 @@ macro_rules! stub_recognizer {
                 cfg: &$crate::config::EngineConfig,
             ) -> $crate::recognizers::Proposal {
                 let _ = (s, cfg);
-                todo!("{}", concat!($phase, " ", stringify!($ty), "::update — ", $spec))
+                todo!(
+                    "{}",
+                    concat!($phase, " ", stringify!($ty), "::update — ", $spec)
+                )
             }
             fn reset(&mut self) {}
         }

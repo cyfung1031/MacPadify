@@ -29,7 +29,12 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// (`Instant` is QueryPerformanceCounter on Windows).
 pub fn now() -> mp_core::Micros {
     static EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-    mp_core::Micros(EPOCH.get_or_init(std::time::Instant::now).elapsed().as_micros() as u64)
+    mp_core::Micros(
+        EPOCH
+            .get_or_init(std::time::Instant::now)
+            .elapsed()
+            .as_micros() as u64,
+    )
 }
 
 /// Release every mouse button MacPadify is holding, using only atomics and `SendInput`
@@ -43,6 +48,8 @@ pub fn emergency_release() {
 // ───────────────────────────── input ─────────────────────────────
 
 #[derive(Debug, Clone, PartialEq)]
+// `Report` is produced per HID report; boxing it would heap-allocate on the input hot path (ARCHITECTURE.md §11).
+#[allow(clippy::large_enum_variant)]
 pub enum InputEvent {
     Report(RawReport),
     DeviceAdded(DeviceInfo),
@@ -190,18 +197,17 @@ pub struct Platform {
     pub hotkeys: Box<dyn Hotkeys>,
     pub instance: Box<dyn SingleInstance>,
     /// The tray runs its own hidden-window thread and reports clicks on the given channel.
-    pub tray_factory: Box<dyn FnOnce(Sender<TrayCommand>) -> Result<Box<dyn Tray>> + Send>,
+    pub tray_factory: TrayFactory,
 }
+
+/// Builds the tray icon; called once by the agent with the channel its clicks are sent on.
+pub type TrayFactory = Box<dyn FnOnce(Sender<TrayCommand>) -> Result<Box<dyn Tray>> + Send>;
 
 /// Windows bundle on Windows, mock bundle elsewhere (macOS dev loop, docs/TESTING.md §1).
 pub fn current(options: &mock::MockOptions) -> Platform {
     #[cfg(windows)]
-    {
-        if options.force_mock {
-            return mock::platform(options);
-        }
+    if !options.force_mock {
         return windows::platform();
     }
-    #[cfg(not(windows))]
     mock::platform(options)
 }

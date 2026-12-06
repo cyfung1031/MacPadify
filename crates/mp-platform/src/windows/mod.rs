@@ -30,6 +30,8 @@ pub fn platform() -> Platform {
         displays: Box::new(displays::WindowsDisplays),
         hotkeys: Box::new(hotkeys::WindowsHotkeys::new()),
         instance: Box::new(instance::NamedMutexInstance::new()),
-        tray_factory: Box::new(|tx| Ok(Box::new(tray::NotifyIconTray::new(tx)?) as Box<dyn crate::Tray>)),
+        tray_factory: Box::new(|tx| {
+            Ok(Box::new(tray::NotifyIconTray::new(tx)?) as Box<dyn crate::Tray>)
+        }),
     }
 }

@@ -58,7 +58,13 @@ impl TouchState {
         self.touching()
             .filter(|c| c.settled)
             .map(|c| c.pos - c.prev_pos)
-            .fold(Vec2::ZERO, |best, d| if d.length() > best.length() { d } else { best })
+            .fold(Vec2::ZERO, |best, d| {
+                if d.length() > best.length() {
+                    d
+                } else {
+                    best
+                }
+            })
     }
 }
 
@@ -76,7 +82,13 @@ impl ContactTracker {
 
     /// Fold a frame into the tracker and return the snapshot for recognizers.
     pub fn update(&mut self, frame: &Frame, cfg: &EngineConfig) -> TouchState {
-        let _ = (frame, cfg, &mut self.contacts, self.last_t, self.session_max_count);
+        let _ = (
+            frame,
+            cfg,
+            &mut self.contacts,
+            self.last_t,
+            self.session_max_count,
+        );
         todo!("[P1] ContactTracker::update — GESTURE_ENGINE.md §3")
     }
 

@@ -6,6 +6,12 @@ use crate::{Hotkeys, Result};
 
 pub struct WindowsHotkeys;
 
+impl Default for WindowsHotkeys {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl WindowsHotkeys {
     pub fn new() -> Self {
         WindowsHotkeys

@@ -26,14 +26,26 @@ pub struct KeyStroke {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum OutputCommand {
-    Button { button: Button, down: bool },
+    Button {
+        button: Button,
+        down: bool,
+    },
     /// Relative pointer motion in physical pixels (sub-pixel already accumulated).
-    Move { dx: i32, dy: i32 },
+    Move {
+        dx: i32,
+        dy: i32,
+    },
     /// Wheel deltas in 1/120 notch units (hi-res allowed). +vertical = scroll up, +horizontal = right.
-    Wheel { vertical: i32, horizontal: i32 },
+    Wheel {
+        vertical: i32,
+        horizontal: i32,
+    },
     /// Key sequence sent atomically in one `SendInput` call.
     Keys(Vec<KeyStroke>),
-    Launch { path: String, args: Vec<String> },
+    Launch {
+        path: String,
+        args: Vec<String>,
+    },
     /// Release every button/modifier the sink currently holds (stuck-button guard).
     ReleaseAll,
 }

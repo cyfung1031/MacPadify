@@ -20,14 +20,26 @@ impl Paths {
     /// `None` only when no home/app-data location exists at all.
     pub fn resolve() -> Option<Paths> {
         if let Some(d) = std::env::var_os("MACPADIFY_CONFIG_DIR") {
-            return Some(Paths { root: PathBuf::from(d), portable: false });
+            return Some(Paths {
+                root: PathBuf::from(d),
+                portable: false,
+            });
         }
-        if let Some(dir) = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.join(PORTABLE_DIR))) {
+        if let Some(dir) = std::env::current_exe()
+            .ok()
+            .and_then(|exe| Some(exe.parent()?.join(PORTABLE_DIR)))
+        {
             if dir.is_dir() {
-                return Some(Paths { root: dir, portable: true });
+                return Some(Paths {
+                    root: dir,
+                    portable: true,
+                });
             }
         }
-        user_config_dir().map(|d| Paths { root: d.join("MacPadify"), portable: false })
+        user_config_dir().map(|d| Paths {
+            root: d.join("MacPadify"),
+            portable: false,
+        })
     }
 
     pub fn settings(&self) -> PathBuf {
@@ -49,7 +61,11 @@ impl Paths {
 }
 
 fn user_config_dir() -> Option<PathBuf> {
-    let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
+    let var = |k: &str| {
+        std::env::var_os(k)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    };
     if cfg!(windows) {
         var("APPDATA")
     } else if cfg!(target_os = "macos") {
