@@ -36,6 +36,7 @@ pub struct EdgeSwipeRecognizer {
 }
 
 impl EdgeSwipeRecognizer {
+    /// Waiting recognizer: no two-finger pair has settled yet.
     pub fn new() -> Self {
         EdgeSwipeRecognizer {
             state: EdgeState::Waiting,
@@ -49,8 +50,9 @@ impl EdgeSwipeRecognizer {
 
     /// True when a contact that went down at `start` lies inside the right-edge zone.
     fn in_zone(start: Vec2, cfg: &EngineConfig) -> bool {
-        // NaN fails the comparison, so a corrupt start position is never in the zone.
-        cfg.pad_size_mm.x - start.x <= cfg.edge_zone_mm
+        // A corrupt start is never in the zone. The finiteness check is needed: for start.x = +inf,
+        // `pad - start.x` is -inf, which would satisfy `<=`.
+        start.x.is_finite() && cfg.pad_size_mm.x - start.x <= cfg.edge_zone_mm
     }
 
     fn track(&mut self, s: &TouchState, cfg: &EngineConfig, anchor: Vec2) -> Proposal {
@@ -634,5 +636,100 @@ mod tests {
         run(&mut r, &c, starts(), &[Vec2::new(-5.0, 0.0)]);
         assert_eq!(r.tick(Micros::from_ms(10_000), &c), Proposal::Idle);
         assert_eq!(r.next_deadline(), None);
+    }
+
+    #[test]
+    fn infinite_start_x_is_outside_the_zone() {
+        // pad − (+inf) = −inf satisfies `<=`, so finiteness must be checked explicitly.
+        assert!(!EdgeSwipeRecognizer::in_zone(
+            Vec2::new(f32::INFINITY, 0.0),
+            &cfg()
+        ));
+        assert!(!EdgeSwipeRecognizer::in_zone(
+            Vec2::new(f32::NEG_INFINITY, 0.0),
+            &cfg()
+        ));
+    }
+
+    #[test]
+    fn infinite_start_position_fails_the_pair() {
+        let mut r = EdgeSwipeRecognizer::new();
+        let c = cfg();
+        let st = [Vec2::new(f32::INFINITY, 30.0), Vec2::new(97.0, 40.0)];
+        assert_eq!(r.update(&pair(0, st, Vec2::ZERO, true), &c), Proposal::Fail);
+    }
+
+    #[test]
+    fn non_finite_start_y_fails_at_anchor() {
+        let mut r = EdgeSwipeRecognizer::new();
+        let c = cfg();
+        let st = [Vec2::new(97.0, f32::NAN), Vec2::new(94.0, 40.0)];
+        assert_eq!(r.update(&pair(0, st, Vec2::ZERO, true), &c), Proposal::Fail);
+    }
+
+    #[test]
+    fn nan_pad_width_fails_every_pair() {
+        let mut r = EdgeSwipeRecognizer::new();
+        let mut c = cfg();
+        c.pad_size_mm.x = f32::NAN;
+        assert_eq!(
+            r.update(&pair(0, starts(), Vec2::ZERO, true), &c),
+            Proposal::Fail
+        );
+    }
+
+    #[test]
+    fn non_finite_centroid_with_nan_components_fails_mid_swipe() {
+        let mut r = EdgeSwipeRecognizer::new();
+        let c = cfg();
+        run(&mut r, &c, starts(), &[Vec2::new(-5.0, 0.0)]);
+        let mut s = pair(40, starts(), Vec2::ZERO, true);
+        s.centroid = Vec2::new(f32::NAN, f32::NAN);
+        assert_eq!(r.update(&s, &c), Proposal::Fail);
+    }
+
+    #[test]
+    fn ratio_just_below_threshold_does_not_emit() {
+        let mut r = EdgeSwipeRecognizer::new();
+        let mut c = cfg();
+        c.swipe_direction_ratio = 2.0;
+        // |dx| = 19.9 < 2 × |dy| = 20: too vertical for Notification Center.
+        let out = run(&mut r, &c, starts(), &[Vec2::new(-19.9, 10.0)]);
+        assert_eq!(emitted(&out), 0);
+        assert_eq!(out[1], Proposal::Possible);
+    }
+
+    #[test]
+    fn infinite_thresholds_never_emit() {
+        let mut dist = EdgeSwipeRecognizer::new();
+        let mut c = cfg();
+        c.swipe_min_distance_mm = f32::INFINITY;
+        assert_eq!(
+            emitted(&run(&mut dist, &c, starts(), &[Vec2::new(-80.0, 0.0)])),
+            0
+        );
+
+        let mut ratio = EdgeSwipeRecognizer::new();
+        let mut c = cfg();
+        c.swipe_direction_ratio = f32::INFINITY;
+        assert_eq!(
+            emitted(&run(&mut ratio, &c, starts(), &[Vec2::new(-80.0, 0.0)])),
+            0
+        );
+    }
+
+    #[test]
+    fn backwards_timestamp_emits_at_the_frame_time_once() {
+        let mut r = EdgeSwipeRecognizer::new();
+        let c = cfg();
+        r.update(&pair(40, starts(), Vec2::ZERO, true), &c);
+        match r.update(&pair(8, starts(), Vec2::new(-20.0, 0.0), true), &c) {
+            Proposal::Begin(ev) => assert_eq!(ev[0].t, Micros::from_ms(8)),
+            other => panic!("expected Begin, got {other:?}"),
+        }
+        assert_eq!(
+            r.update(&pair(16, starts(), Vec2::new(-40.0, 0.0), true), &c),
+            Proposal::Idle
+        );
     }
 }

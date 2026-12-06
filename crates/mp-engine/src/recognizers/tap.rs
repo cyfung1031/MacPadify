@@ -11,8 +11,6 @@
 //! - Single-finger taps and lone two-finger taps emit nothing: tap-to-click and two-finger
 //!   right-click belong to Windows, and the mapper binds neither.
 
-use std::cmp::Ordering;
-
 use mp_core::Micros;
 
 use super::{Proposal, Recognizer, RecognizerId};
@@ -47,6 +45,7 @@ pub struct TapRecognizer {
 }
 
 impl TapRecognizer {
+    /// Idle recognizer with no touch or pending window.
     pub fn new() -> Self {
         TapRecognizer {
             state: TapState::Idle,
@@ -84,10 +83,11 @@ impl TapRecognizer {
         // Disqualifiers. Travel is checked on every contact, including ones lifting this frame:
         // a contact is only present in `contacts` on its lift frame.
         let too_long = s.t.saturating_sub(since) > cfg.tap_max_duration;
+        // Positive form: a non-finite travel or limit (NaN, ±inf) counts as moved.
         let moved = s
             .contacts
             .iter()
-            .any(|c| c.total_travel_mm.partial_cmp(&cfg.tap_max_travel_mm) != Some(Ordering::Less));
+            .any(|c| !(c.total_travel_mm.is_finite() && c.total_travel_mm < cfg.tap_max_travel_mm));
         if s.button || s.count > MAX_TAP_FINGERS || too_long || moved {
             self.state = TapState::Failed;
             return Proposal::Fail;
@@ -748,6 +748,138 @@ mod tests {
         assert_eq!(out[2], Proposal::Possible);
         assert_eq!(
             expect_discrete(out[3].clone()),
+            GestureKind::DoubleTap { fingers: 2 }
+        );
+    }
+
+    #[test]
+    fn non_finite_travel_fails_the_attempt() {
+        for travel in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut r = TapRecognizer::new();
+            let c = tap_cfg();
+            r.update(&down(0, 3), &c);
+            assert_eq!(
+                r.update(&with_travel(down(8, 3), travel), &c),
+                Proposal::Fail,
+                "travel {travel}"
+            );
+        }
+    }
+
+    #[test]
+    fn non_finite_travel_limit_never_taps() {
+        for limit in [f32::NAN, f32::NEG_INFINITY] {
+            let mut r = TapRecognizer::new();
+            let mut c = tap_cfg();
+            c.tap_max_travel_mm = limit;
+            assert_eq!(r.update(&down(0, 3), &c), Proposal::Fail, "limit {limit}");
+        }
+    }
+
+    #[test]
+    fn zero_travel_limit_rejects_even_a_stationary_tap() {
+        // Limit is exclusive, so a limit of 0 mm admits no tap at all.
+        let mut r = TapRecognizer::new();
+        let mut c = tap_cfg();
+        c.tap_max_travel_mm = 0.0;
+        assert_eq!(r.update(&down(0, 3), &c), Proposal::Fail);
+    }
+
+    #[test]
+    fn infinite_travel_limit_never_disqualifies_on_travel() {
+        let mut r = TapRecognizer::new();
+        let mut c = tap_cfg();
+        c.tap_max_travel_mm = f32::INFINITY;
+        r.update(&with_travel(down(0, 3), 1000.0), &c);
+        assert!(matches!(
+            r.update(&with_travel(up_all(40, 3), 1000.0), &c),
+            Proposal::Begin(_)
+        ));
+    }
+
+    #[test]
+    fn duration_boundary_is_exact_to_the_microsecond() {
+        let c = tap_cfg();
+        let limit = c.tap_max_duration.0;
+
+        let mut at_limit = TapRecognizer::new();
+        at_limit.update(&down(0, 3), &c);
+        let mut lift = up_all(0, 3);
+        lift.t = Micros(limit);
+        assert!(matches!(at_limit.update(&lift, &c), Proposal::Begin(_)));
+
+        let mut over = TapRecognizer::new();
+        over.update(&down(0, 3), &c);
+        let mut lift = up_all(0, 3);
+        lift.t = Micros(limit + 1);
+        assert_eq!(over.update(&lift, &c), Proposal::Fail);
+    }
+
+    #[test]
+    fn physical_click_on_the_lift_frame_cancels_the_tap() {
+        let mut r = TapRecognizer::new();
+        let c = tap_cfg();
+        r.update(&down(0, 3), &c);
+        let mut lift = up_all(40, 3);
+        lift.button = true;
+        assert_eq!(r.update(&lift, &c), Proposal::Fail);
+        assert_eq!(r.state, TapState::Failed);
+    }
+
+    #[test]
+    fn physical_click_during_the_second_touch_suppresses_double_tap() {
+        let mut r = TapRecognizer::new();
+        let c = smart_cfg();
+        r.update(&down(0, 2), &c);
+        r.update(&up_all(40, 2), &c);
+        let mut clicked = down(120, 2);
+        clicked.button = true;
+        assert_eq!(r.update(&clicked, &c), Proposal::Fail);
+        assert_eq!(r.update(&up_all(160, 2), &c), Proposal::Idle);
+    }
+
+    #[test]
+    fn three_finger_drag_never_taps_because_tap_fails_before_drag_can_begin() {
+        // GESTURE_ENGINE.md §4.2: the tap travel limit must sit below the drag start distance.
+        let c = tap_cfg();
+        assert!(c.tap_max_travel_mm < c.drag_start_mm);
+
+        let mut r = TapRecognizer::new();
+        let mut out = vec![r.update(&down(0, 3), &c)];
+        // Fingers slide in steps; the tap fails at 1.6 mm, before the 2.0 mm drag start.
+        for (i, travel) in [0.5_f32, 1.0, 1.6, 2.0].into_iter().enumerate() {
+            out.push(r.update(&with_travel(down(8 * (i as u64 + 1), 3), travel), &c));
+        }
+        out.push(r.update(&with_travel(up_all(80, 3), 2.0), &c));
+
+        assert_eq!(out[1], Proposal::Possible);
+        assert_eq!(out[2], Proposal::Possible);
+        assert_eq!(out[3], Proposal::Fail);
+        assert!(out.iter().all(|p| !matches!(p, Proposal::Begin(_))));
+    }
+
+    #[test]
+    fn double_tap_window_is_exact_to_the_microsecond() {
+        let c = smart_cfg();
+        let deadline = Micros::from_ms(40) + c.double_tap_window;
+        let mut r = TapRecognizer::new();
+        r.update(&down(0, 2), &c);
+        r.update(&up_all(40, 2), &c);
+        let mut one_us_early = down(0, 2);
+        one_us_early.t = Micros(deadline.0 - 1);
+        assert_eq!(r.update(&one_us_early, &c), Proposal::Possible);
+        assert!(matches!(r.state, TapState::Touching { second: true, .. }));
+    }
+
+    #[test]
+    fn second_touch_and_lift_in_the_same_millisecond_is_a_double_tap() {
+        let mut r = TapRecognizer::new();
+        let c = smart_cfg();
+        r.update(&down(0, 2), &c);
+        r.update(&up_all(40, 2), &c);
+        r.update(&down(40, 2), &c);
+        assert_eq!(
+            expect_discrete(r.update(&up_all(40, 2), &c)),
             GestureKind::DoubleTap { fingers: 2 }
         );
     }

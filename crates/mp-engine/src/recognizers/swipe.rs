@@ -41,6 +41,7 @@ pub struct SwipeRecognizer {
 }
 
 impl SwipeRecognizer {
+    /// Waiting recognizer: no listened count has settled yet.
     pub fn new() -> Self {
         SwipeRecognizer {
             state: SwipeState::Waiting,
@@ -710,5 +711,87 @@ mod tests {
         run(&mut r, &c, 4, &[Vec2::new(-5.0, 0.0)]);
         assert_eq!(r.tick(Micros::from_ms(10_000), &c), Proposal::Idle);
         assert_eq!(r.next_deadline(), None);
+    }
+
+    #[test]
+    fn infinite_centroid_mid_swipe_fails() {
+        for bad in [f32::INFINITY, f32::NEG_INFINITY] {
+            let mut r = SwipeRecognizer::new();
+            let c = cfg();
+            run(&mut r, &c, 4, &[Vec2::new(-5.0, 0.0)]);
+            let mut s = at(40, 4, Vec2::ZERO, true);
+            s.centroid = Vec2::new(bad, 0.0);
+            assert_eq!(r.update(&s, &c), Proposal::Fail, "centroid {bad}");
+        }
+    }
+
+    #[test]
+    fn nan_centroid_at_anchor_fails_instead_of_anchoring() {
+        let mut r = SwipeRecognizer::new();
+        let c = cfg();
+        let mut s = at(0, 4, Vec2::ZERO, true);
+        s.centroid = Vec2::new(f32::NAN, f32::NAN);
+        assert_eq!(r.update(&s, &c), Proposal::Fail);
+        assert_eq!(r.state, SwipeState::Done);
+    }
+
+    #[test]
+    fn infinite_distance_threshold_never_emits() {
+        let mut r = SwipeRecognizer::new();
+        let mut c = cfg();
+        c.swipe_min_distance_mm = f32::INFINITY;
+        assert!(swipes(&run(&mut r, &c, 4, &line(Vec2::new(-100.0, 0.0), 10))).is_empty());
+    }
+
+    #[test]
+    fn infinite_ratio_never_emits() {
+        let mut r = SwipeRecognizer::new();
+        let mut c = cfg();
+        c.swipe_direction_ratio = f32::INFINITY;
+        let out = run(&mut r, &c, 4, &line(Vec2::new(-100.0, 0.0), 10));
+        assert!(swipes(&out).is_empty());
+        assert!(out.iter().all(|p| *p == Proposal::Possible));
+    }
+
+    #[test]
+    fn two_fingers_are_unlisted_and_never_fail_the_touch() {
+        let mut r = SwipeRecognizer::new();
+        let c = cfg();
+        assert_eq!(
+            r.update(&at(0, 2, Vec2::ZERO, true), &c),
+            Proposal::Possible
+        );
+        assert_eq!(
+            r.update(&at(8, 2, Vec2::new(-40.0, 0.0), true), &c),
+            Proposal::Possible
+        );
+        // A third finger anchors at the current position, so the earlier 2-finger motion is not counted.
+        assert_eq!(
+            r.update(&at(16, 3, Vec2::new(-40.0, 0.0), true), &c),
+            Proposal::Possible
+        );
+        assert_eq!(
+            swipes(&[r.update(&at(24, 3, Vec2::new(-52.0, 0.0), true), &c)]),
+            vec![GestureKind::Swipe {
+                fingers: 3,
+                dir: Direction::Left
+            }]
+        );
+    }
+
+    #[test]
+    fn equal_timestamp_crossing_is_stamped_once_and_backwards_clock_never_refires() {
+        let mut r = SwipeRecognizer::new();
+        let c = cfg();
+        r.update(&at(40, 4, Vec2::ZERO, true), &c);
+        match r.update(&at(40, 4, Vec2::new(-12.0, 0.0), true), &c) {
+            Proposal::Begin(ev) => assert_eq!(ev[0].t, Micros::from_ms(40)),
+            other => panic!("expected Begin, got {other:?}"),
+        }
+        // A clock that runs backwards after the emission must not re-arm the gesture.
+        assert_eq!(
+            r.update(&at(8, 4, Vec2::new(-30.0, 0.0), true), &c),
+            Proposal::Idle
+        );
     }
 }
