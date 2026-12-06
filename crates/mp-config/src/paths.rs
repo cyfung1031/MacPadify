@@ -387,8 +387,12 @@ mod tests {
         let dir = scratch("portablefile");
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join(PORTABLE_DIR), b"not a folder").unwrap();
-        let p =
-            Paths::resolve_with(env(&[("HOME", "/h")]), Some(dir.join("macpadify.exe"))).unwrap();
+        // APPDATA is the user-config base on Windows; HOME is used elsewhere.
+        let p = Paths::resolve_with(
+            env(&[("HOME", "/h"), ("APPDATA", "/h")]),
+            Some(dir.join("macpadify.exe")),
+        )
+        .unwrap();
         assert!(!p.portable);
         let _ = fs::remove_dir_all(dir);
     }

@@ -785,7 +785,14 @@ mod tests {
             .load()
             .expect("content and I/O problems must not fail startup");
         assert_eq!(s, Settings::default());
-        assert!(has(&w, WARN_UNREADABLE));
+        // Unix reports "not a directory" (unreadable). Windows reports "not found", which
+        // load treats as a missing file, so the write fails and the warning is unwritable.
+        let expected = if cfg!(windows) {
+            WARN_UNWRITABLE
+        } else {
+            WARN_UNREADABLE
+        };
+        assert!(has(&w, expected), "{w:?}");
         assert!(matches!(store.save(&s), Err(StoreError::Io { .. })));
         cleanup(dir);
     }
