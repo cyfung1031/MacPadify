@@ -1,5 +1,754 @@
 //! Taps (3 = look up, 4 = tap_four) and two-finger double tap (smart zoom).
 //! Tap = all contacts down & up within tap_max_duration, travel < tap_max_travel_mm, no button.
 //! Fails as soon as travel exceeds the limit, so 3-finger drag never collides (GESTURE_ENGINE.md §4.2).
-use super::RecognizerId;
-stub_recognizer!(TapRecognizer, RecognizerId::Tap, 40, 1..=4, "[P1]", "emit Discrete Tap{n} / DoubleTap{2}; double-tap window via tick");
+//!
+//! Emission rules (decided here, see the report):
+//! - `Tap{3}` / `Tap{4}` only when the matching `cfg` flag is on, so an unbound count never arms
+//!   the arbiter cooldown for that finger count.
+//! - `DoubleTap{2}` when a second two-finger tap starts within `double_tap_window` of a first
+//!   two-finger tap and `cfg.smart_zoom` is on. The first tap stays `Pending` until the window
+//!   closes (`next_deadline` / `tick`); nothing is emitted for it on its own.
+//! - Single-finger taps and lone two-finger taps emit nothing: tap-to-click and two-finger
+//!   right-click belong to Windows, and the mapper binds neither.
+
+use std::cmp::Ordering;
+
+use mp_core::Micros;
+
+use super::{Proposal, Recognizer, RecognizerId};
+use crate::config::EngineConfig;
+use crate::event::{GestureEvent, GestureKind, Phase};
+use crate::tracker::TouchState;
+
+/// Most contacts a tap may use; more is never a tap.
+const MAX_TAP_FINGERS: u8 = 4;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TapState {
+    Idle,
+    /// Contacts are down. `fingers` is the peak count of this attempt; `second` marks the
+    /// attempt that started inside a pending double-tap window.
+    Touching {
+        since: Micros,
+        fingers: u8,
+        second: bool,
+    },
+    /// A two-finger tap finished; a second one may start before `deadline`.
+    Pending {
+        deadline: Micros,
+    },
+    /// Attempt disqualified; ignored until every contact lifts.
+    Failed,
+}
+
+/// Discrete tap and double-tap recognizer. Priority 40, accepts 1–4 fingers.
+pub struct TapRecognizer {
+    state: TapState,
+}
+
+impl TapRecognizer {
+    pub fn new() -> Self {
+        TapRecognizer {
+            state: TapState::Idle,
+        }
+    }
+
+    fn discrete(t: Micros, kind: GestureKind) -> Proposal {
+        Proposal::Begin(vec![GestureEvent {
+            t,
+            phase: Phase::Discrete,
+            kind,
+        }])
+    }
+
+    /// Start a new attempt at this frame.
+    fn start(&mut self, s: &TouchState, second: bool) {
+        self.state = TapState::Touching {
+            since: s.t,
+            fingers: 0,
+            second,
+        };
+    }
+
+    /// Advance a `Touching` attempt by one frame.
+    fn track(&mut self, s: &TouchState, cfg: &EngineConfig) -> Proposal {
+        let TapState::Touching {
+            since,
+            fingers,
+            second,
+        } = self.state
+        else {
+            return Proposal::Idle;
+        };
+
+        // Disqualifiers. Travel is checked on every contact, including ones lifting this frame:
+        // a contact is only present in `contacts` on its lift frame.
+        let too_long = s.t.saturating_sub(since) > cfg.tap_max_duration;
+        let moved = s
+            .contacts
+            .iter()
+            .any(|c| c.total_travel_mm.partial_cmp(&cfg.tap_max_travel_mm) != Some(Ordering::Less));
+        if s.button || s.count > MAX_TAP_FINGERS || too_long || moved {
+            self.state = TapState::Failed;
+            return Proposal::Fail;
+        }
+
+        let fingers = fingers.max(s.count);
+        if s.count > 0 {
+            self.state = TapState::Touching {
+                since,
+                fingers,
+                second,
+            };
+            return Proposal::Possible;
+        }
+
+        // Last contact lifted: the attempt is a tap.
+        self.state = TapState::Idle;
+        match fingers {
+            2 if second && cfg.smart_zoom => {
+                Self::discrete(s.t, GestureKind::DoubleTap { fingers: 2 })
+            }
+            2 if cfg.smart_zoom => {
+                self.state = TapState::Pending {
+                    deadline: Micros(s.t.0.saturating_add(cfg.double_tap_window.0)),
+                };
+                Proposal::Possible
+            }
+            3 if cfg.tap_three_finger => Self::discrete(s.t, GestureKind::Tap { fingers: 3 }),
+            4 if cfg.tap_four_finger => Self::discrete(s.t, GestureKind::Tap { fingers: 4 }),
+            _ => Proposal::Idle,
+        }
+    }
+}
+
+impl Default for TapRecognizer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Recognizer for TapRecognizer {
+    fn id(&self) -> RecognizerId {
+        RecognizerId::Tap
+    }
+
+    fn priority(&self) -> u8 {
+        40
+    }
+
+    fn accepts_count(&self, n: u8) -> bool {
+        matches!(n, 1..=4)
+    }
+
+    fn update(&mut self, s: &TouchState, cfg: &EngineConfig) -> Proposal {
+        // A window that closed before this frame (late tick) ends the pending tap.
+        if matches!(self.state, TapState::Pending { deadline } if s.t >= deadline) {
+            self.state = TapState::Idle;
+        }
+        match self.state {
+            TapState::Idle if s.count > 0 => {
+                self.start(s, false);
+                self.track(s, cfg)
+            }
+            TapState::Pending { .. } if s.count > 0 => {
+                self.start(s, true);
+                self.track(s, cfg)
+            }
+            TapState::Pending { .. } => Proposal::Possible,
+            TapState::Touching { .. } => self.track(s, cfg),
+            TapState::Idle => Proposal::Idle,
+            TapState::Failed => {
+                if s.count == 0 {
+                    self.state = TapState::Idle;
+                }
+                Proposal::Idle
+            }
+        }
+    }
+
+    /// Closes the double-tap window. Emits nothing: a lone two-finger tap is not an event.
+    fn tick(&mut self, now: Micros, _cfg: &EngineConfig) -> Proposal {
+        if matches!(self.state, TapState::Pending { deadline } if now >= deadline) {
+            self.state = TapState::Idle;
+        }
+        Proposal::Idle
+    }
+
+    fn next_deadline(&self) -> Option<Micros> {
+        match self.state {
+            TapState::Pending { deadline } => Some(deadline),
+            _ => None,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.state = TapState::Idle;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tracker::{ContactClass, TrackedContact};
+    use mp_config::Settings;
+    use mp_core::{DeviceInfo, Vec2};
+
+    fn cfg() -> EngineConfig {
+        EngineConfig::compile(&Settings::default(), &DeviceInfo::mock())
+    }
+
+    /// Tap-capable config: 3- and 4-finger taps on, smart zoom off, default thresholds.
+    fn tap_cfg() -> EngineConfig {
+        let mut c = cfg();
+        c.tap_three_finger = true;
+        c.tap_four_finger = true;
+        c.smart_zoom = false;
+        c
+    }
+
+    fn smart_cfg() -> EngineConfig {
+        let mut c = tap_cfg();
+        c.smart_zoom = true;
+        c
+    }
+
+    fn contact(id: u32, pos: Vec2, travel: f32, lifted: bool) -> TrackedContact {
+        TrackedContact {
+            id,
+            down_at: Micros::ZERO,
+            start_pos: pos,
+            pos,
+            prev_pos: pos,
+            velocity: Vec2::ZERO,
+            total_travel_mm: travel,
+            class: ContactClass::Finger,
+            settled: true,
+            lifted,
+        }
+    }
+
+    /// Frame at `ms` with `n` fingers at rest (zero travel), all still touching.
+    fn down(ms: u64, n: u32) -> TouchState {
+        frame(
+            ms,
+            (0..n)
+                .map(|i| contact(i, Vec2::new(10.0 + i as f32 * 5.0, 30.0), 0.0, false))
+                .collect(),
+        )
+    }
+
+    /// Frame at `ms` where the first `n` contacts lift (`lifted` set on those, count excludes them).
+    fn up_all(ms: u64, n: u32) -> TouchState {
+        frame(
+            ms,
+            (0..n)
+                .map(|i| contact(i, Vec2::new(10.0 + i as f32 * 5.0, 30.0), 0.0, true))
+                .collect(),
+        )
+    }
+
+    fn frame(ms: u64, contacts: Vec<TrackedContact>) -> TouchState {
+        let touching: Vec<&TrackedContact> = contacts.iter().filter(|c| !c.lifted).collect();
+        let count = touching.len() as u8;
+        let centroid = if touching.is_empty() {
+            Vec2::ZERO
+        } else {
+            touching
+                .iter()
+                .fold(Vec2::ZERO, |acc, c| acc + c.pos)
+                .scale(1.0 / touching.len() as f32)
+        };
+        TouchState {
+            t: Micros::from_ms(ms),
+            dt: Micros::from_ms(8),
+            contacts,
+            count,
+            ids_changed: false,
+            session_max_count: count,
+            centroid,
+            centroid_delta: Vec2::ZERO,
+            spread_mm: 0.0,
+            button: false,
+        }
+    }
+
+    /// Replace the travel of every contact in `s`.
+    fn with_travel(mut s: TouchState, travel: f32) -> TouchState {
+        for c in &mut s.contacts {
+            c.total_travel_mm = travel;
+        }
+        s
+    }
+
+    fn expect_discrete(p: Proposal) -> GestureKind {
+        match p {
+            Proposal::Begin(ev) => {
+                assert_eq!(ev.len(), 1, "exactly one event per tap");
+                assert_eq!(ev[0].phase, Phase::Discrete);
+                ev[0].kind
+            }
+            other => panic!("expected Begin, got {other:?}"),
+        }
+    }
+
+    /// Feed `frames` in order and collect every proposal.
+    fn feed(r: &mut TapRecognizer, c: &EngineConfig, frames: &[TouchState]) -> Vec<Proposal> {
+        frames.iter().map(|f| r.update(f, c)).collect()
+    }
+
+    #[test]
+    fn identity_matches_stub_contract() {
+        let r = TapRecognizer::new();
+        assert_eq!(r.id(), RecognizerId::Tap);
+        assert_eq!(r.priority(), 40);
+        for n in 0..=10u8 {
+            assert_eq!(r.accepts_count(n), (1..=4).contains(&n), "count {n}");
+        }
+    }
+
+    #[test]
+    fn three_finger_tap_emits_tap3_on_last_lift() {
+        let mut r = TapRecognizer::new();
+        let c = tap_cfg();
+        assert_eq!(r.update(&down(0, 3), &c), Proposal::Possible);
+        assert_eq!(r.update(&down(8, 3), &c), Proposal::Possible);
+        let p = r.update(&up_all(40, 3), &c);
+        assert_eq!(expect_discrete(p.clone()), GestureKind::Tap { fingers: 3 });
+        if let Proposal::Begin(ev) = p {
+            assert_eq!(
+                ev[0].t,
+                Micros::from_ms(40),
+                "event stamped at the lift frame"
+            );
+        }
+        assert_eq!(r.state, TapState::Idle);
+    }
+
+    #[test]
+    fn four_finger_tap_emits_tap4() {
+        let mut r = TapRecognizer::new();
+        let c = tap_cfg();
+        r.update(&down(0, 4), &c);
+        assert_eq!(
+            expect_discrete(r.update(&up_all(60, 4), &c)),
+            GestureKind::Tap { fingers: 4 }
+        );
+    }
+
+    #[test]
+    fn three_finger_tap_is_silent_when_look_up_disabled_by_config() {
+        let mut r = TapRecognizer::new();
+        let mut c = tap_cfg();
+        c.tap_three_finger = false;
+        r.update(&down(0, 3), &c);
+        assert_eq!(r.update(&up_all(40, 3), &c), Proposal::Idle);
+    }
+
+    #[test]
+    fn four_finger_tap_is_silent_when_disabled_by_config() {
+        let mut r = TapRecognizer::new();
+        let mut c = tap_cfg();
+        c.tap_four_finger = false;
+        r.update(&down(0, 4), &c);
+        assert_eq!(r.update(&up_all(40, 4), &c), Proposal::Idle);
+    }
+
+    #[test]
+    fn single_and_lone_two_finger_taps_emit_nothing_without_smart_zoom() {
+        let mut r = TapRecognizer::new();
+        let c = tap_cfg();
+        for n in [1u32, 2] {
+            r.update(&down(0, n), &c);
+            assert_eq!(
+                r.update(&up_all(40, n), &c),
+                Proposal::Idle,
+                "{n} finger(s)"
+            );
+            assert_eq!(r.state, TapState::Idle);
+        }
+    }
+
+    #[test]
+    fn lone_two_finger_tap_with_smart_zoom_becomes_pending_not_emitted() {
+        let mut r = TapRecognizer::new();
+        let c = smart_cfg();
+        r.update(&down(0, 2), &c);
+        // Lift at 40 ms: window runs to 40 + 300 = 340 ms.
+        assert_eq!(r.update(&up_all(40, 2), &c), Proposal::Possible);
+        assert_eq!(r.next_deadline(), Some(Micros::from_ms(340)));
+    }
+
+    #[test]
+    fn two_finger_double_tap_emits_double_tap_on_second_lift() {
+        let mut r = TapRecognizer::new();
+        let c = smart_cfg();
+        r.update(&down(0, 2), &c);
+        r.update(&up_all(40, 2), &c);
+        // Second tap starts at 200 ms, inside the window.
+        assert_eq!(r.update(&down(200, 2), &c), Proposal::Possible);
+        let p = r.update(&up_all(240, 2), &c);
+        assert_eq!(expect_discrete(p), GestureKind::DoubleTap { fingers: 2 });
+        assert_eq!(r.next_deadline(), None);
+    }
+
+    #[test]
+    fn double_tap_second_touch_starting_exactly_at_deadline_is_not_a_double_tap() {
+        let mut r = TapRecognizer::new();
+        let c = smart_cfg();
+        r.update(&down(0, 2), &c);
+        r.update(&up_all(40, 2), &c); // deadline 340 ms
+                                      // The window is [first lift, deadline): a touch at exactly 340 ms starts a fresh attempt.
+        assert_eq!(r.update(&down(340, 2), &c), Proposal::Possible);
+        assert_eq!(
+            r.state,
+            TapState::Touching {
+                since: Micros::from_ms(340),
+                fingers: 2,
+                second: false
+            }
+        );
+        assert_eq!(r.next_deadline(), None);
+        // ...which, lifted, opens its own window rather than emitting DoubleTap.
+        assert_eq!(r.update(&up_all(360, 2), &c), Proposal::Possible);
+        assert_eq!(r.next_deadline(), Some(Micros::from_ms(660)));
+    }
+
+    #[test]
+    fn double_tap_second_touch_one_frame_before_deadline_counts() {
+        let mut r = TapRecognizer::new();
+        let c = smart_cfg();
+        r.update(&down(0, 2), &c);
+        r.update(&up_all(40, 2), &c); // deadline 340 ms
+        assert_eq!(r.update(&down(332, 2), &c), Proposal::Possible);
+        assert_eq!(
+            expect_discrete(r.update(&up_all(360, 2), &c)),
+            GestureKind::DoubleTap { fingers: 2 }
+        );
+    }
+
+    #[test]
+    fn pending_tap_expires_on_tick_at_deadline_and_emits_nothing() {
+        let mut r = TapRecognizer::new();
+        let c = smart_cfg();
+        r.update(&down(0, 2), &c);
+        r.update(&up_all(40, 2), &c);
+        assert_eq!(r.tick(Micros::from_ms(339), &c), Proposal::Idle);
+        assert!(
+            r.next_deadline().is_some(),
+            "still pending one microsecond early"
+        );
+        assert_eq!(r.tick(Micros::from_ms(340), &c), Proposal::Idle);
+        assert_eq!(r.next_deadline(), None);
+        assert_eq!(r.state, TapState::Idle);
+    }
+
+    #[test]
+    fn late_tick_still_closes_window_past_deadline() {
+        let mut r = TapRecognizer::new();
+        let c = smart_cfg();
+        r.update(&down(0, 2), &c);
+        r.update(&up_all(40, 2), &c);
+        assert_eq!(r.tick(Micros::from_ms(5000), &c), Proposal::Idle);
+        assert_eq!(r.next_deadline(), None);
+    }
+
+    #[test]
+    fn touch_after_expired_window_is_a_fresh_attempt_not_a_double_tap() {
+        let mut r = TapRecognizer::new();
+        let c = smart_cfg();
+        r.update(&down(0, 2), &c);
+        r.update(&up_all(40, 2), &c);
+        // No tick delivered; the frame itself is past the deadline.
+        assert_eq!(r.update(&down(1000, 2), &c), Proposal::Possible);
+        assert_eq!(
+            r.state,
+            TapState::Touching {
+                since: Micros::from_ms(1000),
+                fingers: 2,
+                second: false
+            }
+        );
+        // Lifting it starts a new pending window rather than emitting DoubleTap.
+        assert_eq!(r.update(&up_all(1040, 2), &c), Proposal::Possible);
+        assert_eq!(r.next_deadline(), Some(Micros::from_ms(1340)));
+    }
+
+    #[test]
+    fn second_tap_with_three_fingers_drops_pending_and_emits_tap3() {
+        let mut r = TapRecognizer::new();
+        let c = smart_cfg();
+        r.update(&down(0, 2), &c);
+        r.update(&up_all(40, 2), &c);
+        r.update(&down(100, 3), &c);
+        assert_eq!(
+            expect_discrete(r.update(&up_all(140, 3), &c)),
+            GestureKind::Tap { fingers: 3 }
+        );
+    }
+
+    #[test]
+    fn second_tap_with_one_finger_emits_nothing() {
+        let mut r = TapRecognizer::new();
+        let c = smart_cfg();
+        r.update(&down(0, 2), &c);
+        r.update(&up_all(40, 2), &c);
+        r.update(&down(100, 1), &c);
+        assert_eq!(r.update(&up_all(140, 1), &c), Proposal::Idle);
+    }
+
+    #[test]
+    fn double_tap_requires_smart_zoom_so_without_it_second_pair_is_two_lone_taps() {
+        let mut r = TapRecognizer::new();
+        let c = tap_cfg(); // smart_zoom off
+        r.update(&down(0, 2), &c);
+        assert_eq!(r.update(&up_all(40, 2), &c), Proposal::Idle);
+        r.update(&down(100, 2), &c);
+        assert_eq!(r.update(&up_all(140, 2), &c), Proposal::Idle);
+    }
+
+    #[test]
+    fn double_tap_window_zero_closes_immediately_on_next_frame() {
+        let mut r = TapRecognizer::new();
+        let mut c = smart_cfg();
+        c.double_tap_window = Micros::ZERO;
+        r.update(&down(0, 2), &c);
+        assert_eq!(r.update(&up_all(40, 2), &c), Proposal::Possible);
+        assert_eq!(r.next_deadline(), Some(Micros::from_ms(40)));
+        // Any later frame is past the deadline, so the pending tap is dropped.
+        assert_eq!(r.update(&down(48, 2), &c), Proposal::Possible);
+        assert_eq!(
+            r.state,
+            TapState::Touching {
+                since: Micros::from_ms(48),
+                fingers: 2,
+                second: false
+            }
+        );
+    }
+
+    #[test]
+    fn travel_just_under_limit_still_taps() {
+        let mut r = TapRecognizer::new();
+        let c = tap_cfg();
+        let limit = c.tap_max_travel_mm;
+        r.update(&with_travel(down(0, 3), limit - 0.001), &c);
+        assert!(matches!(
+            r.update(&with_travel(up_all(40, 3), limit - 0.001), &c),
+            Proposal::Begin(_)
+        ));
+    }
+
+    #[test]
+    fn travel_equal_to_limit_fails_because_limit_is_exclusive() {
+        let mut r = TapRecognizer::new();
+        let c = tap_cfg();
+        let limit = c.tap_max_travel_mm;
+        r.update(&down(0, 3), &c);
+        assert_eq!(
+            r.update(&with_travel(down(8, 3), limit), &c),
+            Proposal::Fail
+        );
+        assert_eq!(
+            r.update(&up_all(40, 3), &c),
+            Proposal::Idle,
+            "no tap after fail"
+        );
+    }
+
+    #[test]
+    fn travel_over_limit_fails_on_the_frame_it_is_exceeded() {
+        let mut r = TapRecognizer::new();
+        let c = tap_cfg();
+        r.update(&down(0, 3), &c);
+        assert_eq!(r.update(&with_travel(down(8, 3), 5.0), &c), Proposal::Fail);
+        assert_eq!(r.state, TapState::Failed);
+    }
+
+    #[test]
+    fn contact_that_moved_then_lifted_still_fails_on_its_lift_frame() {
+        let mut r = TapRecognizer::new();
+        let c = tap_cfg();
+        r.update(&down(0, 3), &c);
+        // Finger 0 lifts this frame having travelled 3 mm; it is absent from the next frame.
+        let mut lifting = up_all(40, 1);
+        lifting.contacts.extend([
+            contact(1, Vec2::new(15.0, 30.0), 0.0, false),
+            contact(2, Vec2::new(20.0, 30.0), 0.0, false),
+        ]);
+        lifting.contacts[0].total_travel_mm = 3.0;
+        lifting.count = 2;
+        assert_eq!(r.update(&lifting, &c), Proposal::Fail);
+    }
+
+    #[test]
+    fn nan_travel_fails_safe() {
+        let mut r = TapRecognizer::new();
+        let c = tap_cfg();
+        r.update(&down(0, 3), &c);
+        assert_eq!(
+            r.update(&with_travel(down(8, 3), f32::NAN), &c),
+            Proposal::Fail
+        );
+    }
+
+    #[test]
+    fn duration_equal_to_limit_still_taps() {
+        let mut r = TapRecognizer::new();
+        let c = tap_cfg();
+        let max_ms = c.tap_max_duration.0 / 1000;
+        r.update(&down(0, 3), &c);
+        r.update(&down(max_ms / 2, 3), &c);
+        assert!(matches!(
+            r.update(&up_all(max_ms, 3), &c),
+            Proposal::Begin(_)
+        ));
+    }
+
+    #[test]
+    fn duration_over_limit_fails() {
+        let mut r = TapRecognizer::new();
+        let c = tap_cfg();
+        let max_ms = c.tap_max_duration.0 / 1000;
+        r.update(&down(0, 3), &c);
+        assert_eq!(r.update(&up_all(max_ms + 1, 3), &c), Proposal::Fail);
+    }
+
+    #[test]
+    fn duration_is_measured_from_first_contact_not_last() {
+        let mut r = TapRecognizer::new();
+        let c = tap_cfg();
+        r.update(&down(0, 1), &c);
+        // Second finger lands late; the attempt still began at 0 ms.
+        r.update(&down(100, 2), &c);
+        assert_eq!(r.update(&up_all(200, 2), &c), Proposal::Fail);
+    }
+
+    #[test]
+    fn button_press_during_tap_fails() {
+        let mut r = TapRecognizer::new();
+        let c = tap_cfg();
+        r.update(&down(0, 3), &c);
+        let mut pressed = down(8, 3);
+        pressed.button = true;
+        assert_eq!(r.update(&pressed, &c), Proposal::Fail);
+    }
+
+    #[test]
+    fn five_contacts_fail_and_stay_failed_until_all_lift() {
+        let mut r = TapRecognizer::new();
+        let c = tap_cfg();
+        assert_eq!(r.update(&down(0, 5), &c), Proposal::Fail);
+        assert_eq!(
+            r.update(&down(8, 3), &c),
+            Proposal::Idle,
+            "still failed while fingers remain"
+        );
+        assert_eq!(r.update(&up_all(40, 3), &c), Proposal::Idle);
+        assert_eq!(r.state, TapState::Idle);
+    }
+
+    #[test]
+    fn fingers_lifting_before_the_last_are_still_one_tap_with_peak_count() {
+        let mut r = TapRecognizer::new();
+        let c = tap_cfg();
+        r.update(&down(0, 4), &c);
+        // Three lift, one remains: count drops to 1 but the attempt peaked at 4.
+        let mut two_lifted = down(20, 1);
+        two_lifted
+            .contacts
+            .extend((1..4).map(|i| contact(i, Vec2::new(10.0, 30.0), 0.0, true)));
+        assert_eq!(r.update(&two_lifted, &c), Proposal::Possible);
+        assert_eq!(
+            expect_discrete(r.update(&up_all(40, 1), &c)),
+            GestureKind::Tap { fingers: 4 }
+        );
+    }
+
+    #[test]
+    fn zero_contact_frames_while_idle_are_idle() {
+        let mut r = TapRecognizer::new();
+        let c = tap_cfg();
+        assert_eq!(r.update(&frame(0, vec![]), &c), Proposal::Idle);
+        assert_eq!(r.state, TapState::Idle);
+    }
+
+    #[test]
+    fn empty_touch_frames_while_pending_keep_the_window_open() {
+        let mut r = TapRecognizer::new();
+        let c = smart_cfg();
+        r.update(&down(0, 2), &c);
+        r.update(&up_all(40, 2), &c);
+        assert_eq!(r.update(&frame(100, vec![]), &c), Proposal::Possible);
+        assert_eq!(r.next_deadline(), Some(Micros::from_ms(340)));
+    }
+
+    #[test]
+    fn timestamps_before_start_do_not_underflow_duration() {
+        let mut r = TapRecognizer::new();
+        let c = tap_cfg();
+        r.update(&down(100, 3), &c);
+        // Non-monotonic clock: lift stamped earlier than the start. Duration saturates to 0.
+        assert!(matches!(r.update(&up_all(50, 3), &c), Proposal::Begin(_)));
+    }
+
+    #[test]
+    fn deadline_near_u64_max_saturates_instead_of_overflowing() {
+        let mut r = TapRecognizer::new();
+        let c = smart_cfg();
+        let near_max = Micros(u64::MAX - 10);
+        r.state = TapState::Touching {
+            since: near_max,
+            fingers: 2,
+            second: false,
+        };
+        // Lift frame at near_max: deadline = near_max + window, saturated to u64::MAX.
+        let mut lift = up_all(0, 2);
+        lift.t = near_max;
+        assert_eq!(r.update(&lift, &c), Proposal::Possible);
+        assert_eq!(r.next_deadline(), Some(Micros(u64::MAX)));
+    }
+
+    #[test]
+    fn reset_drops_pending_window() {
+        let mut r = TapRecognizer::new();
+        let c = smart_cfg();
+        r.update(&down(0, 2), &c);
+        r.update(&up_all(40, 2), &c);
+        r.reset();
+        assert_eq!(r.next_deadline(), None);
+        assert_eq!(r.update(&down(100, 2), &c), Proposal::Possible);
+        assert_eq!(
+            r.state,
+            TapState::Touching {
+                since: Micros::from_ms(100),
+                fingers: 2,
+                second: false
+            }
+        );
+    }
+
+    #[test]
+    fn reset_clears_failed_state() {
+        let mut r = TapRecognizer::new();
+        let c = tap_cfg();
+        assert_eq!(r.update(&down(0, 5), &c), Proposal::Fail);
+        r.reset();
+        assert_eq!(r.update(&down(0, 3), &c), Proposal::Possible);
+    }
+
+    #[test]
+    fn feed_helper_drives_full_double_tap_sequence() {
+        let mut r = TapRecognizer::new();
+        let c = smart_cfg();
+        let seq = [down(0, 2), up_all(40, 2), down(120, 2), up_all(160, 2)];
+        let out = feed(&mut r, &c, &seq);
+        assert_eq!(out[0], Proposal::Possible);
+        assert_eq!(out[1], Proposal::Possible);
+        assert_eq!(out[2], Proposal::Possible);
+        assert_eq!(
+            expect_discrete(out[3].clone()),
+            GestureKind::DoubleTap { fingers: 2 }
+        );
+    }
+}
