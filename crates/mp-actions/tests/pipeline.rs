@@ -754,6 +754,41 @@ fn four_finger_swipe_with_resting_thumb_still_switches_desktop() {
     assert_eq!(p.commands(), vec![chord(&[VK_CTRL, VK_WIN, VK_RIGHT])]);
 }
 
+/// Four fingers land level. The lowest is inside the thumb zone, but only 2 mm below the next
+/// finger, so it is a finger: a four-finger swipe still switches desktops and no drag starts.
+#[test]
+fn four_level_fingers_with_the_lowest_in_the_thumb_zone_are_a_four_finger_swipe() {
+    let mut p = Pipeline::new(Settings::default());
+    p.place(&[(400, 520), (500, 530), (600, 540), (700, 560)]);
+    p.hold(60);
+    p.slide(-240, 0, 80);
+    p.lift_all();
+    p.idle(600);
+
+    assert_single_swipe(&p, 4, Direction::Left);
+    assert_eq!(p.commands(), vec![chord(&[VK_CTRL, VK_WIN, VK_RIGHT])]);
+}
+
+/// Three fingers, then a fourth landing clearly lower in the thumb zone. While it is still it
+/// reads as a resting thumb. When all four slide together it is promoted to a finger after
+/// 1 mm, before a three-finger drag can arm at 2 mm. The gesture is a four-finger swipe with no
+/// drag button press.
+#[test]
+fn four_finger_swipe_with_a_lower_fourth_finger_is_promoted_before_a_drag_arms() {
+    let mut p = Pipeline::new(Settings::default());
+    p.place(&[(400, 320), (500, 320), (600, 320)]);
+    p.hold(60);
+    p.place(&[(700, 600)]);
+    p.hold(60);
+    p.slide(-240, 0, 80);
+    p.lift_all();
+    p.idle(600);
+
+    assert_single_swipe(&p, 4, Direction::Left);
+    assert_eq!(p.commands(), vec![chord(&[VK_CTRL, VK_WIN, VK_RIGHT])]);
+    assert!(p.button_commands().is_empty(), "no drag button press");
+}
+
 /// A three-finger tap with a resting thumb still counts as a three-finger tap.
 #[test]
 fn three_finger_tap_with_resting_thumb_still_sends_the_tap_three_chord() {

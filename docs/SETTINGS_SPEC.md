@@ -148,7 +148,7 @@ swipe_min_distance_mm 3‥50, swipe_direction_ratio 1‥5, edge_zone_mm 1‥20, 
 | `advanced.pinch_min_scale` | 0.12 | |Δscale| that commits a pinch |
 | `advanced.rotate_min_deg` | 20 | |
 | `advanced.palm_rejection` | normal | off \| normal \| strict — uses HID confidence bit + size + thumb zone |
-| `advanced.thumb_zone_mm` | 15 | Bottom band where a 4th/5th contact is treated as a thumb |
+| `advanced.thumb_zone_mm` | 15 | Bottom band where the lowest contact may latch as a resting thumb (landing, ≥10 mm below ≥2 other fingers; GESTURE_ENGINE §3). Thumbs are not counted as fingers |
 | `advanced.gesture_cooldown_ms` | 350 | After a discrete gesture fires, ignore same-finger-count swipes |
 
 ## 9. Conflict resolution and clamping (implemented in `mp-config::validate::normalize`)

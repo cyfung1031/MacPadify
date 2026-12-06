@@ -71,10 +71,23 @@ Classification
 - A palm that turns into a finger starts a new lifetime at its current position: `down_at` and
   `start_pos` reset, travel and velocity reset, and the settle quarantine applies again. The
   jump is not counted as motion.
-- `Thumb`: the lowest non-palm contact, inside `thumb_zone_mm` of the bottom edge, when there
-  are ≥4 non-palm contacts (resting thumb), or ≥3 and it moves against the mean motion of the
-  others (speed ≥ 0.02 mm/ms on both). Classified per frame.
-  A thumb is not a finger. It is excluded from `count`, the origin, arming, the finger centroid
+- `Thumb`: latched per contact lifetime, never re-decided per frame (no flicker). The state is
+  `Open` (counts as a finger), `Thumb{promotable}`, or `Finger` (promoted, permanent).
+  - Resting thumb, decided only while the contact is unsettled (it lands, within
+    `finger_settle`). It is the lowest touching contact, inside `thumb_zone_mm` of the bottom
+    edge, with ≥2 other fingers touching, and `THUMB_MIN_GAP_MM` (10 mm) below the lowest of
+    them. Four fingers that land level, or a thumb with one other finger, are fingers. A thumb
+    that settles before the others land stays a finger.
+  - Promotion, one decision per lifetime. Once its net displacement from the landing point
+    exceeds `THUMB_PROMOTE_MM` (1 mm) and the other fingers have also moved ≥1 mm, the contact
+    becomes a `Finger` for the rest of its lifetime if it moved with them (positive dot
+    product). If it moved against them it is a pinch thumb and is never promoted. Net
+    displacement, not path length, so jitter never promotes.
+  - Pinch thumb, any time while `Open`: the lowest contact in the zone with ≥3 touching
+    contacts, moving against the others at ≥0.02 mm/ms on both. It is `Thumb{promotable: false}`.
+  - `THUMB_PROMOTE_MM` must stay below the default `drag_start_mm` (2.0) so a four-finger swipe
+    promotes its fourth contact before a three-finger drag can arm (a test enforces this).
+  - A thumb is not a finger. It is excluded from `count`, the origin, arming, the finger centroid
   and `ids_changed` (§3 TouchState), so a three-finger gesture with a thumb on the pad reads as
   three fingers. The thumb stays in `contacts` with `class = Thumb` for thumb gestures.
 
@@ -186,6 +199,12 @@ Motion = longest per-finger displacement among settled, common ids (reference
 When drag style = three_finger, 3-finger swipes are disabled by config resolution, so `Swipe`
 only listens to 4 fingers. Taps with 3 fingers still go to `Tap` (look up), because Tap fails
 as soon as travel exceeds `tap_max_travel_mm`, which is below `start_distance_mm`.
+
+A resting thumb that is promoted to a finger mid-gesture (§3) changes the finger count by one,
+with every finger already settled. `Swipe` then re-anchors at the new count, on the frame of the
+promotion if it is tracking, or one frame later if it is still waiting, so a four-finger swipe
+whose fourth contact started low is still a four-finger swipe. A finger that lands mid-swipe is
+unsettled and still cancels it, and so does a settled finger lifting.
 
 ## 5. Arbiter (`mp-engine/src/arbiter.rs`)
 
