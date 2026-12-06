@@ -10,9 +10,10 @@ use mp_core::{Vec2, MM_PER_INCH};
 /// DPI assumed when the context carries none (Windows' `USER_DEFAULT_SCREEN_DPI`).
 pub const DEFAULT_DPI: f32 = 96.0;
 
-/// Largest pixel delta (per axis, per frame) that is ever emitted. Keeps every value inside
-/// the exact-integer range of `f32`, so the sub-pixel split in `SubpixelAccumulator` stays exact.
-pub const MAX_FRAME_PX: f32 = 1.0e9;
+/// Largest pixel delta (per axis, per frame) that is ever emitted. At 2^14 the f32 rounding of
+/// `px + remainder` stays below 0.002 px, so the sub-pixel split in `SubpixelAccumulator` keeps
+/// its fraction (at 1e9 a 0.3 px remainder is rounded away entirely).
+pub const MAX_FRAME_PX: f32 = 16_384.0;
 
 /// Upper bound of `dragging.smoothing_frames` (`mp-config::validate` clamps to 1‥=10).
 pub const MAX_SMOOTHING_FRAMES: usize = 10;
@@ -157,6 +158,8 @@ impl FrameSmoother {
     /// Records one frame and returns the average of the last `frames` frames (clamped to 1‥=10).
     /// Frames before the first push count as zero, so the output ramps up from rest.
     pub fn push(&mut self, px: Vec2, frames: usize) -> Vec2 {
+        // NaN must not reach `owed`, where it would stick for the rest of the gesture.
+        let px = Vec2::new(sanitize_px(px.x), sanitize_px(px.y));
         let n = frames.clamp(1, MAX_SMOOTHING_FRAMES);
         self.history[self.next] = px;
         self.next = (self.next + 1) % MAX_SMOOTHING_FRAMES;
@@ -509,6 +512,19 @@ mod tests {
     }
 
     #[test]
+    fn subpixel_split_stays_exact_at_the_frame_clamp() {
+        // A carried fraction must survive a frame at the clamp (rounding < 0.002 px).
+        let mut acc = SubpixelAccumulator::default();
+        let (x0, _) = acc.push_px(Vec2::new(0.3, 0.0));
+        let (x1, _) = acc.push_px(Vec2::new(MAX_FRAME_PX, 0.0));
+        let total = f64::from(x0) + f64::from(x1) + f64::from(acc.rem.x);
+        assert!(
+            (total - (0.3 + f64::from(MAX_FRAME_PX))).abs() < 2e-3,
+            "total {total}"
+        );
+    }
+
+    #[test]
     fn subpixel_slow_constant_motion_eventually_moves() {
         let mut acc = SubpixelAccumulator::default();
         let moved: i32 = (0..100).map(|_| acc.push_px(Vec2::new(0.1, 0.0)).0).sum();
@@ -624,6 +640,18 @@ mod tests {
             let out = s.push(Vec2::new(v, v), 10);
             assert!(out.x.abs() <= 9.0 + 1e-4, "{out:?}");
         }
+    }
+
+    #[test]
+    fn smoother_nan_input_is_dropped_and_does_not_poison_the_tail() {
+        let mut s = FrameSmoother::default();
+        s.push(Vec2::new(f32::NAN, 2.0), 4);
+        let flushed = s.flush();
+        assert!(
+            flushed.x.is_finite() && flushed.y.is_finite(),
+            "{flushed:?}"
+        );
+        assert_eq!(s.push(Vec2::new(3.0, 0.0), 1), Vec2::new(3.0, 0.0));
     }
 
     #[test]

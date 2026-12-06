@@ -16,7 +16,8 @@ use crate::transfer::{self, FrameSmoother, SubpixelAccumulator};
 pub struct MapContext {
     /// Lower-case executable name of the foreground window, e.g. `"chrome.exe"`.
     pub foreground_process: Option<String>,
-    /// DPI of the monitor under the cursor.
+    /// DPI of the monitor under the cursor. Zero, negative or non-finite means unknown: the
+    /// transfer curves then use `transfer::DEFAULT_DPI` (96).
     pub dpi: f32,
     /// Try-it sandbox: system-level actions are reported, not executed (UI_DESIGN.md §5).
     pub sandbox: bool,
@@ -67,12 +68,16 @@ impl ActionMapper {
     }
 
     /// Maps one engine event. An app rule with `disable_all` suppresses every gesture in that
-    /// app, except a drag's End/Cancel, which still releases the button if it was pressed
-    /// before the app came to the foreground.
+    /// app. A drag's End/Cancel still reaches the mapper so a button pressed before the app came
+    /// to the foreground is released; its owed motion is dropped, not moved into the app.
     pub fn map(&mut self, ev: &GestureEvent, ctx: &MapContext) -> Mapped {
         if let Some(rule) = matching_rule(&self.settings.app_rules, ctx) {
-            if rule.disable_all && !is_drag_release(ev) {
-                return Mapped::default();
+            if rule.disable_all {
+                return if is_drag_release(ev) {
+                    self.release_suppressed_drag()
+                } else {
+                    Mapped::default()
+                };
             }
         }
         match ev.kind {
@@ -225,6 +230,24 @@ impl ActionMapper {
         dx += fx;
         dy += fy;
         (dx != 0 || dy != 0).then_some(OutputCommand::Move { dx, dy })
+    }
+
+    /// Release of a drag whose app is disabled: the held button goes up, the motion tail is dropped.
+    fn release_suppressed_drag(&mut self) -> Mapped {
+        let commands = self
+            .drag_button
+            .take()
+            .map(|button| OutputCommand::Button {
+                button,
+                down: false,
+            })
+            .into_iter()
+            .collect();
+        self.reset_drag_motion(None);
+        Mapped {
+            commands,
+            ..Mapped::default()
+        }
     }
 
     fn reset_drag_motion(&mut self, t: Option<Micros>) {
@@ -884,6 +907,38 @@ mod tests {
         assert_eq!(
             run(&mut m, &[drag(Phase::End, 30, 0.0, 0.0)], &game),
             vec![button(Button::Primary, false)]
+        );
+    }
+
+    #[test]
+    fn app_rule_disable_all_drops_the_owed_tail_on_end() {
+        // Smoothing lag from frames before the switch must not move the cursor inside the app.
+        let mut s = linear_settings();
+        s.dragging.smoothing_frames = 4;
+        s.app_rules.push(AppRule {
+            process: "game.exe".into(),
+            disable_all: true,
+            ..Default::default()
+        });
+        let mut m = ActionMapper::new(Arc::new(s));
+        let desktop = ctx_dpi(25.4);
+        let game = MapContext {
+            foreground_process: Some("game.exe".into()),
+            ..ctx_dpi(25.4)
+        };
+        let before = run(
+            &mut m,
+            &[
+                drag(Phase::Begin, 0, 0.0, 0.0),
+                drag(Phase::Change, 10_000, 8.0, 0.0),
+            ],
+            &desktop,
+        );
+        assert_eq!(total_move(&before), (2, 0), "lag is owed before the switch");
+        assert_eq!(
+            run(&mut m, &[drag(Phase::End, 20_000, 0.0, 0.0)], &game),
+            vec![button(Button::Primary, false)],
+            "End in the disabled app releases without moving"
         );
     }
 

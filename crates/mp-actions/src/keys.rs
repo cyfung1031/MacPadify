@@ -110,7 +110,7 @@ fn canonical_name(vk: u16) -> Option<String> {
 
 /// Human-readable chord (`"Ctrl+Win+Left"`) for a list of virtual keys, joined with `+`.
 /// Returns `None` for an empty list or a key without a canonical name. `parse_chord` of the
-/// result yields the same keys in the same order.
+/// result yields the same keys in the same order (repeated input keys collapse to one).
 pub fn format_chord(keys: &[VirtualKey]) -> Option<String> {
     if keys.is_empty() {
         return None;

@@ -126,7 +126,8 @@ drag — are not rebindable): `look_up`, `smart_zoom`, `rotate_cw`, `rotate_ccw`
   - `name` (string, user label), `enabled` (bool), `tracking_speed` (Option), `dragging_cursor_speed` (Option)
 - `app_rules[]` — `{ process = "photoshop.exe", disable_all = false, bindings = { … overrides } }`
   First matching rule wins; evaluated by `mp-actions` via `ForegroundApp`. `disable_all`
-  suppresses every gesture in that app. A drag already in progress still releases its button.
+  suppresses every gesture in that app. A drag already in progress still releases its button;
+  its owed smoothing motion is dropped, not moved into the app.
 
 ## 8. `advanced` (collapsed "Fine tuning" in UI; every value in mm/ms)
 
