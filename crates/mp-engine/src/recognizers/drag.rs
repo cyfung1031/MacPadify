@@ -498,7 +498,7 @@ mod tests {
         // Zero-mean wobble of up to 0.3 mm per frame, 1000 frames. Its net displacement stays
         // within 0.3 mm, far below the 2 mm start distance.
         let wobble = |i: u64| {
-            if i.is_multiple_of(2) {
+            if i & 1 == 0 {
                 Vec2::new(0.3, 0.0)
             } else {
                 Vec2::new(-0.3, 0.0)
