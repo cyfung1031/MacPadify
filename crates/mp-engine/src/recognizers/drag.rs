@@ -41,24 +41,30 @@ use crate::tracker::TouchState;
 /// Contact id and the position it had when arming began.
 type Anchor = (u32, Vec2);
 
-/// How long arming travel has to reach `drag_start_mm`. The window opens when arming begins, or
-/// when a window expires or the finger ids change. A deliberate start covers a few millimetres in a
-/// fraction of a second, which is well inside this window; the default 2 mm needs at least 2 mm/s
-/// to start. Resting fingers that creep about 2 mm over several seconds add at most about 1 mm per
-/// window, so creep never starts a drag. Apple's and libinput's public docs give no timing, so this
-/// is MacPadify's choice. It is listed for calibration on hardware in `references/macos-trackpad.md`.
+/// How long arming travel has to reach `drag_start_mm`. A window opens when arming begins, and again
+/// when one expires or the finger ids change. A deliberate start covers 2 mm in about 300 ms, well
+/// inside the window. At the default 2 mm, a start must average more than 2 mm/s. Resting fingers
+/// that creep more slowly gain less than 2 mm per window, so they never start a drag. Apple's and
+/// libinput's public docs give no timing, so this is MacPadify's choice. It is listed for calibration
+/// on hardware in `references/macos-trackpad.md`.
 const ARM_WINDOW: Micros = Micros::from_ms(1000);
+
+/// True while `now` is inside the window that opened at `start`. A time before `start` (a clock that
+/// stepped back) is outside it, so it cannot stretch a window. Compared, never subtracted.
+fn window_open(start: Micros, now: Micros) -> bool {
+    start <= now && now.0 < start.0.saturating_add(ARM_WINDOW.0)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum DragState {
     Idle,
     /// Three settled fingers down. `travel_mm` is the longest net displacement from `anchors`;
-    /// the drag begins once it reaches `drag_start_mm` before `window_end` (`ARM_WINDOW` after the
-    /// window opened).
+    /// the drag begins once it reaches `drag_start_mm` while the window is open (`ARM_WINDOW` after
+    /// `window_start`).
     Arming {
         travel_mm: f32,
         anchors: [Anchor; 3],
-        window_end: Micros,
+        window_start: Micros,
     },
     /// Button is down.
     Dragging,
@@ -139,15 +145,17 @@ impl ThreeFingerDragRecognizer {
         // Keep the anchors and window while the same ids stay down and the window is open. Otherwise
         // open a new window at the current positions with zero travel, so a reassigned id cannot show
         // up as a jump and a slow creep cannot accumulate across windows.
-        let (anchors, travel, window_end) = match self.state {
+        let (anchors, travel, window_start) = match self.state {
             DragState::Arming {
                 anchors,
-                window_end,
+                window_start,
                 ..
-            } if !s.ids_changed && s.t < window_end => match net_travel(&anchors, s) {
-                Some(t) => (anchors, t, window_end),
-                None => fresh_window(s),
-            },
+            } if !s.ids_changed && window_open(window_start, s.t) => {
+                match net_travel(&anchors, s) {
+                    Some(t) => (anchors, t, window_start),
+                    None => fresh_window(s),
+                }
+            }
             _ => fresh_window(s),
         };
         if travel >= cfg.drag_start_mm {
@@ -157,7 +165,7 @@ impl ThreeFingerDragRecognizer {
         self.state = DragState::Arming {
             travel_mm: travel,
             anchors,
-            window_end,
+            window_start,
         };
         Proposal::Possible
     }
@@ -184,13 +192,9 @@ fn anchors_now(s: &TouchState) -> [Anchor; 3] {
     anchors
 }
 
-/// Anchors at the current positions, zero travel, and an arming window opening at `s.t`.
+/// Anchors at the current positions, zero travel, and a window opening at `s.t`.
 fn fresh_window(s: &TouchState) -> ([Anchor; 3], f32, Micros) {
-    (
-        anchors_now(s),
-        0.0,
-        Micros(s.t.0.saturating_add(ARM_WINDOW.0)),
-    )
+    (anchors_now(s), 0.0, s.t)
 }
 
 /// Longest displacement of any anchored finger from its anchor. Non-finite positions are
@@ -751,18 +755,6 @@ mod tests {
     fn expired_window_reanchors_and_restarts_travel_from_the_expiry_frame() {
         let cfg = cfg();
         let mut r = ThreeFingerDragRecognizer::new();
-        // Three fingers at `x` mm from their spots, still, at `ms`.
-        fn still_at(
-            r: &mut ThreeFingerDragRecognizer,
-            cfg: &EngineConfig,
-            ms: u64,
-            x: f32,
-        ) -> Proposal {
-            r.update(
-                &touch(at(ms), three_at(Vec2::new(x, 0.0), Vec2::ZERO), 3, false),
-                cfg,
-            )
-        }
         assert_eq!(still_at(&mut r, &cfg, 0, 0.0), Proposal::Possible);
         assert_eq!(still_at(&mut r, &cfg, 500, 1.5), Proposal::Possible);
         assert_eq!(travel_of(&r), Some(1.5));
@@ -778,6 +770,58 @@ mod tests {
         assert!(
             matches!(still_at(&mut r, &cfg, 1400, 3.5), Proposal::Begin(_)),
             "2.0 mm inside the new window"
+        );
+    }
+
+    /// Three fingers at `x` mm from their spots, still, at `ms`.
+    fn still_at(
+        r: &mut ThreeFingerDragRecognizer,
+        cfg: &EngineConfig,
+        ms: u64,
+        x: f32,
+    ) -> Proposal {
+        r.update(
+            &touch(at(ms), three_at(Vec2::new(x, 0.0), Vec2::ZERO), 3, false),
+            cfg,
+        )
+    }
+
+    #[test]
+    fn two_mm_landing_on_the_expiry_frame_does_not_begin() {
+        let cfg = cfg();
+        let mut r = ThreeFingerDragRecognizer::new();
+        assert_eq!(still_at(&mut r, &cfg, 0, 0.0), Proposal::Possible);
+        // 2 mm arrives exactly when the window closes: the old window is spent, so it re-anchors.
+        assert_eq!(still_at(&mut r, &cfg, 1000, 2.0), Proposal::Possible);
+        assert_eq!(travel_of(&r), Some(0.0));
+        assert!(
+            matches!(still_at(&mut r, &cfg, 1200, 4.0), Proposal::Begin(_)),
+            "2 mm inside the new window begins"
+        );
+    }
+
+    #[test]
+    fn backward_clock_step_does_not_stretch_the_window() {
+        let cfg = cfg();
+        let mut r = ThreeFingerDragRecognizer::new();
+        assert_eq!(still_at(&mut r, &cfg, 10_000, 0.0), Proposal::Possible);
+        // The clock steps back 5 s. Without the guard the window would stay open until 11 s, so the
+        // creep between the two frames would accumulate. The step closes the window instead.
+        assert_eq!(still_at(&mut r, &cfg, 5_000, 1.5), Proposal::Possible);
+        assert_eq!(
+            travel_of(&r),
+            Some(0.0),
+            "old anchors must not survive a backward step"
+        );
+        assert_eq!(still_at(&mut r, &cfg, 5_500, 2.5), Proposal::Possible);
+        assert_eq!(
+            travel_of(&r),
+            Some(1.0),
+            "the new window opened at the step"
+        );
+        assert!(
+            matches!(still_at(&mut r, &cfg, 5_900, 3.5), Proposal::Begin(_)),
+            "2 mm inside the window opened at the step begins"
         );
     }
 
@@ -1317,7 +1361,7 @@ mod tests {
             DragState::Arming {
                 travel_mm: 1.0,
                 anchors: NO_ANCHORS,
-                window_end: at(1000),
+                window_start: at(0),
             },
         ] {
             let mut r = ThreeFingerDragRecognizer::new();
@@ -1417,7 +1461,7 @@ mod tests {
             DragState::Arming {
                 travel_mm: 1.0,
                 anchors: NO_ANCHORS,
-                window_end: at(1000),
+                window_start: at(0),
             },
             DragState::Failed,
             DragState::Idle,
@@ -1435,7 +1479,7 @@ mod tests {
             DragState::Arming {
                 travel_mm: 1.0,
                 anchors: NO_ANCHORS,
-                window_end: at(1000),
+                window_start: at(0),
             },
             DragState::Dragging,
             DragState::Releasing { deadline: at(500) },

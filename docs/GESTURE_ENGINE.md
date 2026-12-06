@@ -156,13 +156,15 @@ Decisions (recognizer `drag.rs`):
   reset to zero). The opening frame is the anchor, so its own motion is not counted. Non-finite positions are
   ignored. Net displacement does not depend on frame rate. Zero-mean sensor noise stays bounded and cannot
   start a drag. Travel can fall when fingers drift back.
-- **Arming window**: travel must reach `drag_start_mm` within `ARM_WINDOW` (1 s) of the window opening.
-  A window that expires first re-anchors at the current positions and opens a new one, so a creep of
-  about 2 mm over several seconds never starts a drag (at most about 1 mm per window), while a deliberate
-  start does (2 mm in ~300 ms; at the default 2 mm, any start averaging 2 mm/s or faster). The 1 s value is
-  MacPadify's choice: neither libinput's nor Apple's public docs state a timing. It is listed for hardware
-  calibration in `references/macos-trackpad.md` §3. The reference's per-frame summing with a per-frame floor
-  was rejected: it never started a slow drag, and its result depended on the sample rate.
+- **Arming window**: travel must reach `drag_start_mm` while the window is open. A window lasts `ARM_WINDOW`
+  (1 s) from the frame that opens it. When it expires, the next frame re-anchors at the current positions
+  and opens a new window, so travel from the old window does not carry over. A frame whose time is before
+  the window start (a clock that stepped back) also re-anchors. Creep slower than 2 mm/s gains less than
+  2 mm per window and never starts a drag. A deliberate start does (2 mm in ~300 ms). At the default 2 mm,
+  a start must average faster than 2 mm/s. The 1 s value is MacPadify's choice: neither libinput's nor
+  Apple's public docs state a timing. It is listed for hardware calibration in `references/macos-trackpad.md`
+  §3. The reference's per-frame summing with a per-frame floor was rejected: it never started a slow drag,
+  and its result depended on the sample rate.
 - **Four or more fingers while dragging** go to `Releasing` (origin ≠ 3). `accepts_count` is true while
   the drag owns the touch, so the arbiter does not cut the owner off on a 4th finger. The Releasing
   grace then applies, and the origin keeps the drag from resuming.
