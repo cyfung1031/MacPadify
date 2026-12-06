@@ -13,6 +13,12 @@ pub const PRECISION_TOUCHPAD_KEY: &str = r"Software\Microsoft\Windows\CurrentVer
 
 pub struct WindowsSystemTouchpad;
 
+impl Default for WindowsSystemTouchpad {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl WindowsSystemTouchpad {
     pub fn new() -> Self {
         WindowsSystemTouchpad

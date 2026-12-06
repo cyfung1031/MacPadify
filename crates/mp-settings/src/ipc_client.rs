@@ -6,6 +6,8 @@ use crossbeam_channel::{unbounded, Receiver, Sender};
 use mp_platform::ipc::{connect, endpoint_name, Stream};
 use mp_ipc::{read_message, write_message, AgentToUi, UiToAgent, PROTOCOL_VERSION};
 
+// Wraps `AgentToUi` unboxed: frames arrive per frame and boxing would allocate on every one.
+#[allow(clippy::large_enum_variant)]
 pub enum Incoming {
     Connected,
     Disconnected,

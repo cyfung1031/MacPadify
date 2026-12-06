@@ -32,6 +32,8 @@ pub enum UiToAgent {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
+// `Frame` is streamed per frame to the settings preview; boxing it would heap-allocate on that path (ARCHITECTURE.md §11).
+#[allow(clippy::large_enum_variant)]
 pub enum AgentToUi {
     /// Reply to `Hello`; full state snapshot.
     Welcome { protocol: u32, state: Box<AgentState> },

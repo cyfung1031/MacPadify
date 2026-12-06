@@ -293,7 +293,7 @@ pub fn read(b: &Bridge, base: &Settings) -> Settings {
     g.manage_windows_gestures = b.get_manage_windows_gestures();
     g.restore_windows_gestures_on_exit = b.get_restore_windows_gestures_on_exit();
     let hotkey = b.get_pause_hotkey().trim().to_string();
-    g.pause_hotkey = (!hotkey.is_empty()).then(|| KeyChord(hotkey));
+    g.pause_hotkey = (!hotkey.is_empty()).then_some(KeyChord(hotkey));
     g.log_level = value_at(LOG_LEVEL, b.get_log_level(), g.log_level);
 
     let p = &mut s.point_click;

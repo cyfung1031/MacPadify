@@ -10,6 +10,12 @@ pub struct NamedMutexInstance {
     handle: Option<isize>,
 }
 
+impl Default for NamedMutexInstance {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl NamedMutexInstance {
     pub fn new() -> Self {
         NamedMutexInstance { handle: None }

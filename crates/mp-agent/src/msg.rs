@@ -11,6 +11,8 @@ use mp_platform::TrayCommand;
 pub type ClientId = u64;
 
 /// Everything the main thread reacts to.
+// `Frame` is sent per frame from the engine thread; boxing it would heap-allocate there (ARCHITECTURE.md §11).
+#[allow(clippy::large_enum_variant)]
 pub enum AgentMsg {
     ClientConnected { client: ClientId, tx: Sender<AgentToUi> },
     ClientGone { client: ClientId },

@@ -7,6 +7,12 @@ pub struct MouseHook {
     policy: SuppressPolicy,
 }
 
+impl Default for MouseHook {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl MouseHook {
     pub fn new() -> Self {
         MouseHook { policy: SuppressPolicy::default() }
