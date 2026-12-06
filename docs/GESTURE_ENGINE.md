@@ -43,13 +43,16 @@ Clarified behaviour (implemented in `mp-core/src/assembler.rs`):
   is complete even if duplicate ids reduced its unique count.
 - `contact_count > 10` (capacity) drops the report. `Some(0)` with contacts and nothing pending
   is dropped. `Some(0)` with no contacts is an empty frame: every touching contact lifts.
-- A partial frame with no contacts received is dropped, not padded. Padding uses every touching
-  contact of the last frame that did not arrive, capacity permitting. This is the spec rule;
+- A partial frame with no contacts received is dropped, not padded. Padding fills the announced
+  count with touching contacts of the last frame that did not arrive, at their last positions;
+  any touching contact left over lifts. This is the spec rule;
   `references/threefingerdragonwindows.md` §3 says to invent positions instead, which we do not do.
 - A touching contact missing from a complete frame is emitted as `Up` in that frame. A tip-0
   contact that was never touching is dropped silently. Idle empty reports emit nothing.
-- Silence: `on_tick` lifts at `now ≥ last report + silence`. A later report whose gap exceeds
-  `silence` lifts first. Partial frames are dropped at the same point.
+- Silence: the lift happens at `last report + silence` (`next_deadline`). Whichever comes first,
+  a tick at or after that instant or a later report whose gap reaches `silence`, the lift frame
+  is stamped with the deadline, so output does not depend on tick cadence. Partial frames are
+  dropped at the same point.
 - Frame time: Scan Time deltas (100 µs units, 16-bit wrap) from the last accepted report. The first
   value after inactivity is only a base; a step of at least half the range is out of order and
   keeps the clock. Without Scan Time, host time. Frame times never decrease.

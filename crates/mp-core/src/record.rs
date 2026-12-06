@@ -18,6 +18,7 @@ pub const FORMAT_VERSION: u32 = 1;
 pub struct RecordHeader {
     /// Format version; must equal [`FORMAT_VERSION`].
     pub mprec: u32,
+    /// The device the reports were captured from.
     pub device: DeviceInfo,
     /// Creation time, free text (ISO 8601 by convention).
     pub created: String,
@@ -25,44 +26,58 @@ pub struct RecordHeader {
     pub note: String,
 }
 
+/// Errors reading or writing a recording. Read errors carry the 1-based line number.
 #[derive(Debug, thiserror::Error)]
 pub enum RecordError {
+    /// Writer I/O failure.
     #[error("io: {0}")]
     Io(#[from] std::io::Error),
+    /// The input could not be read at `line` (for example, invalid UTF-8).
     #[error("line {line}: read failed: {source}")]
     Read { line: usize, source: std::io::Error },
+    /// A report line is not valid JSON or not a valid report.
     #[error("line {line}: {source}")]
     Json {
         line: usize,
         source: serde_json::Error,
     },
+    /// The first non-blank line is not a valid header.
     #[error("line {line}: invalid header: {source}")]
     Header {
         line: usize,
         source: serde_json::Error,
     },
+    /// A report or header could not be serialized.
     #[error("encode failed: {0}")]
     Encode(serde_json::Error),
+    /// The input has no non-blank line, so there is no header.
     #[error("empty recording: no header line")]
     Empty,
+    /// The header declares a format version this build does not read.
     #[error("unsupported mprec version {found} (this build reads version {expected})")]
     Version { found: u32, expected: u32 },
 }
 
 /// A whole recording held in memory. Prefer [`RecordReader`] for large files.
 pub struct Recording {
+    /// The header line.
     pub header: RecordHeader,
+    /// Every report line, in file order.
     pub reports: Vec<RawReport>,
 }
 
 /// Writes the header line. Call once, before any report.
+///
+/// Neither writer flushes `w`: wrap a file in a `BufWriter` for speed and flush it when the
+/// recording ends. An unflushed tail is lost on a crash, and the reader then reports it as a
+/// truncated line.
 pub fn write_header(w: &mut impl Write, header: &RecordHeader) -> Result<(), RecordError> {
     serde_json::to_writer(&mut *w, header).map_err(RecordError::Encode)?;
     w.write_all(b"\n")?;
     Ok(())
 }
 
-/// Writes one report line.
+/// Writes one report line. Does not flush; see [`write_header`].
 pub fn write_report(w: &mut impl Write, report: &RawReport) -> Result<(), RecordError> {
     serde_json::to_writer(&mut *w, report).map_err(RecordError::Encode)?;
     w.write_all(b"\n")?;
@@ -113,11 +128,12 @@ impl<R: BufRead> RecordReader<R> {
         })
     }
 
+    /// The validated header.
     pub fn header(&self) -> &RecordHeader {
         &self.header
     }
 
-    /// Consumes the reader and returns the header.
+    /// Consumes the reader and returns the header, discarding the rest of the input.
     pub fn into_header(self) -> RecordHeader {
         self.header
     }

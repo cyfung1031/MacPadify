@@ -72,6 +72,7 @@ impl FrameAssembler {
         }
     }
 
+    /// The device this assembler converts units for.
     pub fn device(&self) -> &DeviceInfo {
         &self.device
     }
@@ -112,9 +113,10 @@ impl FrameAssembler {
             other => other,
         };
 
-        // Silence since the last accepted report: the previous contact set is over.
-        if report.t.saturating_sub(self.last_t) > self.silence {
-            self.expire(report.t, out);
+        // Silence since the last accepted report: the previous contact set is over. Same instant
+        // as `on_tick` would lift it, so the outcome never depends on tick timing.
+        if report.t.saturating_sub(self.last_t) >= self.silence {
+            self.expire(self.deadline(), out);
         }
         let t = self.report_time(report);
         match (announced, self.pending_target) {
@@ -142,23 +144,30 @@ impl FrameAssembler {
         self.last_t = self.last_t.max(report.t);
     }
 
-    /// Call when no report arrived for a while. Emits the lifting frame once `silence` has
-    /// elapsed since the last report: every touching contact as `Up`. Calling earlier, or with
-    /// nothing active, emits nothing.
+    /// Call when no report arrived for a while. Once `silence` has elapsed since the last report
+    /// (`now` at or after [`next_deadline`](Self::next_deadline)), emits one frame with every
+    /// touching contact as `Up`, stamped at the deadline rather than at `now`, so the output does
+    /// not depend on how often this is called. Earlier calls, or calls with nothing active, emit
+    /// nothing.
     pub fn on_tick(&mut self, now: Micros, out: &mut Vec<Frame>) {
-        if self.is_active() && now.saturating_sub(self.last_t) >= self.silence {
-            self.expire(now, out);
+        if self.is_active() && now >= self.deadline() {
+            self.expire(self.deadline(), out);
         }
     }
 
     /// Time at which `on_tick` must be called next, or `None` when no contact or partial frame
-    /// is active.
+    /// is active. Also the instant a report arriving then would lift the previous contacts.
     pub fn next_deadline(&self) -> Option<Micros> {
         if self.is_active() {
-            Some(Micros(self.last_t.0.saturating_add(self.silence.0)))
+            Some(self.deadline())
         } else {
             None
         }
+    }
+
+    /// Last accepted report time plus `silence` (saturating).
+    fn deadline(&self) -> Micros {
+        Micros(self.last_t.0.saturating_add(self.silence.0))
     }
 
     /// Forgets all contacts and any partial frame (device lost, engine reset). The emitted
@@ -230,8 +239,9 @@ impl FrameAssembler {
         }
     }
 
-    /// Emits the pending partial frame, padded with last-known positions of touching contacts
-    /// that did not arrive. Dropped (nothing emitted) when no part of it arrived.
+    /// Emits the pending partial frame. Touching contacts of the last frame that did not arrive
+    /// fill the gap up to the announced count, at their last-known positions; any left over lift
+    /// (see `commit`). Dropped (nothing emitted) when no part of it arrived.
     fn flush_pending(&mut self, out: &mut Vec<Frame>) {
         let Some(target) = self.pending_target.take() else {
             return;
@@ -243,8 +253,10 @@ impl FrameAssembler {
         }
         log::debug!("partial frame flushed: {} of {target} contacts", raw.len());
         let mut built = self.build(&raw);
+        // Never pad past the announced count: the device said that many contacts touch.
+        let mut room = target.saturating_sub(raw.len());
         for c in &self.last {
-            if built.is_full() {
+            if room == 0 || built.is_full() {
                 break;
             }
             if !raw.iter().any(|r| r.id == c.id) {
@@ -252,6 +264,7 @@ impl FrameAssembler {
                     phase: ContactPhase::Move,
                     ..*c
                 });
+                room -= 1;
             }
         }
         let (t, button) = (self.pending_t, self.pending_button);
@@ -263,13 +276,14 @@ impl FrameAssembler {
         self.commit(built, t, button, out);
     }
 
-    /// Lifts everything still touching and clears the partial frame (silence timeout).
-    fn expire(&mut self, now: Micros, out: &mut Vec<Frame>) {
+    /// Silence timeout at `at` (the deadline): lifts everything still touching and drops the
+    /// partial frame. Ends the scan-time clock, so the next report starts a new base.
+    fn expire(&mut self, at: Micros, out: &mut Vec<Frame>) {
         self.pending = RawContacts::new();
         self.pending_target = None;
         self.scan = None;
         let button = self.last_button;
-        self.commit(Contacts::new(), now, button, out);
+        self.commit(Contacts::new(), at, button, out);
     }
 
     /// Converts raw contacts to phased millimetre contacts against `last`.
@@ -892,28 +906,108 @@ mod tests {
         let out = feed(&mut a, &report(100_000, Some(1), &[rc(1, 2, 2)]));
         assert_eq!(out.len(), 2);
         assert_eq!(shape(&out[0]), vec![(0, ContactPhase::Up)]);
-        assert_eq!(out[0].t, Micros::from_ms(100));
+        assert_eq!(
+            out[0].t,
+            Micros::from_ms(40),
+            "lift stamped at the silence deadline"
+        );
         assert_eq!(shape(&out[1]), vec![(1, ContactPhase::Down)]);
+        assert_eq!(out[1].t, Micros::from_ms(100));
     }
 
     #[test]
-    fn report_exactly_at_silence_gap_does_not_lift() {
+    fn report_exactly_at_silence_deadline_lifts_like_a_tick_at_that_instant() {
         let mut a = asm();
         feed(&mut a, &report(0, Some(1), &[rc(0, 1, 1)]));
         let out = feed(&mut a, &report(40_000, Some(1), &[rc(0, 1, 1)]));
+        assert_eq!(shape(&out[0]), vec![(0, ContactPhase::Up)]);
+        assert_eq!(out[0].t, Micros::from_ms(40));
+        assert_eq!(shape(&out[1]), vec![(0, ContactPhase::Down)]);
+    }
+
+    /// Output must not depend on when (or whether) `on_tick` is called: a synthesized lift is
+    /// stamped at its deadline, so ticks at any cadence produce the same frames as no ticks.
+    #[test]
+    fn tick_cadence_does_not_change_output() {
+        let script = [
+            report(0, Some(2), &[rc(0, 1, 1), rc(1, 2, 2)]),
+            report(10_000, Some(1), &[rc(0, 3, 3)]),
+            report(200_000, Some(1), &[rc(5, 9, 9)]),
+            report(240_000, Some(2), &[rc(5, 9, 9), rc(6, 1, 1)]),
+            report(279_999, Some(0), &[]),
+            report(400_000, Some(3), &[rc(7, 1, 1)]),
+            report(430_000, Some(0), &[rc(8, 1, 1)]),
+        ];
+        let plain = {
+            let mut a = asm();
+            let mut out = Vec::new();
+            for r in &script {
+                a.push(r, &mut out);
+            }
+            out
+        };
+        for tick_every in [1_000u64, 7_000, 40_000, 90_000] {
+            let mut a = asm();
+            let mut out = Vec::new();
+            let mut now = 0u64;
+            for r in &script {
+                while now + tick_every <= r.t.0 {
+                    now += tick_every;
+                    a.on_tick(Micros(now), &mut out);
+                }
+                a.push(r, &mut out);
+            }
+            a.on_tick(Micros(900_000), &mut out);
+            assert_eq!(out, plain, "tick every {tick_every} µs changed the output");
+        }
+        let mut a = asm();
+        let mut out = Vec::new();
+        a.push(&script[0], &mut out);
+        a.on_tick(Micros::from_ms(500), &mut out);
         assert_eq!(
-            shape(&out[0]),
-            vec![(0, ContactPhase::Move)],
-            "gap == silence is not a lift"
+            out[1].t,
+            Micros::from_ms(40),
+            "late tick stamps the deadline"
         );
     }
 
     #[test]
     fn same_timestamp_parts_are_not_split_by_silence() {
-        let mut a = FrameAssembler::new(DeviceInfo::mock(), Micros::ZERO);
+        let mut a = FrameAssembler::new(DeviceInfo::mock(), Micros::from_ms(1));
         feed(&mut a, &report(7, Some(2), &[rc(0, 1, 1)]));
         let out = feed(&mut a, &report(7, Some(0), &[rc(1, 2, 2)]));
         assert_eq!(ids(&out[0]), vec![0, 1]);
+    }
+
+    #[test]
+    fn flush_pads_only_up_to_the_announced_count() {
+        let mut a = asm();
+        let five: Vec<RawContact> = (0..5).map(|i| rc(i, 1, 1)).collect();
+        feed(&mut a, &report(0, Some(5), &five));
+        // Announces 3 contacts; only id 0 arrives, then a new frame starts.
+        assert!(feed(&mut a, &report(10, Some(3), &[rc(0, 1, 1)])).is_empty());
+        let out = feed(
+            &mut a,
+            &report(20, Some(3), &[rc(0, 1, 1), rc(1, 1, 1), rc(2, 1, 1)]),
+        );
+        let flushed = &out[0];
+        let touching: Vec<u32> = flushed.touching().map(|c| c.id).collect();
+        assert_eq!(
+            touching,
+            vec![0, 1, 2],
+            "padding stops at the announced count"
+        );
+        let lifted: Vec<u32> = flushed
+            .contacts
+            .iter()
+            .filter(|c| c.phase == ContactPhase::Up)
+            .map(|c| c.id)
+            .collect();
+        assert_eq!(
+            lifted,
+            vec![3, 4],
+            "touching contacts beyond the count lift"
+        );
     }
 
     #[test]
@@ -1204,16 +1298,24 @@ mod tests {
 
     #[test]
     fn push_and_tick_do_not_heap_allocate_in_steady_state() {
+        // Covers complete, hybrid, truncated, flushed, and silence-expired paths.
         let frames: Vec<RawReport> = (0..400u64)
             .map(|i| {
                 let cs: Vec<RawContact> = (0..10)
                     .map(|k| rc(k, (i as i32 * 7 + k as i32) % 1000, 300))
                     .collect();
-                match i % 4 {
-                    0 => scanned(i * 10, (i * 100) as u16, Some(10), &cs),
-                    1 => scanned(i * 10, (i * 100) as u16, Some(6), &cs[..5]),
-                    2 => scanned(i * 10, (i * 100) as u16, Some(0), &cs[5..]),
-                    _ => scanned(i * 10, (i * 100) as u16, Some(0), &[]),
+                // Every 16th report follows a silence longer than the 40 ms settle time.
+                let t = i * 10 + (i / 16) * 100;
+                let scan = (i * 100) as u16;
+                match i % 8 {
+                    0 => scanned(t, scan, Some(10), &cs),
+                    1 => scanned(t, scan, Some(6), &cs[..5]),
+                    2 => scanned(t, scan, Some(0), &cs[5..]),
+                    3 => scanned(t, scan, Some(0), &[]),
+                    4 => scanned(t, scan, Some(10), &cs[..5]),
+                    5 => scanned(t, scan, Some(0), &[]),
+                    6 => scanned(t, scan, Some(10), &cs),
+                    _ => scanned(t, scan, Some(0), &[]),
                 }
             })
             .collect();
