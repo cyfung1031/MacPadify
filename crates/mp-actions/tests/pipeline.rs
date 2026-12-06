@@ -1,0 +1,683 @@
+//! End-to-end pipeline: raw HID-like reports → `FrameAssembler` → `Engine` (tracker, arbiter,
+//! recognizers) → `ActionMapper` → `OutputCommand` stream. docs/TESTING.md §3–4.
+//!
+//! No recordings exist yet, so the input is synthesized. Conventions:
+//! - Device: `DeviceInfo::mock()`, 10 raw units per millimetre on both axes. Raw y grows downward.
+//! - Reports every 8 ms with host time as the clock (no Scan Time), as `testkit` does.
+//! - Settings are `Settings::default()` unless a test changes one value it names. Drag tests set
+//!   `dragging.cursor_acceleration = 0`, which makes the transfer curve linear (factor 1.0 at the
+//!   default `cursor_speed` of 0.5, gain 0.5 × 4^0.5), so the expected pixel counts are closed-form.
+//! - Mapper context: 96 DPI. Expected pixels are `mm × 96 / 25.4`, rounded to the nearest whole
+//!   pixel by the sub-pixel accumulator's final flush.
+
+use std::sync::Arc;
+
+use mp_actions::{ActionMapper, MapContext};
+use mp_config::{Action, DragStyle, KeyChord, LookUp, PageSwipe, Settings};
+use mp_core::{
+    Button, DeviceId, DeviceInfo, Direction, Frame, FrameAssembler, KeyStroke, Micros,
+    OutputCommand, RawContact, RawContacts, RawReport, Vec2, VirtualKey, MM_PER_INCH,
+};
+use mp_engine::{Engine, EngineConfig, GestureEvent, GestureKind, Phase};
+
+const DPI: f32 = 96.0;
+const REPORT_MS: u64 = 8;
+/// `dragging.release_delay_ms` default.
+const RELEASE_DELAY: Micros = Micros::from_ms(500);
+
+const VK_CTRL: u16 = 0x11;
+const VK_ALT: u16 = 0x12;
+const VK_TAB: u16 = 0x09;
+const VK_WIN: u16 = 0x5B;
+const VK_N: u16 = 0x4E;
+const VK_LEFT: u16 = 0x25;
+const VK_UP: u16 = 0x26;
+const VK_RIGHT: u16 = 0x27;
+const VK_DOWN: u16 = 0x28;
+
+/// Keys as `mp_actions::keys::parse_chord` emits them: every key down in order, then up in reverse.
+fn chord(vks: &[u16]) -> OutputCommand {
+    let mut keys: Vec<KeyStroke> = vks
+        .iter()
+        .map(|&vk| KeyStroke {
+            vk: VirtualKey(vk),
+            down: true,
+        })
+        .collect();
+    keys.extend(vks.iter().rev().map(|&vk| KeyStroke {
+        vk: VirtualKey(vk),
+        down: false,
+    }));
+    OutputCommand::Keys(keys)
+}
+
+/// Expected whole pixels for a travel of `mm` (signed).
+fn px_for_mm(mm: f32) -> i32 {
+    (mm * DPI / MM_PER_INCH).round() as i32
+}
+
+fn linear_drag() -> Settings {
+    let mut s = Settings::default();
+    s.dragging.cursor_acceleration = 0.0;
+    s
+}
+
+/// Drives the whole pipeline with a virtual clock and a virtual hand on the pad.
+struct Pipeline {
+    asm: FrameAssembler,
+    engine: Engine,
+    mapper: ActionMapper,
+    ctx: MapContext,
+    now: Micros,
+    /// Contacts currently on the pad, in raw device units. Lifted contacts are reported with
+    /// `tip = false` once and then removed.
+    hand: Vec<RawContact>,
+    next_id: u32,
+    frames: Vec<Frame>,
+    pending: Vec<GestureEvent>,
+    /// Every engine event in order.
+    events: Vec<GestureEvent>,
+    /// Every output command with the time of the event that produced it.
+    out: Vec<(Micros, OutputCommand)>,
+}
+
+enum Due {
+    Assembler(Micros),
+    Engine(Micros),
+}
+
+impl Pipeline {
+    fn new(settings: Settings) -> Self {
+        let device = DeviceInfo::mock();
+        let silence = Micros::from_ms(u64::from(settings.advanced.finger_settle_ms));
+        let cfg = EngineConfig::compile(&settings, &device);
+        Pipeline {
+            asm: FrameAssembler::new(device, silence),
+            engine: Engine::new(cfg),
+            mapper: ActionMapper::new(Arc::new(settings)),
+            ctx: MapContext {
+                dpi: DPI,
+                ..MapContext::default()
+            },
+            now: Micros::from_ms(1_000),
+            hand: Vec::new(),
+            next_id: 1,
+            frames: Vec::new(),
+            pending: Vec::new(),
+            events: Vec::new(),
+            out: Vec::new(),
+        }
+    }
+
+    /// Runs engine events through the mapper and records them.
+    fn consume_pending(&mut self) {
+        for ev in self.pending.drain(..) {
+            let mapped = self.mapper.map(&ev, &self.ctx);
+            self.out
+                .extend(mapped.commands.into_iter().map(|c| (ev.t, c)));
+            self.events.push(ev);
+        }
+    }
+
+    fn feed_frames(&mut self) {
+        for frame in self.frames.drain(..) {
+            self.engine.on_frame(&frame, &mut self.pending);
+        }
+        self.consume_pending();
+    }
+
+    /// Fires every assembler and engine deadline up to and including `t`, earliest first.
+    /// Deadlines the engine does not clear would spin here, so the loop is bounded.
+    fn advance_to(&mut self, t: Micros) {
+        for _ in 0..10_000 {
+            let asm_due = self.asm.next_deadline().filter(|d| *d <= t);
+            let eng_due = self.engine.next_deadline().filter(|d| *d <= t);
+            let due = match (asm_due, eng_due) {
+                (None, None) => return,
+                (Some(a), Some(e)) if e < a => Due::Engine(e),
+                (Some(a), _) => Due::Assembler(a),
+                (None, Some(e)) => Due::Engine(e),
+            };
+            match due {
+                Due::Assembler(a) => {
+                    self.asm.on_tick(a, &mut self.frames);
+                    self.feed_frames();
+                }
+                Due::Engine(e) => {
+                    self.engine.on_tick(e, &mut self.pending);
+                    self.consume_pending();
+                }
+            }
+        }
+        panic!("timers did not settle before {t:?}");
+    }
+
+    /// Sends the current hand as one parallel report at `now`, then advances the clock one period.
+    fn report_hand(&mut self) {
+        self.advance_to(self.now);
+        let mut contacts = RawContacts::new();
+        for c in &self.hand {
+            contacts.push(*c);
+        }
+        let report = RawReport {
+            device: DeviceId(1),
+            t: self.now,
+            scan_time: None,
+            contact_count: Some(contacts.len() as u32),
+            contacts,
+            button: false,
+        };
+        self.asm.push(&report, &mut self.frames);
+        self.feed_frames();
+        self.now = self.now + Micros::from_ms(REPORT_MS);
+    }
+
+    /// Puts fingers down at the given raw positions and reports them.
+    fn place(&mut self, at: &[(i32, i32)]) {
+        for &(x, y) in at {
+            self.hand.push(RawContact {
+                id: self.next_id,
+                x,
+                y,
+                tip: true,
+                confidence: true,
+                width: None,
+                height: None,
+            });
+            self.next_id += 1;
+        }
+        self.report_hand();
+    }
+
+    /// Keeps the hand still for `ms` (`ms / 8` reports, at least one).
+    fn hold(&mut self, ms: u64) {
+        for _ in 0..(ms / REPORT_MS).max(1) {
+            self.report_hand();
+        }
+    }
+
+    /// Moves every finger by (`dx`, `dy`) raw units in `steps` equal reports.
+    fn slide(&mut self, dx: i32, dy: i32, steps: i32) {
+        assert!(
+            dx % steps == 0 && dy % steps == 0,
+            "slide {dx},{dy} must divide into {steps} whole raw-unit steps"
+        );
+        for _ in 0..steps {
+            for c in &mut self.hand {
+                c.x += dx / steps;
+                c.y += dy / steps;
+            }
+            self.report_hand();
+        }
+    }
+
+    /// Reports every finger with tip switch released, then clears the hand.
+    fn lift_all(&mut self) {
+        for c in &mut self.hand {
+            c.tip = false;
+        }
+        self.report_hand();
+        self.hand.clear();
+    }
+
+    /// Lets `ms` pass with no report.
+    fn idle(&mut self, ms: u64) {
+        self.now = self.now + Micros::from_ms(ms);
+        self.advance_to(self.now);
+    }
+
+    fn commands(&self) -> Vec<OutputCommand> {
+        self.out.iter().map(|(_, c)| c.clone()).collect()
+    }
+
+    /// Sum of every `Move` command.
+    fn moved_px(&self) -> (i32, i32) {
+        self.out.iter().fold((0, 0), |(x, y), (_, c)| match c {
+            OutputCommand::Move { dx, dy } => (x + dx, y + dy),
+            _ => (x, y),
+        })
+    }
+
+    fn drag_change_deltas(&self) -> Vec<Vec2> {
+        self.events
+            .iter()
+            .filter_map(|e| match (e.phase, e.kind) {
+                (Phase::Change, GestureKind::Drag { delta }) => Some(delta),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn button_commands(&self) -> Vec<(Micros, bool)> {
+        self.out
+            .iter()
+            .filter_map(|(t, c)| match c {
+                OutputCommand::Button {
+                    button: Button::Primary,
+                    down,
+                } => Some((*t, *down)),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+fn assert_mm_close(actual: f32, expected: f32, what: &str) {
+    assert!(
+        (actual - expected).abs() < 1e-3,
+        "{what}: expected {expected} mm, got {actual} mm"
+    );
+}
+
+// ─────────────────────────── three-finger drag ───────────────────────────
+
+/// Three fingers, 100 ms settle, 30 mm slide in 100 reports (0.3 mm each), lift.
+///
+/// Arming: travel reaches the 2 mm start distance at report 7 (2.1 mm), which is the Begin frame.
+/// Reports 8..=100 are Change frames: 93 × 0.3 mm = 27.9 mm of finger travel reaches the cursor.
+#[test]
+fn three_finger_drag_presses_moves_by_finger_travel_and_releases_after_delay() {
+    let mut p = Pipeline::new(linear_drag());
+    p.place(&[(200, 300), (300, 300), (400, 300)]);
+    p.hold(100);
+    let slide_start = p.now;
+    p.slide(300, 0, 100);
+    let t_lift = p.now;
+    p.lift_all();
+
+    // Still held one millisecond before the deadline, released at the deadline (via tick only).
+    p.advance_to(t_lift + Micros::from_ms(499));
+    assert_eq!(
+        p.button_commands().len(),
+        1,
+        "release must wait for the delay"
+    );
+    p.advance_to(t_lift + RELEASE_DELAY);
+
+    // Report 1 of the slide is at `slide_start`; report 7 is six periods later.
+    let begin_t = slide_start + Micros::from_ms(6 * REPORT_MS);
+    let first = p.events.first().expect("a drag begins");
+    assert_eq!(first.phase, Phase::Begin);
+    assert_eq!(first.kind, GestureKind::Drag { delta: Vec2::ZERO });
+    assert_eq!(
+        first.t, begin_t,
+        "Begin at the report where travel reaches 2 mm"
+    );
+
+    let deltas = p.drag_change_deltas();
+    assert_eq!(deltas.len(), 93, "one Change per report after Begin");
+    for d in &deltas {
+        assert_mm_close(d.x, 0.3, "per-report delta x");
+        assert_mm_close(d.y, 0.0, "per-report delta y");
+    }
+    let total_mm: f32 = deltas.iter().map(|d| d.x).sum();
+    assert_mm_close(total_mm, 27.9, "Change deltas sum to travel after Begin");
+
+    assert_eq!(
+        p.moved_px(),
+        (px_for_mm(27.9), 0),
+        "105 px right, none vertical"
+    );
+    assert_eq!(
+        p.button_commands(),
+        vec![(begin_t, true), (t_lift + RELEASE_DELAY, false)],
+        "one press at Begin, one release at lift + release delay"
+    );
+    let last = p.events.last().expect("drag ends");
+    assert_eq!((last.phase, last.t), (Phase::End, t_lift + RELEASE_DELAY));
+    // The release is the last output, after every Move.
+    assert!(matches!(
+        p.out.last(),
+        Some((
+            _,
+            OutputCommand::Button {
+                button: Button::Primary,
+                down: false
+            }
+        ))
+    ));
+}
+
+/// Lift inside the 500 ms grace, re-place three fingers at a new spot, drag again. One press,
+/// one release, and no motion from the placement itself.
+#[test]
+fn three_finger_drag_lift_and_replace_within_grace_is_one_press() {
+    let mut p = Pipeline::new(linear_drag());
+    p.place(&[(200, 300), (300, 300), (400, 300)]);
+    p.hold(100);
+    let seg1_start = p.now;
+    p.slide(90, 0, 30); // 9 mm over 30 reports: Begin at report 7, Change at reports 8..=30
+    let t_lift1 = p.now;
+    p.lift_all();
+
+    p.idle(200); // inside the 500 ms grace
+    assert_eq!(
+        p.button_commands().len(),
+        1,
+        "still held during the grace period"
+    );
+
+    p.place(&[(500, 300), (600, 300), (700, 300)]);
+    p.hold(100);
+    p.slide(90, 0, 30); // another 9 mm
+    let t_lift2 = p.now;
+    p.lift_all();
+    p.advance_to(t_lift2 + RELEASE_DELAY);
+
+    let begin_t = seg1_start + Micros::from_ms(6 * REPORT_MS);
+    assert_eq!(
+        p.button_commands(),
+        vec![(begin_t, true), (t_lift2 + RELEASE_DELAY, false)],
+        "exactly one press and one release"
+    );
+    assert!(
+        t_lift1 < t_lift2,
+        "the second lift must come after the first"
+    );
+    let begins = p.events.iter().filter(|e| e.phase == Phase::Begin).count();
+    assert_eq!(
+        begins, 1,
+        "re-placing fingers resumes the drag, it does not begin a new one"
+    );
+    // Segment 1 contributes reports 8..=30 (23 × 0.3 mm). Segment 2 contributes all 30 slide
+    // reports. The placement itself moves nothing.
+    assert_eq!(p.moved_px(), (px_for_mm(6.9 + 9.0), 0));
+}
+
+/// Device goes silent mid-drag. The assembler lifts everything at `last report + 40 ms`
+/// (`finger_settle_ms`), and the drag releases one release delay later.
+#[test]
+fn three_finger_drag_releases_when_device_goes_silent_mid_drag() {
+    let mut p = Pipeline::new(linear_drag());
+    p.place(&[(200, 300), (300, 300), (400, 300)]);
+    p.hold(100);
+    p.slide(300, 0, 100);
+    let t_last = p.now.saturating_sub(Micros::from_ms(REPORT_MS));
+
+    p.advance_to(t_last + Micros::from_ms(539));
+    assert_eq!(
+        p.button_commands().len(),
+        1,
+        "held until silence + release delay"
+    );
+    p.advance_to(t_last + Micros::from_ms(540));
+
+    assert_eq!(
+        p.button_commands().last().copied(),
+        Some((t_last + Micros::from_ms(540), false)),
+        "release at last report + 40 ms silence + 500 ms release delay"
+    );
+    assert_eq!(p.moved_px(), (px_for_mm(27.9), 0));
+    assert_eq!(p.button_commands().len(), 2);
+}
+
+/// Three-finger drag with three-finger swipe absent (the default): a three-finger motion with
+/// drag enabled must become a drag. It must never produce a `Swipe` event or keystrokes.
+#[test]
+fn three_finger_motion_with_drag_enabled_is_a_drag_never_a_swipe() {
+    let mut p = Pipeline::new(linear_drag());
+    p.place(&[(400, 500), (500, 500), (600, 500)]);
+    p.hold(60);
+    p.slide(0, -240, 80); // 24 mm up over 80 reports
+    let t_lift = p.now;
+    p.lift_all();
+    p.advance_to(t_lift + RELEASE_DELAY);
+
+    assert!(
+        p.events
+            .iter()
+            .all(|e| matches!(e.kind, GestureKind::Drag { .. })),
+        "only drag events: {:?}",
+        p.events
+    );
+    assert!(
+        p.out
+            .iter()
+            .all(|(_, c)| !matches!(c, OutputCommand::Keys(_))),
+        "no keystrokes"
+    );
+    // Begin at report 7 (2.1 mm). Changes at reports 8..=80: 73 × 0.3 mm = 21.9 mm up.
+    assert_eq!(p.moved_px(), (0, px_for_mm(-21.9)));
+    assert_eq!(p.button_commands().len(), 2);
+}
+
+// ───────────────────────────────── taps ─────────────────────────────────
+
+/// Three-finger tap with default settings: look up is the default action, which has no keystroke
+/// on Windows, so the engine reports the tap and the mapper sends nothing.
+#[test]
+fn three_finger_tap_with_default_look_up_produces_no_output() {
+    let mut p = Pipeline::new(Settings::default());
+    p.place(&[(200, 300), (300, 300), (400, 300)]);
+    p.hold(40);
+    let t_lift = p.now;
+    p.lift_all();
+    p.idle(10);
+
+    assert_eq!(p.events.len(), 1, "{:?}", p.events);
+    assert_eq!(p.events[0].phase, Phase::Discrete);
+    assert_eq!(p.events[0].kind, GestureKind::Tap { fingers: 3 });
+    assert_eq!(p.events[0].t, t_lift);
+    assert!(p.commands().is_empty(), "look up has no Windows chord");
+}
+
+/// Three-finger tap with look up turned off and a `tap_three` chord: the chord is sent once.
+#[test]
+fn three_finger_tap_sends_the_tap_three_chord_when_look_up_is_off() {
+    let mut s = Settings::default();
+    s.point_click.look_up = LookUp::Off;
+    s.bindings.tap_three = Action::Keys {
+        chord: KeyChord::new("Win+Tab"),
+    };
+    let mut p = Pipeline::new(s);
+    p.place(&[(200, 300), (300, 300), (400, 300)]);
+    p.hold(40);
+    p.lift_all();
+    p.idle(10);
+
+    assert_eq!(p.events.len(), 1, "{:?}", p.events);
+    assert_eq!(p.events[0].kind, GestureKind::Tap { fingers: 3 });
+    assert_eq!(p.commands(), vec![chord(&[VK_WIN, VK_TAB])]);
+}
+
+// ──────────────────────────────── swipes ────────────────────────────────
+
+/// Places `fingers` fingers side by side, holds, slides them by (`dx`, `dy`) raw units over 80
+/// reports (24 mm max), and lifts. Fingers sit at y = 320 raw (32 mm) so vertical slides stay
+/// on the pad.
+fn swipe(fingers: usize, dx: i32, dy: i32, settings: Settings) -> Pipeline {
+    let xs = [400, 500, 600, 700];
+    let at: Vec<(i32, i32)> = xs[..fingers].iter().map(|&x| (x, 320)).collect();
+    let mut p = Pipeline::new(settings);
+    p.place(&at);
+    p.hold(60);
+    p.slide(dx, dy, 80); // 3 raw units (0.3 mm) per report
+    p.lift_all();
+    p.idle(600);
+    p
+}
+
+fn assert_single_swipe(p: &Pipeline, fingers: u8, dir: Direction) {
+    assert_eq!(p.events.len(), 1, "exactly one gesture: {:?}", p.events);
+    assert_eq!(p.events[0].phase, Phase::Discrete);
+    assert_eq!(
+        p.events[0].kind,
+        GestureKind::Swipe { fingers, dir },
+        "swipe event"
+    );
+}
+
+/// Four-finger defaults: left and right go to desktops (`NextDesktop` on left, `PrevDesktop` on
+/// right), up goes to Mission Control (Task View), down goes to App Exposé (Win+Tab).
+#[test]
+fn four_finger_swipe_left_switches_to_next_desktop() {
+    let p = swipe(4, -240, 0, Settings::default());
+    assert_single_swipe(&p, 4, Direction::Left);
+    assert_eq!(p.commands(), vec![chord(&[VK_CTRL, VK_WIN, VK_RIGHT])]);
+}
+
+#[test]
+fn four_finger_swipe_right_switches_to_previous_desktop() {
+    let p = swipe(4, 240, 0, Settings::default());
+    assert_single_swipe(&p, 4, Direction::Right);
+    assert_eq!(p.commands(), vec![chord(&[VK_CTRL, VK_WIN, VK_LEFT])]);
+}
+
+#[test]
+fn four_finger_swipe_up_opens_task_view() {
+    let p = swipe(4, 0, -240, Settings::default());
+    assert_single_swipe(&p, 4, Direction::Up);
+    assert_eq!(p.commands(), vec![chord(&[VK_WIN, VK_TAB])]);
+}
+
+#[test]
+fn four_finger_swipe_down_opens_app_expose() {
+    let p = swipe(4, 0, 240, Settings::default());
+    assert_single_swipe(&p, 4, Direction::Down);
+    assert_eq!(p.commands(), vec![chord(&[VK_WIN, VK_TAB])]);
+}
+
+/// Three-finger swipes exist only when drag is off (drag claims three fingers, so
+/// `validate::normalize` removes three-finger swipe choices otherwise). With page swipe on three
+/// fingers, left and right use the page bindings. Up and down use the explicit three-finger
+/// bindings.
+#[test]
+fn three_finger_swipes_with_drag_off_send_their_bound_chords() {
+    let mut s = Settings::default();
+    s.dragging.style = DragStyle::Off;
+    s.gestures.swipe_between_pages = PageSwipe::Three;
+    s.bindings.swipe_pages_left = Action::Keys {
+        chord: KeyChord::new("Alt+Left"),
+    };
+    s.bindings.swipe_pages_right = Action::Keys {
+        chord: KeyChord::new("Alt+Right"),
+    };
+    s.bindings.swipe_up_three = Action::Keys {
+        chord: KeyChord::new("Win+Up"),
+    };
+    s.bindings.swipe_down_three = Action::Keys {
+        chord: KeyChord::new("Win+Down"),
+    };
+
+    let cases = [
+        (-240, 0, Direction::Left, chord(&[VK_ALT, VK_LEFT])),
+        (240, 0, Direction::Right, chord(&[VK_ALT, VK_RIGHT])),
+        (0, -240, Direction::Up, chord(&[VK_WIN, VK_UP])),
+        (0, 240, Direction::Down, chord(&[VK_WIN, VK_DOWN])),
+    ];
+    for (dx, dy, dir, expected) in cases {
+        let p = swipe(3, dx, dy, s.clone());
+        assert_single_swipe(&p, 3, dir);
+        assert_eq!(p.commands(), vec![expected], "{dir:?}");
+    }
+}
+
+// ─────────────────────────── no MacPadify output ───────────────────────────
+
+/// One finger moving with the pointer engine on Windows: nothing is sent.
+#[test]
+fn one_finger_motion_produces_no_output_left_to_windows() {
+    let mut p = Pipeline::new(Settings::default());
+    p.place(&[(500, 300)]);
+    p.hold(40);
+    p.slide(300, 0, 100); // 30 mm
+    p.lift_all();
+    p.idle(600);
+
+    assert!(p.events.is_empty(), "no gesture: {:?}", p.events);
+    assert!(p.out.is_empty(), "no output: {:?}", p.out);
+}
+
+/// Two fingers panning in the middle of the pad: scroll and pinch belong to Windows by default.
+#[test]
+fn two_finger_pan_in_the_middle_produces_no_output_left_to_windows() {
+    let mut p = Pipeline::new(Settings::default());
+    p.place(&[(400, 300), (600, 300)]);
+    p.hold(40);
+    p.slide(0, 200, 50); // 20 mm down
+    p.lift_all();
+    p.idle(600);
+
+    assert!(p.events.is_empty(), "no gesture: {:?}", p.events);
+    assert!(p.out.is_empty(), "no output: {:?}", p.out);
+}
+
+/// A lone two-finger tap is tap-to-click territory for Windows. It stays pending for the double-tap
+/// window and then emits nothing.
+#[test]
+fn lone_two_finger_tap_emits_nothing_even_after_the_double_tap_window() {
+    let mut p = Pipeline::new(Settings::default());
+    p.place(&[(400, 300), (600, 300)]);
+    p.hold(40);
+    p.lift_all();
+    p.idle(600); // double_tap_window_ms default is 300
+
+    assert!(p.events.is_empty(), "{:?}", p.events);
+    assert!(p.out.is_empty(), "{:?}", p.out);
+}
+
+/// Two quick two-finger taps: `DoubleTap{2}`, which smart zoom (on by default) maps to Ctrl+0.
+/// This is the one two-finger gesture MacPadify does send by default.
+#[test]
+fn two_finger_double_tap_sends_smart_zoom_reset() {
+    let mut p = Pipeline::new(Settings::default());
+    p.place(&[(400, 300), (600, 300)]);
+    p.hold(40);
+    p.lift_all();
+    p.idle(100); // second tap starts inside the 300 ms window
+    p.place(&[(400, 300), (600, 300)]);
+    p.hold(40);
+    p.lift_all();
+    p.idle(600);
+
+    assert_eq!(p.events.len(), 1, "{:?}", p.events);
+    assert_eq!(p.events[0].phase, Phase::Discrete);
+    assert_eq!(p.events[0].kind, GestureKind::DoubleTap { fingers: 2 });
+    assert_eq!(p.commands(), vec![chord(&[VK_CTRL, 0x30])]);
+}
+
+// ───────────────────────────────── edge ─────────────────────────────────
+
+/// Two fingers that start in the right 6 mm band and slide left 24 mm: Notification Center.
+#[test]
+fn two_finger_swipe_from_the_right_edge_opens_notification_center() {
+    let mut p = Pipeline::new(Settings::default());
+    p.place(&[(960, 300), (970, 500)]); // 96 mm and 97 mm of a 100 mm pad
+    p.hold(60);
+    p.slide(-240, 0, 80);
+    p.lift_all();
+    p.idle(600);
+
+    assert_eq!(p.events.len(), 1, "{:?}", p.events);
+    assert_eq!(p.events[0].phase, Phase::Discrete);
+    assert_eq!(p.events[0].kind, GestureKind::EdgeSwipeFromRight);
+    assert_eq!(p.commands(), vec![chord(&[VK_WIN, VK_N])]);
+}
+
+// ───────────────────────────────── rest ─────────────────────────────────
+
+/// Three fingers resting on the pad with ±0.2 mm sensor jitter for 3 s. Net travel never reaches
+/// the 2 mm start distance, and the touch lasts far beyond the tap window. Nothing may start.
+#[test]
+fn three_finger_rest_with_jitter_never_starts_a_drag() {
+    let mut p = Pipeline::new(Settings::default());
+    p.place(&[(300, 300), (400, 300), (500, 300)]);
+    let base = p.hand.clone();
+    for i in 0..375 {
+        let s = if i % 2 == 0 { 2 } else { -2 };
+        for (c, b) in p.hand.iter_mut().zip(&base) {
+            c.x = b.x + s;
+            c.y = b.y - s;
+        }
+        p.report_hand();
+    }
+    p.lift_all();
+    p.idle(600);
+
+    assert!(
+        p.events.is_empty(),
+        "a rest is not a gesture: {:?}",
+        p.events
+    );
+    assert!(p.out.is_empty(), "a rest sends nothing: {:?}", p.out);
+}
