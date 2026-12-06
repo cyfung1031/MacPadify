@@ -107,7 +107,9 @@ action; "Custom…" opens the shortcut recorder.
   `media_play_pause`, `media_next`, `media_prev`, `volume_up`, `volume_down`, `mute`,
   `show_app_windows`, `magnifier_toggle`
 - `mouse { button, kind }` — `left|right|middle|x1|x2`, `click|double_click`
-- `keys { chord }` — e.g. `"Ctrl+Shift+Esc"`
+- `keys { chord }` — e.g. `"Ctrl+Shift+Esc"`. Grammar (`mp-actions::keys`): keys separated by
+  `+`; names case-insensitive; whitespace around names ignored; repeated keys pressed once;
+  the + and − keys are `Plus` and `Minus`; an empty segment (`"Ctrl++"`) is an error.
 - `launch { path, args }`
 
 Binding keys (one per discrete gesture id; continuous gestures — pointer, scroll, pinch-zoom,
@@ -123,7 +125,9 @@ drag — are not rebindable): `look_up`, `smart_zoom`, `rotate_cw`, `rotate_ccw`
   MD5 of the path; we keep the hash idea, use a stable 64-bit FNV of the path).
   - `name` (string, user label), `enabled` (bool), `tracking_speed` (Option), `dragging_cursor_speed` (Option)
 - `app_rules[]` — `{ process = "photoshop.exe", disable_all = false, bindings = { … overrides } }`
-  First matching rule wins; evaluated by `mp-actions` via `ForegroundApp`.
+  First matching rule wins; evaluated by `mp-actions` via `ForegroundApp`. `disable_all`
+  suppresses every gesture in that app. A drag already in progress still releases its button;
+  its owed smoothing motion is dropped, not moved into the app.
 
 ## 8. `advanced` (collapsed "Fine tuning" in UI; every value in mm/ms)
 

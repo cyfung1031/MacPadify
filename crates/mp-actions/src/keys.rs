@@ -1,4 +1,8 @@
-//! `"Ctrl+Win+Left"` → key strokes (modifiers down, key down/up, modifiers up in reverse).
+//! `"Ctrl+Win+Left"` ↔ key strokes (modifiers down, key down/up, modifiers up in reverse).
+//!
+//! Grammar (SETTINGS_SPEC.md §1, §6): keys are separated by `+`; names are case-insensitive;
+//! whitespace around a name is ignored; a repeated key is pressed once. The `+` key itself is
+//! spelled `Plus` (and `-` as `Minus`), because `+` is the separator.
 
 use mp_core::{KeyStroke, VirtualKey};
 
@@ -6,11 +10,13 @@ use mp_core::{KeyStroke, VirtualKey};
 pub enum ChordError {
     #[error("empty shortcut")]
     Empty,
+    #[error("empty key name in shortcut (spell the + key as `Plus`)")]
+    EmptyKey,
     #[error("unknown key `{0}`")]
     UnknownKey(String),
 }
 
-/// Windows VK codes for the names the shortcut recorder produces.
+/// Windows VK codes for the names the shortcut recorder produces. Case-insensitive, trims whitespace.
 pub fn vk_from_name(name: &str) -> Option<VirtualKey> {
     let n = name.trim().to_ascii_lowercase();
     let vk: u16 = match n.as_str() {
@@ -62,15 +68,74 @@ pub fn vk_from_name(name: &str) -> Option<VirtualKey> {
     Some(VirtualKey(vk))
 }
 
-pub fn parse_chord(chord: &str) -> Result<Vec<KeyStroke>, ChordError> {
-    let keys = chord
-        .split('+')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|k| vk_from_name(k).ok_or_else(|| ChordError::UnknownKey(k.to_string())))
-        .collect::<Result<Vec<_>, _>>()?;
+/// Canonical name for a VK that `vk_from_name` can produce; the inverse of `vk_from_name`
+/// for every VK it returns. `None` for codes outside the recorder's set.
+fn canonical_name(vk: u16) -> Option<String> {
+    let name = match vk {
+        0x30..=0x39 | 0x41..=0x5A => return Some(char::from(vk as u8).to_string()),
+        0x70..=0x87 => return Some(format!("F{}", vk - 0x70 + 1)),
+        0x11 => "Ctrl",
+        0x10 => "Shift",
+        0x12 => "Alt",
+        0x5B => "Win",
+        0x09 => "Tab",
+        0x0D => "Enter",
+        0x1B => "Esc",
+        0x20 => "Space",
+        0x08 => "Backspace",
+        0x2E => "Delete",
+        0x2D => "Insert",
+        0x24 => "Home",
+        0x23 => "End",
+        0x21 => "PageUp",
+        0x22 => "PageDown",
+        0x25 => "Left",
+        0x26 => "Up",
+        0x27 => "Right",
+        0x28 => "Down",
+        0xBB => "Plus",
+        0xBD => "Minus",
+        0xA6 => "BrowserBack",
+        0xA7 => "BrowserForward",
+        0xAD => "VolumeMute",
+        0xAE => "VolumeDown",
+        0xAF => "VolumeUp",
+        0xB0 => "MediaNext",
+        0xB1 => "MediaPrev",
+        0xB3 => "MediaPlayPause",
+        _ => return None,
+    };
+    Some(name.to_string())
+}
+
+/// Human-readable chord (`"Ctrl+Win+Left"`) for a list of virtual keys, joined with `+`.
+/// Returns `None` for an empty list or a key without a canonical name. `parse_chord` of the
+/// result yields the same keys in the same order (repeated input keys collapse to one).
+pub fn format_chord(keys: &[VirtualKey]) -> Option<String> {
     if keys.is_empty() {
+        return None;
+    }
+    let names: Option<Vec<String>> = keys.iter().map(|k| canonical_name(k.0)).collect();
+    Some(names?.join("+"))
+}
+
+/// Parses a chord into key strokes: every distinct key down in order, then up in reverse.
+/// Errors: all-blank input → `Empty`; an empty segment (`"Ctrl+"`, `"Ctrl++"`) → `EmptyKey`;
+/// an unrecognised name → `UnknownKey`.
+pub fn parse_chord(chord: &str) -> Result<Vec<KeyStroke>, ChordError> {
+    let parts: Vec<&str> = chord.split('+').map(str::trim).collect();
+    if parts.iter().all(|p| p.is_empty()) {
         return Err(ChordError::Empty);
+    }
+    let mut keys: Vec<VirtualKey> = Vec::with_capacity(parts.len());
+    for part in parts {
+        if part.is_empty() {
+            return Err(ChordError::EmptyKey);
+        }
+        let vk = vk_from_name(part).ok_or_else(|| ChordError::UnknownKey(part.to_string()))?;
+        if !keys.contains(&vk) {
+            keys.push(vk);
+        }
     }
     let mut out: Vec<KeyStroke> = keys
         .iter()
@@ -84,12 +149,71 @@ pub fn parse_chord(chord: &str) -> Result<Vec<KeyStroke>, ChordError> {
 mod tests {
     use super::*;
 
+    /// Every name `vk_from_name` accepts, with its VK.
+    const NAMES: &[(&str, u16)] = &[
+        ("ctrl", 0x11),
+        ("control", 0x11),
+        ("shift", 0x10),
+        ("alt", 0x12),
+        ("win", 0x5B),
+        ("meta", 0x5B),
+        ("super", 0x5B),
+        ("tab", 0x09),
+        ("enter", 0x0D),
+        ("return", 0x0D),
+        ("esc", 0x1B),
+        ("escape", 0x1B),
+        ("space", 0x20),
+        ("backspace", 0x08),
+        ("delete", 0x2E),
+        ("del", 0x2E),
+        ("insert", 0x2D),
+        ("home", 0x24),
+        ("end", 0x23),
+        ("pageup", 0x21),
+        ("pagedown", 0x22),
+        ("left", 0x25),
+        ("up", 0x26),
+        ("right", 0x27),
+        ("down", 0x28),
+        ("plus", 0xBB),
+        ("=", 0xBB),
+        ("minus", 0xBD),
+        ("-", 0xBD),
+        ("browserback", 0xA6),
+        ("browserforward", 0xA7),
+        ("volumemute", 0xAD),
+        ("volumedown", 0xAE),
+        ("volumeup", 0xAF),
+        ("medianext", 0xB0),
+        ("mediaprev", 0xB1),
+        ("mediaplaypause", 0xB3),
+    ];
+
+    /// Small deterministic PRNG (LCG) so property loops need no dependency.
+    struct Lcg(u64);
+    impl Lcg {
+        fn next_u64(&mut self) -> u64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            self.0 >> 33
+        }
+        fn pick<'a, T>(&mut self, items: &'a [T]) -> &'a T {
+            &items[self.next_u64() as usize % items.len()]
+        }
+    }
+
+    fn vks(strokes: &[KeyStroke]) -> Vec<(u16, bool)> {
+        strokes.iter().map(|k| (k.vk.0, k.down)).collect()
+    }
+
     #[test]
     fn chord_presses_then_releases_in_reverse() {
         let s = parse_chord("Ctrl+Win+Left").unwrap();
-        let codes: Vec<(u16, bool)> = s.iter().map(|k| (k.vk.0, k.down)).collect();
         assert_eq!(
-            codes,
+            vks(&s),
             vec![
                 (0x11, true),
                 (0x5B, true),
@@ -102,11 +226,74 @@ mod tests {
     }
 
     #[test]
+    fn single_key_chord_is_one_press_and_release() {
+        assert_eq!(
+            vks(&parse_chord("Win").unwrap()),
+            vec![(0x5B, true), (0x5B, false)]
+        );
+    }
+
+    #[test]
     fn letters_digits_and_function_keys() {
         assert_eq!(vk_from_name("d"), Some(VirtualKey(b'D' as u16)));
         assert_eq!(vk_from_name("7"), Some(VirtualKey(b'7' as u16)));
         assert_eq!(vk_from_name("F12"), Some(VirtualKey(0x7B)));
         assert_eq!(vk_from_name("F25"), None);
+    }
+
+    #[test]
+    fn function_key_range_is_f1_to_f24_exactly() {
+        assert_eq!(vk_from_name("f1"), Some(VirtualKey(0x70)));
+        assert_eq!(vk_from_name("f24"), Some(VirtualKey(0x87)));
+        assert_eq!(vk_from_name("f0"), None);
+        assert_eq!(
+            vk_from_name("f"),
+            Some(VirtualKey(b'F' as u16)),
+            "bare f is the letter key"
+        );
+        assert_eq!(
+            vk_from_name("f99999999999999999999"),
+            None,
+            "overflowing number is rejected"
+        );
+        assert_eq!(vk_from_name("f1x"), None);
+    }
+
+    #[test]
+    fn every_name_maps_to_its_vk_in_every_case_and_with_padding() {
+        for &(name, vk) in NAMES {
+            let upper = name.to_ascii_uppercase();
+            let mixed: String = name
+                .char_indices()
+                .map(|(i, c)| {
+                    if i % 2 == 0 {
+                        c.to_ascii_uppercase()
+                    } else {
+                        c
+                    }
+                })
+                .collect();
+            for variant in [name.to_string(), upper, mixed, format!("  {name}\t")] {
+                assert_eq!(
+                    vk_from_name(&variant),
+                    Some(VirtualKey(vk)),
+                    "variant {variant:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn chord_parsing_is_case_and_whitespace_insensitive() {
+        let canonical = parse_chord("Ctrl+Win+Left").unwrap();
+        for chord in [
+            "ctrl+win+left",
+            "CTRL+WIN+LEFT",
+            "  Ctrl +Win+ Left  ",
+            "\tCtrl\t+\tWin+Left ",
+        ] {
+            assert_eq!(parse_chord(chord), Ok(canonical.clone()), "chord {chord:?}");
+        }
     }
 
     #[test]
@@ -121,9 +308,175 @@ mod tests {
     #[test]
     fn errors() {
         assert_eq!(parse_chord(" + "), Err(ChordError::Empty));
+        assert_eq!(parse_chord(""), Err(ChordError::Empty));
+        assert_eq!(parse_chord("   "), Err(ChordError::Empty));
         assert_eq!(
             parse_chord("Ctrl+Nope"),
             Err(ChordError::UnknownKey("Nope".into()))
         );
+    }
+
+    #[test]
+    fn empty_segment_is_an_error_not_silently_dropped() {
+        // Silently ignoring these would turn "Ctrl++" into a bare Ctrl press.
+        assert_eq!(parse_chord("Ctrl+"), Err(ChordError::EmptyKey));
+        assert_eq!(parse_chord("+Ctrl"), Err(ChordError::EmptyKey));
+        assert_eq!(parse_chord("Ctrl++"), Err(ChordError::EmptyKey));
+        assert_eq!(parse_chord("Ctrl+ +T"), Err(ChordError::EmptyKey));
+    }
+
+    #[test]
+    fn plus_and_minus_keys_are_spelled_by_name() {
+        assert_eq!(vks(&parse_chord("Ctrl+Plus").unwrap())[1], (0xBB, true));
+        assert_eq!(vks(&parse_chord("Ctrl+Minus").unwrap())[1], (0xBD, true));
+        assert_eq!(vks(&parse_chord("Ctrl+=").unwrap())[1], (0xBB, true));
+        assert!(matches!(
+            parse_chord("+"),
+            Err(ChordError::Empty | ChordError::EmptyKey)
+        ));
+    }
+
+    #[test]
+    fn unknown_key_error_reports_the_trimmed_name() {
+        assert_eq!(
+            parse_chord("Ctrl+ Nope "),
+            Err(ChordError::UnknownKey("Nope".into()))
+        );
+        assert_eq!(
+            parse_chord("Sh ift"),
+            Err(ChordError::UnknownKey("Sh ift".into()))
+        );
+    }
+
+    #[test]
+    fn repeated_keys_are_pressed_once() {
+        assert_eq!(
+            vks(&parse_chord("Ctrl+Ctrl+T").unwrap()),
+            vec![(0x11, true), (0x54, true), (0x54, false), (0x11, false)]
+        );
+        assert_eq!(parse_chord("win+WIN").unwrap().len(), 2);
+    }
+
+    #[test]
+    fn format_chord_uses_canonical_names() {
+        let keys = [VirtualKey(0x11), VirtualKey(0x5B), VirtualKey(0x25)];
+        assert_eq!(format_chord(&keys).as_deref(), Some("Ctrl+Win+Left"));
+        assert_eq!(
+            format_chord(&[VirtualKey(0x46), VirtualKey(0x7B)]).as_deref(),
+            Some("F+F12")
+        );
+        assert_eq!(format_chord(&[VirtualKey(0xBB)]).as_deref(), Some("Plus"));
+    }
+
+    #[test]
+    fn format_chord_rejects_empty_and_unnamed_keys() {
+        assert_eq!(format_chord(&[]), None);
+        assert_eq!(format_chord(&[VirtualKey(0x11), VirtualKey(0x01)]), None);
+        assert_eq!(format_chord(&[VirtualKey(0x88)]), None, "F25 has no name");
+    }
+
+    #[test]
+    fn canonical_name_is_the_inverse_of_vk_from_name_for_every_vk() {
+        // Exhaustive over all 16-bit codes: a name exists iff it round-trips.
+        for code in 0..=u16::MAX {
+            if let Some(name) = canonical_name(code) {
+                assert_eq!(
+                    vk_from_name(&name),
+                    Some(VirtualKey(code)),
+                    "vk {code:#x} name {name}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn format_then_parse_round_trips_every_named_key() {
+        for code in 0..=u16::MAX {
+            if canonical_name(code).is_some() {
+                let chord = format_chord(&[VirtualKey(code)]).unwrap();
+                let strokes = parse_chord(&chord).unwrap();
+                assert_eq!(
+                    vks(&strokes),
+                    vec![(code, true), (code, false)],
+                    "chord {chord}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn parse_then_format_round_trips_random_chords() {
+        let mut rng = Lcg(0x5EED);
+        let pool: Vec<&str> = NAMES
+            .iter()
+            .map(|(n, _)| *n)
+            .filter(|n| *n != "=" && *n != "-")
+            .collect();
+        for _ in 0..2000 {
+            let count = 1 + rng.next_u64() as usize % 4;
+            let chord: Vec<String> = (0..count)
+                .map(|_| {
+                    let pad = [" ", "", "\t"][rng.next_u64() as usize % 3];
+                    format!("{pad}{}{pad}", rng.pick(&pool))
+                })
+                .collect();
+            let chord = chord.join("+");
+            let strokes = parse_chord(&chord).unwrap_or_else(|e| panic!("{chord:?}: {e}"));
+            let downs: Vec<VirtualKey> = strokes.iter().filter(|k| k.down).map(|k| k.vk).collect();
+            let text = format_chord(&downs).expect("parsed keys always have names");
+            assert_eq!(
+                parse_chord(&text),
+                Ok(strokes),
+                "round trip of {chord:?} via {text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn random_chords_always_release_in_reverse_order() {
+        let mut rng = Lcg(42);
+        let pool: Vec<&str> = NAMES.iter().map(|(n, _)| *n).collect();
+        for _ in 0..2000 {
+            let count = 1 + rng.next_u64() as usize % 5;
+            let chord: Vec<&str> = (0..count).map(|_| *rng.pick(&pool)).collect();
+            let strokes = parse_chord(&chord.join("+")).unwrap();
+            let n = strokes.len() / 2;
+            assert_eq!(strokes.len() % 2, 0);
+            for i in 0..n {
+                assert!(strokes[i].down, "press phase");
+                assert!(!strokes[strokes.len() - 1 - i].down, "release phase");
+                assert_eq!(
+                    strokes[i].vk,
+                    strokes[strokes.len() - 1 - i].vk,
+                    "reverse order"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn arbitrary_input_never_panics_and_errors_are_consistent() {
+        // Fuzz-style: random strings over an alphabet of separators, letters, digits and junk.
+        let alphabet: Vec<char> = "+ \tctrlFf0123456789aZ=-é\u{0}€".chars().collect();
+        let mut rng = Lcg(7);
+        for _ in 0..5000 {
+            let len = rng.next_u64() as usize % 12;
+            let s: String = (0..len).map(|_| *rng.pick(&alphabet)).collect();
+            match parse_chord(&s) {
+                Ok(strokes) => {
+                    assert!(!strokes.is_empty());
+                    assert_eq!(strokes.len() % 2, 0);
+                    let downs: Vec<VirtualKey> =
+                        strokes.iter().filter(|k| k.down).map(|k| k.vk).collect();
+                    let text = format_chord(&downs).expect("parsed keys have names");
+                    assert_eq!(parse_chord(&text), Ok(strokes), "input {s:?}");
+                }
+                Err(ChordError::UnknownKey(k)) => {
+                    assert!(!k.trim().is_empty() && vk_from_name(&k).is_none())
+                }
+                Err(ChordError::Empty) => assert!(s.chars().all(|c| c == '+' || c.is_whitespace())),
+                Err(ChordError::EmptyKey) => assert!(s.contains('+')),
+            }
+        }
     }
 }
