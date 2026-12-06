@@ -85,7 +85,7 @@ impl Rng {
 
 /// One thing that happens to the pipeline, in order.
 enum Step {
-    Report(RawReport),
+    Report(Box<RawReport>),
     AssemblerTick(Micros),
     EngineTick(Micros),
     /// Device loss: the assembler and the engine both forget everything.
@@ -230,7 +230,7 @@ fn gen_steps(rng: &mut Rng) -> Vec<Step> {
         let step = match rng.below(100) {
             0..=79 => {
                 let hand = smooth.then_some(&mut hand);
-                Step::Report(gen_report(rng, now, &mut scan, hand))
+                Step::Report(Box::new(gen_report(rng, now, &mut scan, hand)))
             }
             80..=84 => Step::AssemblerTick(Micros(next_time(rng, now))),
             85..=93 => Step::EngineTick(Micros(next_time(rng, now))),
