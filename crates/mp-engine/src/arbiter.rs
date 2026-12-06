@@ -46,7 +46,8 @@ impl Arbiter {
 
     /// Feed one touch frame. Rules (GESTURE_ENGINE.md §5):
     /// - An owner receives every frame. It ends by returning `End` or `Fail`. If the finger count
-    ///   is one it does not accept (`accepts_count`), it is cancelled.
+    ///   is one it does not accept (`accepts_count`), it is fed that frame first, so it can end
+    ///   gracefully, and cancelled only if it still owns the touch afterwards.
     /// - With no owner, every recognizer is fed. Among `Begin` proposals the highest priority wins,
     ///   with the lower `RecognizerId` breaking ties. The other recognizers are reset.
     /// - A `Begin` containing a `Discrete` event is one-shot: it ends at once and starts a
@@ -180,7 +181,9 @@ impl Arbiter {
             self.recognizers[w].reset();
             self.owner = None;
             if cfg.cooldown > Micros::ZERO {
-                self.cooldown = Some((self.count, now + cfg.cooldown));
+                // Saturating: `now` comes from device timestamps and must not overflow.
+                let until = Micros(now.0.saturating_add(cfg.cooldown.0));
+                self.cooldown = Some((self.count, until));
             }
         } else {
             self.owner = Some(w);
@@ -944,5 +947,70 @@ mod tests {
         assert_eq!(arb.owner, None);
         assert_eq!(arb.cooldown, None);
         assert_eq!(calls(&ha), vec!["update"; 5]);
+    }
+
+    #[test]
+    fn tick_discrete_begin_is_suppressed_during_cooldown_of_same_count() {
+        let mut cfg = cfg();
+        cfg.cooldown = Micros::from_ms(350);
+        let (a, ha) = Fake::boxed(RecognizerId::Tap, 40, any_count);
+        let (mut arb, _) = arbiter(vec![(a, ha.clone())]);
+        script(
+            &ha,
+            vec![
+                Proposal::Begin(vec![discrete(10)]),
+                Proposal::Begin(vec![discrete(100)]),
+            ],
+        );
+        let mut out = Vec::new();
+        arb.update(&touch(10, 2), &cfg, &mut out);
+        set_deadline(&ha, Some(Micros::from_ms(100)));
+        arb.tick(Micros::from_ms(100), &cfg, &mut out);
+        assert_eq!(
+            out,
+            vec![discrete(10)],
+            "the tick's discrete begin is dropped"
+        );
+        assert_eq!(arb.owner, None);
+        let c = calls(&ha);
+        assert_eq!(
+            &c[c.len() - 2..],
+            &["tick", "reset"],
+            "suppressed begin is reset"
+        );
+    }
+
+    #[test]
+    fn cooldown_end_saturates_instead_of_overflowing() {
+        let mut cfg = cfg();
+        cfg.cooldown = Micros::from_ms(350);
+        let (a, ha) = Fake::boxed(RecognizerId::Swipe, 60, any_count);
+        let (mut arb, _) = arbiter(vec![(a, ha.clone())]);
+        script(&ha, vec![Proposal::Begin(vec![discrete(0)])]);
+        let s = TouchState {
+            t: Micros(u64::MAX - 1),
+            count: 4,
+            ..TouchState::default()
+        };
+        let mut out = Vec::new();
+        arb.update(&s, &cfg, &mut out);
+        assert_eq!(arb.cooldown, Some((4, Micros(u64::MAX))));
+    }
+
+    #[test]
+    fn rebuild_cancels_owner_and_installs_recognizers_for_new_config() {
+        let cfg = cfg();
+        let (a, ha) = Fake::boxed(RecognizerId::ThreeFingerDrag, 75, any_count);
+        let (mut arb, _) = arbiter(vec![(a, ha.clone())]);
+        script(&ha, vec![Proposal::Begin(vec![ev(1, Phase::Begin)])]);
+        let mut out = Vec::new();
+        arb.update(&touch(1, 3), &cfg, &mut out);
+        arb.cooldown = Some((3, Micros::from_ms(400)));
+        out.clear();
+        arb.rebuild(&cfg, Micros::from_ms(5), &mut out);
+        assert_eq!(out, vec![ev(0, Phase::Cancel)]);
+        assert_eq!(arb.owner, None);
+        assert_eq!(arb.cooldown, None);
+        assert_eq!(arb.recognizer_count(), recognizers::build(&cfg).len());
     }
 }

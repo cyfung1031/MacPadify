@@ -94,7 +94,7 @@ impl TouchState {
 #[derive(Debug, Clone, Copy)]
 struct Slot {
     c: TrackedContact,
-    /// Set once this frame has been folded in; a second occurrence of the same id is dropped.
+    /// Reported in the current frame. Slots still unset after pass 1 vanished without a lift.
     seen: bool,
     /// Counted as a touching finger at the end of the previous frame.
     was_counted: bool,
@@ -161,7 +161,12 @@ impl ContactTracker {
         }
 
         // Pass 1: fold in reported contacts.
-        for contact in frame.contacts.iter() {
+        for (idx, contact) in frame.contacts.iter().enumerate() {
+            // The first occurrence of an id wins, even when it is dropped below. Frames hold at
+            // most MAX_CONTACTS entries, so this quadratic scan is cheap and allocation-free.
+            if frame.contacts[..idx].iter().any(|c| c.id == contact.id) {
+                continue;
+            }
             let palm = cfg.palm_rejection != PalmRejection::Off
                 && (!contact.confidence || oversized(contact.size));
             let class = if palm {
@@ -175,9 +180,6 @@ impl ContactTracker {
             match self.slots.iter().position(|s| s.c.id == contact.id) {
                 Some(i) => {
                     let s = &mut self.slots[i];
-                    if s.seen {
-                        continue;
-                    }
                     s.seen = true;
                     s.c.class = class;
                     let reanchor = !palm && !s.was_counted;
@@ -1135,5 +1137,144 @@ mod tests {
         let s = tr.update(&frame(48, &[mv(1, 10.5, 10.0), mv(2, 34.0, 10.0)]), &cfg);
         assert!(find(s, 2).settled);
         approx_v(s.longest_settled_delta(), Vec2::new(4.0, 0.0));
+    }
+
+    #[test]
+    fn duplicate_id_first_occurrence_wins_even_when_it_is_dropped() {
+        let cfg = cfg();
+        let mut tr = ContactTracker::new();
+        // The first id 4 has a corrupt position and is dropped. The second must not revive it.
+        let s = tr.update(
+            &frame(0, &[down(4, 1.0e7, 10.0), down(4, 10.0, 10.0)]),
+            &cfg,
+        );
+        assert!(
+            s.contacts.is_empty(),
+            "a dropped first occurrence still claims its id"
+        );
+        assert_eq!(s.count, 0);
+        // An Up followed by a Down for an unknown id in one frame: the Up wins.
+        let s = tr.update(&frame(8, &[up(5, 10.0, 10.0), down(5, 20.0, 20.0)]), &cfg);
+        assert!(
+            s.contacts.is_empty(),
+            "the Up is the first occurrence, so nothing is created"
+        );
+        assert_eq!(s.count, 0);
+    }
+
+    #[test]
+    fn thumb_is_the_lowest_non_palm_contact_even_when_a_palm_is_lower() {
+        let cfg = cfg();
+        let mut tr = ContactTracker::new();
+        let palm = Contact {
+            confidence: false,
+            ..down(5, 90.0, 64.0)
+        };
+        let s = tr.update(
+            &frame(
+                0,
+                &[
+                    down(1, 10.0, 20.0),
+                    down(2, 30.0, 30.0),
+                    down(3, 50.0, 40.0),
+                    down(4, 70.0, 60.0),
+                    palm,
+                ],
+            ),
+            &cfg,
+        );
+        assert_eq!(s.count, 4);
+        assert_eq!(
+            find(s, 4).class,
+            ContactClass::Thumb,
+            "the palm at y = 64 mm must not shadow the lowest finger"
+        );
+    }
+
+    #[test]
+    fn thumb_class_is_recomputed_every_frame() {
+        let cfg = cfg();
+        let mut tr = ContactTracker::new();
+        tr.update(
+            &frame(
+                0,
+                &[
+                    down(1, 10.0, 20.0),
+                    down(2, 30.0, 30.0),
+                    down(3, 50.0, 40.0),
+                    down(4, 70.0, 60.0),
+                ],
+            ),
+            &cfg,
+        );
+        let s = tr.update(
+            &frame(
+                8,
+                &[
+                    mv(1, 10.0, 20.0),
+                    mv(2, 30.0, 30.0),
+                    mv(3, 50.0, 40.0),
+                    mv(4, 70.0, 60.0),
+                ],
+            ),
+            &cfg,
+        );
+        assert_eq!(
+            find(s, 4).class,
+            ContactClass::Thumb,
+            "four contacts: resting thumb"
+        );
+        // Finger 3 lifts. Three contacts remain and the still lowest one does not qualify.
+        let s = tr.update(
+            &frame(
+                16,
+                &[
+                    up(3, 50.0, 40.0),
+                    mv(1, 10.0, 20.0),
+                    mv(2, 30.0, 30.0),
+                    mv(4, 70.0, 60.0),
+                ],
+            ),
+            &cfg,
+        );
+        assert_eq!(s.count, 3);
+        assert_eq!(find(s, 4).class, ContactClass::Finger);
+    }
+
+    #[test]
+    fn huge_timestamp_gap_keeps_velocity_finite() {
+        let cfg = cfg();
+        let mut tr = ContactTracker::new();
+        tr.update(&frame_us(0, &[down(1, 0.0, 0.0)]), &cfg);
+        let s = tr.update(&frame_us(u64::MAX, &[mv(1, 1.0, 0.0)]), &cfg);
+        assert_eq!(s.dt, Micros(u64::MAX));
+        let v = find(s, 1).velocity;
+        assert!(v.x.is_finite() && v.y.is_finite());
+        assert!(
+            v.x >= 0.0 && v.x < 1e-6,
+            "a 1 mm move over an enormous gap is effectively stationary, got {}",
+            v.x
+        );
+    }
+
+    #[test]
+    fn lifting_palm_is_not_a_finger_membership_change() {
+        let cfg = cfg();
+        let mut tr = ContactTracker::new();
+        let palm = Contact {
+            confidence: false,
+            ..down(2, 60.0, 50.0)
+        };
+        tr.update(&frame(0, &[down(1, 10.0, 10.0), palm]), &cfg);
+        let palm_up = Contact {
+            confidence: false,
+            ..up(2, 60.0, 50.0)
+        };
+        let s = tr.update(&frame(8, &[mv(1, 10.0, 10.0), palm_up]), &cfg);
+        assert_eq!(s.count, 1);
+        assert!(
+            !s.ids_changed,
+            "a palm lifting does not change the finger set"
+        );
     }
 }
