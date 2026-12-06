@@ -1067,6 +1067,16 @@ mod tests {
     }
 
     #[test]
+    fn gap_equal_to_the_200_ms_silence_resets_the_scan_base() {
+        // Exactly the silence is a silence: the base is dropped and the report takes host time.
+        // Decoding the same 16-bit step as a scan delta would give 199 ms instead.
+        let mut a = FrameAssembler::new(DeviceInfo::mock(), Micros::from_ms(200));
+        feed(&mut a, &scanned(0, 65_000, Some(1), &[rc(0, 1, 1)]));
+        let out = feed(&mut a, &scanned(200_000, 1_454, Some(1), &[rc(0, 1, 1)]));
+        assert_eq!(out.last().unwrap().t, Micros::from_ms(200));
+    }
+
+    #[test]
     fn frame_times_never_decrease_when_host_time_goes_backwards() {
         let mut a = asm();
         feed(&mut a, &report(10, Some(1), &[rc(0, 1, 1)]));

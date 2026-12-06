@@ -496,6 +496,31 @@ mod tests {
     }
 
     #[test]
+    fn finger_settle_zero_on_disk_loads_as_the_minimum_and_keeps_other_keys_on_save() {
+        // A file written before the lower bound existed: 0 is clamped in memory, and the next
+        // save writes the clamped value while keeping every other known and unknown key.
+        let (dir, store) = fixture("settlemin");
+        write_raw(
+            &store,
+            "version = 1\nfuture_top = 1\n[general]\nenabled = false\n[point_click]\ntracking_speed = 0.25\n[advanced]\nfinger_settle_ms = 0\n",
+        );
+        let (s, w) = store.load();
+        assert_eq!(s.advanced.finger_settle_ms, 20);
+        assert!(!s.general.enabled);
+        assert!(w.is_empty(), "{w:?}");
+        store.save(&s).unwrap();
+        let (back, w) = store.load();
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(back.advanced.finger_settle_ms, 20);
+        assert!(!back.general.enabled);
+        assert_eq!(back.point_click.tracking_speed, 0.25);
+        let text = fs::read_to_string(store.path()).unwrap();
+        assert!(text.contains("future_top = 1"), "{text}");
+        assert!(text.contains("finger_settle_ms = 20"), "{text}");
+        cleanup(dir);
+    }
+
+    #[test]
     fn conflicts_on_disk_are_resolved_and_reported() {
         let (dir, store) = fixture("conflict");
         // Drag off, so rule 1 (three-finger drag) does not run first and hide rule 2.

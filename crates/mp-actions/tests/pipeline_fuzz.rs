@@ -381,13 +381,22 @@ fn assert_frame_finite(label: &str, frame: &Frame) {
     }
 }
 
+/// Every float in an event must be finite. The match has no catch-all, so a new variant that
+/// carries a float fails to compile here until it is checked.
 fn assert_event_finite(label: &str, ev: &GestureEvent) {
     let finite = match ev.kind {
         GestureKind::PointerMove { delta }
         | GestureKind::Scroll { delta, .. }
         | GestureKind::Drag { delta } => delta.x.is_finite() && delta.y.is_finite(),
         GestureKind::Pinch { scale } => scale.is_finite(),
-        _ => true,
+        GestureKind::Tap { .. }
+        | GestureKind::DoubleTap { .. }
+        | GestureKind::Click { .. }
+        | GestureKind::PageSwipe { .. }
+        | GestureKind::Rotate { .. }
+        | GestureKind::Swipe { .. }
+        | GestureKind::EdgeSwipeFromRight
+        | GestureKind::ThumbPinch { .. } => true,
     };
     assert!(finite, "{label}: non-finite engine output {ev:?}");
 }
