@@ -10,8 +10,8 @@ use mp_config::{normalize, KeyChord, Paths, Settings, SettingsStore, SystemPlan,
 use mp_core::{DeviceInfo, OutputCommand};
 use mp_ipc::{AgentState, AgentStatus, AgentToUi, Capabilities, UiToAgent, PROTOCOL_VERSION};
 use mp_platform::{
-    Autostart, AutostartMode, Elevation, Hotkeys, Platform, SingleInstance, SuppressPolicy, Suppressor,
-    SystemTouchpad, Tray, TrayCommand,
+    Autostart, AutostartMode, Elevation, Hotkeys, Platform, SingleInstance, SuppressPolicy,
+    Suppressor, SystemTouchpad, Tray, TrayCommand,
 };
 
 use crate::engine_thread::EngineThread;
@@ -95,7 +95,10 @@ impl App {
             log::error!("cannot load settings ({e}); using defaults");
             let mut s = Settings::default();
             let mut w = normalize(&mut s);
-            w.push(Warning { key: "general".into(), message_id: "warn-settings-unwritable".into() });
+            w.push(Warning {
+                key: "general".into(),
+                message_id: "warn-settings-unwritable".into(),
+            });
             (s, w)
         });
         let settings = Arc::new(settings);
@@ -120,8 +123,15 @@ impl App {
         let (in_tx, in_rx) = bounded(256);
         let input_handle = input.start(in_tx).map_err(|e| e.to_string())?;
         let (ctl_tx, ctl_rx) = unbounded();
-        let engine_thread =
-            EngineThread::spawn(settings.clone(), in_rx, ctl_rx, out_tx, agent_tx.clone(), foreground, displays);
+        let engine_thread = EngineThread::spawn(
+            settings.clone(),
+            in_rx,
+            ctl_rx,
+            out_tx,
+            agent_tx.clone(),
+            foreground,
+            displays,
+        );
 
         // ipc + tray
         crate::ipc_server::spawn(agent_tx.clone()).map_err(|e| format!("ipc: {e}"))?;
@@ -138,7 +148,11 @@ impl App {
 
         let capabilities = system_touchpad
             .capabilities()
-            .map(|c| Capabilities { haptics: c.haptics, click_force: c.click_force, live_system_settings: c.live_apply })
+            .map(|c| Capabilities {
+                haptics: c.haptics,
+                click_force: c.click_force,
+                live_system_settings: c.live_apply,
+            })
             .unwrap_or_default();
         let status = AgentStatus {
             paused: !settings.general.enabled,
@@ -200,7 +214,15 @@ impl App {
     fn on_msg(&mut self, msg: AgentMsg) -> bool {
         match msg {
             AgentMsg::ClientConnected { client, tx } => {
-                self.clients.insert(client, Client { tx, window: false, frames: false, gestures: false });
+                self.clients.insert(
+                    client,
+                    Client {
+                        tx,
+                        window: false,
+                        frames: false,
+                        gestures: false,
+                    },
+                );
             }
             AgentMsg::ClientGone { client } => {
                 self.clients.remove(&client);
@@ -211,17 +233,28 @@ impl App {
             AgentMsg::Devices(devices) => {
                 self.status.touchpad_present = !devices.is_empty();
                 self.devices = devices.clone();
-                self.broadcast(|_| Some(AgentToUi::Devices { devices: devices.clone() }));
+                self.broadcast(|_| {
+                    Some(AgentToUi::Devices {
+                        devices: devices.clone(),
+                    })
+                });
                 self.broadcast_status();
             }
-            AgentMsg::Frame(frame) => {
-                self.broadcast(|c| c.frames.then(|| AgentToUi::Frame { frame: frame.clone() }))
-            }
-            AgentMsg::Gesture(entry) => {
-                self.broadcast(|c| c.gestures.then(|| AgentToUi::Gesture { entry: entry.clone() }))
-            }
+            AgentMsg::Frame(frame) => self.broadcast(|c| {
+                c.frames.then(|| AgentToUi::Frame {
+                    frame: frame.clone(),
+                })
+            }),
+            AgentMsg::Gesture(entry) => self.broadcast(|c| {
+                c.gestures.then(|| AgentToUi::Gesture {
+                    entry: entry.clone(),
+                })
+            }),
             AgentMsg::EnginePanicked(detail) => self.broadcast(|_| {
-                Some(AgentToUi::Error { message_id: "err-engine-recovered".into(), detail: detail.clone() })
+                Some(AgentToUi::Error {
+                    message_id: "err-engine-recovered".into(),
+                    detail: detail.clone(),
+                })
             }),
         }
         true
@@ -249,9 +282,15 @@ impl App {
                     c.window = true;
                 }
                 let reply = if protocol == PROTOCOL_VERSION {
-                    AgentToUi::Welcome { protocol: PROTOCOL_VERSION, state: Box::new(self.state()) }
+                    AgentToUi::Welcome {
+                        protocol: PROTOCOL_VERSION,
+                        state: Box::new(self.state()),
+                    }
                 } else {
-                    AgentToUi::Error { message_id: "err-protocol-mismatch".into(), detail: format!("agent {PROTOCOL_VERSION}, ui {protocol}") }
+                    AgentToUi::Error {
+                        message_id: "err-protocol-mismatch".into(),
+                        detail: format!("agent {PROTOCOL_VERSION}, ui {protocol}"),
+                    }
                 };
                 self.send(client, reply);
             }
@@ -268,17 +307,35 @@ impl App {
                 }
                 self.update_tees();
             }
-            UiToAgent::SetSandbox { enabled, perform_system_actions } => {
-                let _ = self.engine.send(EngineCtl::Sandbox { enabled, perform_system_actions });
+            UiToAgent::SetSandbox {
+                enabled,
+                perform_system_actions,
+            } => {
+                let _ = self.engine.send(EngineCtl::Sandbox {
+                    enabled,
+                    perform_system_actions,
+                });
             }
             UiToAgent::SetPaused { paused } => self.set_paused(paused),
             UiToAgent::SetWorkWithAdminApps { enabled } => {
-                let arg = if enabled { "--apply-elevation=on" } else { "--apply-elevation=off" };
+                let arg = if enabled {
+                    "--apply-elevation=on"
+                } else {
+                    "--apply-elevation=off"
+                };
                 if let Err(e) = self.elevation.relaunch_elevated(&[arg]) {
-                    self.send(client, AgentToUi::Error { message_id: "err-elevation".into(), detail: e.to_string() });
+                    self.send(
+                        client,
+                        AgentToUi::Error {
+                            message_id: "err-elevation".into(),
+                            detail: e.to_string(),
+                        },
+                    );
                 }
             }
-            UiToAgent::Record { .. } => self.not_yet(client, "[P2] recording raw reports to .mprec"),
+            UiToAgent::Record { .. } => {
+                self.not_yet(client, "[P2] recording raw reports to .mprec")
+            }
             UiToAgent::OpenLogsFolder => self.not_yet(client, "[P2] open logs folder"),
             UiToAgent::OpenSettings => self.open_settings(),
             UiToAgent::Quit => return false,
@@ -288,7 +345,12 @@ impl App {
 
     /// One settings window per session: focus the open one, else start one.
     fn open_settings(&mut self) {
-        let windows: Vec<ClientId> = self.clients.iter().filter(|(_, c)| c.window).map(|(id, _)| *id).collect();
+        let windows: Vec<ClientId> = self
+            .clients
+            .iter()
+            .filter(|(_, c)| c.window)
+            .map(|(id, _)| *id)
+            .collect();
         if windows.is_empty() {
             crate::launch_settings_ui();
         }
@@ -305,7 +367,12 @@ impl App {
         self.apply_side_effects();
         let settings = Box::new((*self.settings).clone());
         let warnings = self.warnings.clone();
-        self.broadcast(|_| Some(AgentToUi::SettingsApplied { settings: settings.clone(), warnings: warnings.clone() }));
+        self.broadcast(|_| {
+            Some(AgentToUi::SettingsApplied {
+                settings: settings.clone(),
+                warnings: warnings.clone(),
+            })
+        });
     }
 
     fn flush_save(&mut self) {
@@ -315,7 +382,12 @@ impl App {
         if let Err(e) = self.store.save(&self.settings) {
             log::error!("saving settings failed: {e}");
             let detail = e.to_string();
-            self.broadcast(|_| Some(AgentToUi::Error { message_id: "err-settings-save".into(), detail: detail.clone() }));
+            self.broadcast(|_| {
+                Some(AgentToUi::Error {
+                    message_id: "err-settings-save".into(),
+                    detail: detail.clone(),
+                })
+            });
         }
     }
 
@@ -339,11 +411,16 @@ impl App {
         let changed = |f: fn(&Applied, &Applied) -> bool| prev.as_ref().is_none_or(|p| f(p, &want));
 
         if changed(|p, w| p.plan != w.plan) {
-            if let Err(e) = self.originals.apply_plan(self.system_touchpad.as_mut(), &want.plan) {
+            if let Err(e) = self
+                .originals
+                .apply_plan(self.system_touchpad.as_mut(), &want.plan)
+            {
                 log::warn!("applying Windows touchpad settings failed: {e}");
             }
         }
-        if changed(|p, w| p.autostart != w.autostart) && self.autostart.mode().ok() != Some(want.autostart) {
+        if changed(|p, w| p.autostart != w.autostart)
+            && self.autostart.mode().ok() != Some(want.autostart)
+        {
             if let Err(e) = self.autostart.set_mode(want.autostart) {
                 log::warn!("autostart: {e}");
             }
@@ -360,7 +437,9 @@ impl App {
         }
         if changed(|p, w| p.policy != w.policy) {
             if let Err(e) = self.suppressor.set_policy(want.policy) {
-                log::warn!("suppressor: {e} (falls back to Windows engines, SETTINGS_SPEC.md §9.5)");
+                log::warn!(
+                    "suppressor: {e} (falls back to Windows engines, SETTINGS_SPEC.md §9.5)"
+                );
             }
             self.status.hook_active = self.suppressor.is_active();
         }
@@ -426,12 +505,22 @@ impl App {
 
     fn broadcast_status(&mut self) {
         let status = self.status.clone();
-        self.broadcast(|_| Some(AgentToUi::Status { status: status.clone() }));
+        self.broadcast(|_| {
+            Some(AgentToUi::Status {
+                status: status.clone(),
+            })
+        });
     }
 
     fn not_yet(&mut self, client: ClientId, what: &str) {
         log::warn!("not implemented yet: {what}");
-        self.send(client, AgentToUi::Error { message_id: "err-not-implemented".into(), detail: what.into() });
+        self.send(
+            client,
+            AgentToUi::Error {
+                message_id: "err-not-implemented".into(),
+                detail: what.into(),
+            },
+        );
     }
 
     /// Persist, stop input, let the engine and output threads finish (the output thread's final

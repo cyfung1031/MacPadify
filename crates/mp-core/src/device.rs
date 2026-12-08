@@ -14,7 +14,10 @@ pub struct DeviceKey(pub String);
 
 impl DeviceKey {
     pub fn new(vendor_id: u16, product_id: u16, device_path: &str) -> Self {
-        DeviceKey(format!("{vendor_id:04x}:{product_id:04x}:{:016x}", fnv1a64(device_path.as_bytes())))
+        DeviceKey(format!(
+            "{vendor_id:04x}:{product_id:04x}:{:016x}",
+            fnv1a64(device_path.as_bytes())
+        ))
     }
 }
 
@@ -74,8 +77,16 @@ impl DeviceInfo {
             display_name: "Mock Touchpad".into(),
             vendor_id: 0,
             product_id: 1,
-            x: AxisInfo { logical_min: 0, logical_max: 1000, extent_mm: 100.0 },
-            y: AxisInfo { logical_min: 0, logical_max: 650, extent_mm: 65.0 },
+            x: AxisInfo {
+                logical_min: 0,
+                logical_max: 1000,
+                extent_mm: 100.0,
+            },
+            y: AxisInfo {
+                logical_min: 0,
+                logical_max: 650,
+                extent_mm: 65.0,
+            },
             size_is_guess: false,
             max_contacts: 5,
             reports_tip_switch: true,

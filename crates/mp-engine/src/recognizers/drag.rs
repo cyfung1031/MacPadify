@@ -12,10 +12,14 @@ use crate::tracker::TouchState;
 pub enum DragState {
     Idle,
     /// Three settled fingers down, accumulating travel toward `drag_start_mm`.
-    Arming { travel_mm: f32 },
+    Arming {
+        travel_mm: f32,
+    },
     Dragging,
     /// Fingers dropped below two; button stays down until `deadline`.
-    Releasing { deadline: Micros },
+    Releasing {
+        deadline: Micros,
+    },
 }
 
 pub struct ThreeFingerDragRecognizer {
@@ -26,7 +30,10 @@ pub struct ThreeFingerDragRecognizer {
 
 impl ThreeFingerDragRecognizer {
     pub fn new() -> Self {
-        ThreeFingerDragRecognizer { state: DragState::Idle, last_delta: Vec2::ZERO }
+        ThreeFingerDragRecognizer {
+            state: DragState::Idle,
+            last_delta: Vec2::ZERO,
+        }
     }
 
     pub fn state(&self) -> DragState {
@@ -34,7 +41,11 @@ impl ThreeFingerDragRecognizer {
     }
 
     fn event(t: Micros, phase: Phase, delta: Vec2) -> GestureEvent {
-        GestureEvent { t, phase, kind: GestureKind::Drag { delta } }
+        GestureEvent {
+            t,
+            phase,
+            kind: GestureKind::Drag { delta },
+        }
     }
 }
 
@@ -96,7 +107,10 @@ impl Recognizer for ThreeFingerDragRecognizer {
 
     /// Stuck-button guard: anything but Idle/Arming holds the button.
     fn cancel(&mut self, now: Micros) -> Vec<GestureEvent> {
-        let holding = matches!(self.state, DragState::Dragging | DragState::Releasing { .. });
+        let holding = matches!(
+            self.state,
+            DragState::Dragging | DragState::Releasing { .. }
+        );
         self.reset();
         if holding {
             vec![Self::event(now, Phase::Cancel, Vec2::ZERO)]
@@ -113,11 +127,18 @@ mod tests {
     #[test]
     fn release_deadline_ends_drag() {
         let mut r = ThreeFingerDragRecognizer::new();
-        r.state = DragState::Releasing { deadline: Micros(1000) };
-        let cfg = EngineConfig::compile(&mp_config::Settings::default(), &mp_core::DeviceInfo::mock());
+        r.state = DragState::Releasing {
+            deadline: Micros(1000),
+        };
+        let cfg = EngineConfig::compile(
+            &mp_config::Settings::default(),
+            &mp_core::DeviceInfo::mock(),
+        );
         assert_eq!(r.next_deadline(), Some(Micros(1000)));
         assert_eq!(r.tick(Micros(999), &cfg), Proposal::Idle);
-        assert!(matches!(r.tick(Micros(1000), &cfg), Proposal::End(ev) if ev[0].phase == Phase::End));
+        assert!(
+            matches!(r.tick(Micros(1000), &cfg), Proposal::End(ev) if ev[0].phase == Phase::End)
+        );
         assert_eq!(r.state(), DragState::Idle);
     }
 

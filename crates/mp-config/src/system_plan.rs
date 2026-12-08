@@ -54,19 +54,37 @@ impl SystemPlan {
         let macpadify_scroll = z.scroll_engine == Engine::Macpadify;
 
         m.insert(K::TapEnabled, on(p.tap_to_click));
-        m.insert(K::TapAndDragEnabled, on(matches!(s.dragging.style, DragStyle::DoubleTap | DragStyle::DoubleTapLock)));
-        m.insert(K::TwoFingerTapEnabled, on(p.secondary_click == SecondaryClick::TwoFinger));
-        m.insert(K::RightClickZoneEnabled, on(p.secondary_click == SecondaryClick::BottomRight));
+        m.insert(
+            K::TapAndDragEnabled,
+            on(matches!(
+                s.dragging.style,
+                DragStyle::DoubleTap | DragStyle::DoubleTapLock
+            )),
+        );
+        m.insert(
+            K::TwoFingerTapEnabled,
+            on(p.secondary_click == SecondaryClick::TwoFinger),
+        );
+        m.insert(
+            K::RightClickZoneEnabled,
+            on(p.secondary_click == SecondaryClick::BottomRight),
+        );
         m.insert(K::PanEnabled, on(!macpadify_scroll));
         m.insert(K::ZoomEnabled, on(z.zoom_in_out && !macpadify_scroll));
         // VERIFY on hardware: Windows' default ("down motion scrolls up") already matches macOS
         // natural scrolling, so natural = not reversed.
         m.insert(K::ScrollDirectionReversed, on(!z.natural_scrolling));
         m.insert(K::CursorSpeed, (p.tracking_speed * 20.0).round() as u32);
-        m.insert(K::AllowActiveWhenMousePresent, on(!p.ignore_when_mouse_present));
+        m.insert(
+            K::AllowActiveWhenMousePresent,
+            on(!p.ignore_when_mouse_present),
+        );
         // Haptic keys are skipped by the platform when the device lacks the capability.
         m.insert(K::FeedbackEnabled, on(p.force_click_haptics));
-        m.insert(K::FeedbackIntensity, (p.haptic_intensity * 100.0).round() as u32);
+        m.insert(
+            K::FeedbackIntensity,
+            (p.haptic_intensity * 100.0).round() as u32,
+        );
         m.insert(
             K::ClickForceSensitivity,
             match p.click_pressure {
@@ -83,10 +101,27 @@ impl SystemPlan {
             let none = crate::Action::None;
             let owns_three_motion = s.dragging.style == DragStyle::ThreeFinger
                 || choices.contains(&FingerChoice::Three)
-                || matches!(g.swipe_between_pages, PageSwipe::Three | PageSwipe::TwoOrThree)
-                || [&b.swipe_up_three, &b.swipe_down_three, &b.swipe_left_three, &b.swipe_right_three].iter().any(|a| **a != none);
+                || matches!(
+                    g.swipe_between_pages,
+                    PageSwipe::Three | PageSwipe::TwoOrThree
+                )
+                || [
+                    &b.swipe_up_three,
+                    &b.swipe_down_three,
+                    &b.swipe_left_three,
+                    &b.swipe_right_three,
+                ]
+                .iter()
+                .any(|a| **a != none);
             let owns_four_motion = choices.contains(&FingerChoice::Four)
-                || [&b.swipe_up_four, &b.swipe_down_four, &b.swipe_left_four, &b.swipe_right_four].iter().any(|a| **a != none);
+                || [
+                    &b.swipe_up_four,
+                    &b.swipe_down_four,
+                    &b.swipe_left_four,
+                    &b.swipe_right_four,
+                ]
+                .iter()
+                .any(|a| **a != none);
             let owns_three_tap = p.look_up == LookUp::ThreeFingerTap || b.tap_three != none;
             let owns_four_tap = b.tap_four != none;
             // 0 = Windows does nothing for that gesture; ownership-free keys stay untouched.
@@ -129,7 +164,9 @@ mod tests {
     fn unmanaged_or_disabled_leaves_ownership_keys_alone() {
         let mut s = Settings::default();
         s.general.manage_windows_gestures = false;
-        assert!(!SystemPlan::from_settings(&s).0.contains_key(&SystemTouchpadKey::ThreeFingerSlideEnabled));
+        assert!(!SystemPlan::from_settings(&s)
+            .0
+            .contains_key(&SystemTouchpadKey::ThreeFingerSlideEnabled));
         s.general.enabled = false;
         assert!(SystemPlan::from_settings(&s).0.is_empty());
     }

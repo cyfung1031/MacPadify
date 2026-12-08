@@ -89,7 +89,9 @@ impl EngineThread {
 
     fn run(&mut self, mut input: Receiver<InputEvent>, ctl: Receiver<EngineCtl>) {
         loop {
-            let wait = self.next_deadline().map(|d| Micros(d.0.saturating_sub(mp_platform::now().0)));
+            let wait = self
+                .next_deadline()
+                .map(|d| Micros(d.0.saturating_sub(mp_platform::now().0)));
             let precise = wait.is_some_and(|w| w < PRECISE_TIMER_HORIZON);
             if precise != self.precise_timers {
                 self.precise_timers = precise;
@@ -146,7 +148,10 @@ impl EngineThread {
                 let settle = cfg.settle;
                 self.devices.insert(
                     info.id,
-                    DevicePipeline { assembler: FrameAssembler::new(info.clone(), settle), engine: Engine::new(cfg) },
+                    DevicePipeline {
+                        assembler: FrameAssembler::new(info.clone(), settle),
+                        engine: Engine::new(cfg),
+                    },
                 );
                 self.infos.retain(|d| d.id != info.id);
                 self.infos.push(info);
@@ -165,7 +170,9 @@ impl EngineThread {
                 if self.paused || !self.device_enabled(report.device) {
                     return;
                 }
-                let Some(p) = self.devices.get_mut(&report.device) else { return };
+                let Some(p) = self.devices.get_mut(&report.device) else {
+                    return;
+                };
                 let mut frames = std::mem::take(&mut self.frames);
                 let mut events = std::mem::take(&mut self.events);
                 p.assembler.push(&report, &mut frames);
@@ -188,7 +195,9 @@ impl EngineThread {
 
     fn tee_frame(&mut self, f: &Frame) {
         let touching = f.touching().count();
-        let due = self.last_tee.is_none_or(|(t, n)| n != touching || f.t.0.saturating_sub(t.0) >= TEE_INTERVAL.0);
+        let due = self
+            .last_tee
+            .is_none_or(|(t, n)| n != touching || f.t.0.saturating_sub(t.0) >= TEE_INTERVAL.0);
         if due {
             self.last_tee = Some((f.t, touching));
             let _ = self.agent.send(AgentMsg::Frame(f.clone()));
@@ -196,8 +205,13 @@ impl EngineThread {
     }
 
     fn device_enabled(&self, id: DeviceId) -> bool {
-        let Some(info) = self.infos.iter().find(|d| d.id == id) else { return true };
-        self.settings.devices.get(&info.key).is_none_or(|o| o.enabled)
+        let Some(info) = self.infos.iter().find(|d| d.id == id) else {
+            return true;
+        };
+        self.settings
+            .devices
+            .get(&info.key)
+            .is_none_or(|o| o.enabled)
     }
 
     fn on_tick(&mut self, now: Micros) {
@@ -224,7 +238,8 @@ impl EngineThread {
                 let mut events = Vec::new();
                 for (id, p) in self.devices.iter_mut() {
                     if let Some(info) = self.infos.iter().find(|d| d.id == *id) {
-                        p.engine.set_config(EngineConfig::compile(&s, info), now, &mut events);
+                        p.engine
+                            .set_config(EngineConfig::compile(&s, info), now, &mut events);
                     }
                 }
                 self.dispatch(&events);
@@ -238,7 +253,10 @@ impl EngineThread {
                 self.paused = paused;
             }
             EngineCtl::Reset => self.reset_all(),
-            EngineCtl::Sandbox { enabled, perform_system_actions } => {
+            EngineCtl::Sandbox {
+                enabled,
+                perform_system_actions,
+            } => {
                 self.sandbox = enabled;
                 self.perform_system_actions = perform_system_actions;
             }
@@ -298,7 +316,13 @@ impl EngineThread {
         for info in &self.infos {
             let cfg = EngineConfig::compile(&self.settings, info);
             let settle = cfg.settle;
-            self.devices.insert(info.id, DevicePipeline { assembler: FrameAssembler::new(info.clone(), settle), engine: Engine::new(cfg) });
+            self.devices.insert(
+                info.id,
+                DevicePipeline {
+                    assembler: FrameAssembler::new(info.clone(), settle),
+                    engine: Engine::new(cfg),
+                },
+            );
         }
         self.mapper = ActionMapper::new(self.settings.clone());
         let _ = self.agent.send(AgentMsg::EnginePanicked(msg));

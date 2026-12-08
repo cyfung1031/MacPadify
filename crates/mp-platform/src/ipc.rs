@@ -23,7 +23,10 @@ mod unix {
     /// One endpoint per user (the dev loop has no sessions to separate).
     pub fn endpoint_name() -> String {
         let user = std::env::var("USER").unwrap_or_else(|_| "default".into());
-        std::env::temp_dir().join(format!("macpadify-{user}.sock")).to_string_lossy().into_owned()
+        std::env::temp_dir()
+            .join(format!("macpadify-{user}.sock"))
+            .to_string_lossy()
+            .into_owned()
     }
 
     impl Stream for UnixStream {
@@ -65,8 +68,19 @@ mod tests {
             read_message::<UiToAgent>(&mut s).unwrap()
         });
         let mut c = connect(&name).unwrap();
-        write_message(&mut c, &UiToAgent::Hello { protocol: PROTOCOL_VERSION }).unwrap();
-        assert_eq!(server.join().unwrap(), Some(UiToAgent::Hello { protocol: PROTOCOL_VERSION }));
+        write_message(
+            &mut c,
+            &UiToAgent::Hello {
+                protocol: PROTOCOL_VERSION,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            server.join().unwrap(),
+            Some(UiToAgent::Hello {
+                protocol: PROTOCOL_VERSION
+            })
+        );
         let _ = std::fs::remove_file(&name);
     }
 }

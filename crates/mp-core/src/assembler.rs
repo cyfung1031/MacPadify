@@ -76,12 +76,27 @@ mod tests {
     use crate::frame::RawContact;
 
     fn rc(id: u32, x: i32, y: i32) -> RawContact {
-        RawContact { id, x, y, tip: true, confidence: true, width: None, height: None }
+        RawContact {
+            id,
+            x,
+            y,
+            tip: true,
+            confidence: true,
+            width: None,
+            height: None,
+        }
     }
 
     fn report(t: u64, cc: Option<u32>, contacts: Vec<RawContact>) -> RawReport {
         let contacts = contacts.into_iter().collect();
-        RawReport { device: DeviceId(1), t: Micros(t), scan_time: None, contact_count: cc, contacts, button: false }
+        RawReport {
+            device: DeviceId(1),
+            t: Micros(t),
+            scan_time: None,
+            contact_count: cc,
+            contacts,
+            button: false,
+        }
     }
 
     #[test]
@@ -89,7 +104,10 @@ mod tests {
     fn parallel_report_emits_one_frame_in_mm() {
         let mut a = FrameAssembler::new(DeviceInfo::mock(), Micros::from_ms(40));
         let mut out = Vec::new();
-        a.push(&report(0, Some(2), vec![rc(0, 100, 65), rc(1, 500, 325)]), &mut out);
+        a.push(
+            &report(0, Some(2), vec![rc(0, 100, 65), rc(1, 500, 325)]),
+            &mut out,
+        );
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].contacts.len(), 2);
         assert!((out[0].contacts[0].pos.x - 10.0).abs() < 1e-3);
@@ -101,7 +119,10 @@ mod tests {
     fn hybrid_reports_are_stitched() {
         let mut a = FrameAssembler::new(DeviceInfo::mock(), Micros::from_ms(40));
         let mut out = Vec::new();
-        a.push(&report(0, Some(3), vec![rc(0, 1, 1), rc(1, 2, 2)]), &mut out);
+        a.push(
+            &report(0, Some(3), vec![rc(0, 1, 1), rc(1, 2, 2)]),
+            &mut out,
+        );
         assert!(out.is_empty());
         a.push(&report(10, Some(0), vec![rc(2, 3, 3)]), &mut out);
         assert_eq!(out.len(), 1);

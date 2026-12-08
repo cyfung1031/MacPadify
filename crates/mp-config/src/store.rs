@@ -9,7 +9,10 @@ use crate::validate::{normalize, Warning};
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
     #[error("io error at {path}: {source}")]
-    Io { path: PathBuf, source: std::io::Error },
+    Io {
+        path: PathBuf,
+        source: std::io::Error,
+    },
     #[error("cannot serialize settings: {0}")]
     Serialize(#[from] toml::ser::Error),
     #[error("no config directory available")]
@@ -46,12 +49,20 @@ impl SettingsStore {
                 self.save(&s)?;
                 return Ok((s, w));
             }
-            Err(source) => return Err(StoreError::Io { path: self.path.clone(), source }),
+            Err(source) => {
+                return Err(StoreError::Io {
+                    path: self.path.clone(),
+                    source,
+                })
+            }
         };
 
         let parsed = text.parse::<toml::Table>().ok().and_then(|mut table| {
             let migrated = crate::migrate::migrate(&mut table);
-            toml::Value::Table(table).try_into::<Settings>().ok().map(|s| (s, migrated))
+            toml::Value::Table(table)
+                .try_into::<Settings>()
+                .ok()
+                .map(|s| (s, migrated))
         });
 
         match parsed {
@@ -65,10 +76,14 @@ impl SettingsStore {
             None => {
                 log::warn!("settings file unreadable, backing up and using defaults");
                 let bad = self.path.with_extension("toml.bad");
-                fs::rename(&self.path, &bad).map_err(|source| StoreError::Io { path: bad, source })?;
+                fs::rename(&self.path, &bad)
+                    .map_err(|source| StoreError::Io { path: bad, source })?;
                 let mut s = Settings::default();
                 let mut w = normalize(&mut s);
-                w.push(Warning { key: "general".into(), message_id: "warn-settings-reset".into() });
+                w.push(Warning {
+                    key: "general".into(),
+                    message_id: "warn-settings-reset".into(),
+                });
                 self.save(&s)?;
                 Ok((s, w))
             }
@@ -78,7 +93,10 @@ impl SettingsStore {
     /// Atomic and durable (`crate::atomic_write`). The agent debounces calls (ARCHITECTURE.md §7).
     pub fn save(&self, s: &Settings) -> Result<(), StoreError> {
         let text = toml::to_string_pretty(s)?;
-        crate::atomic_write(&self.path, text.as_bytes()).map_err(|source| StoreError::Io { path: self.path.clone(), source })
+        crate::atomic_write(&self.path, text.as_bytes()).map_err(|source| StoreError::Io {
+            path: self.path.clone(),
+            source,
+        })
     }
 }
 
@@ -87,7 +105,8 @@ mod tests {
     use super::*;
 
     fn temp_store(name: &str) -> SettingsStore {
-        let dir = std::env::temp_dir().join(format!("macpadify-test-{name}-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("macpadify-test-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         SettingsStore::new(dir.join("settings.toml"))
     }
@@ -106,7 +125,11 @@ mod tests {
     fn partial_file_fills_defaults() {
         let store = temp_store("partial");
         fs::create_dir_all(store.path().parent().unwrap()).unwrap();
-        fs::write(store.path(), "version = 1\n[dragging]\nrelease_delay_ms = 0\n").unwrap();
+        fs::write(
+            store.path(),
+            "version = 1\n[dragging]\nrelease_delay_ms = 0\n",
+        )
+        .unwrap();
         let (s, _) = store.load().unwrap();
         assert_eq!(s.dragging.release_delay_ms, 0);
         assert_eq!(s.point_click, Settings::default().point_click);

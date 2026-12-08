@@ -18,7 +18,7 @@ version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
 repository = "https://github.com/cyfung1031/MacPadify"
-rust-version = "1.82"
+rust-version = "1.95" # set by slint 1.19 (its own rust-version); 1.82 cannot parse the dependency graph (edition 2024)
 
 [workspace.dependencies]
 mp-core = { path = "crates/mp-core" }

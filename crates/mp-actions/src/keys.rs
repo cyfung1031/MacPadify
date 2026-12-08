@@ -72,7 +72,10 @@ pub fn parse_chord(chord: &str) -> Result<Vec<KeyStroke>, ChordError> {
     if keys.is_empty() {
         return Err(ChordError::Empty);
     }
-    let mut out: Vec<KeyStroke> = keys.iter().map(|&vk| KeyStroke { vk, down: true }).collect();
+    let mut out: Vec<KeyStroke> = keys
+        .iter()
+        .map(|&vk| KeyStroke { vk, down: true })
+        .collect();
     out.extend(keys.iter().rev().map(|&vk| KeyStroke { vk, down: false }));
     Ok(out)
 }
@@ -85,7 +88,17 @@ mod tests {
     fn chord_presses_then_releases_in_reverse() {
         let s = parse_chord("Ctrl+Win+Left").unwrap();
         let codes: Vec<(u16, bool)> = s.iter().map(|k| (k.vk.0, k.down)).collect();
-        assert_eq!(codes, vec![(0x11, true), (0x5B, true), (0x25, true), (0x25, false), (0x5B, false), (0x11, false)]);
+        assert_eq!(
+            codes,
+            vec![
+                (0x11, true),
+                (0x5B, true),
+                (0x25, true),
+                (0x25, false),
+                (0x5B, false),
+                (0x11, false)
+            ]
+        );
     }
 
     #[test]
@@ -108,6 +121,9 @@ mod tests {
     #[test]
     fn errors() {
         assert_eq!(parse_chord(" + "), Err(ChordError::Empty));
-        assert_eq!(parse_chord("Ctrl+Nope"), Err(ChordError::UnknownKey("Nope".into())));
+        assert_eq!(
+            parse_chord("Ctrl+Nope"),
+            Err(ChordError::UnknownKey("Nope".into()))
+        );
     }
 }

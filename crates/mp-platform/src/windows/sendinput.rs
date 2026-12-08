@@ -29,6 +29,12 @@ pub struct SendInputSink {
     held: Vec<Button>,
 }
 
+impl Default for SendInputSink {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl SendInputSink {
     pub fn new() -> Self {
         SendInputSink { held: Vec::new() }
