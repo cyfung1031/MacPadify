@@ -481,7 +481,31 @@ mod tests {
     static GLOBAL: counting::Counting = counting::Counting;
 
     fn asm() -> FrameAssembler {
-        FrameAssembler::new(DeviceInfo::mock(), Micros::from_ms(40))
+        FrameAssembler::new(DeviceInfo::mock(), LIFT_SILENCE)
+    }
+
+    #[test]
+    fn report_gaps_around_the_lift_silence() {
+        // Review HARD-02: a gap one millisecond short of the silence keeps the contact; the
+        // silence itself lifts it, by timer or found on the next report.
+        let s = LIFT_SILENCE.0;
+        for (gap, lifted) in [(s - 1_000, false), (s, true), (s + 1_000, true)] {
+            let mut a = asm();
+            feed(&mut a, &report(0, Some(1), &[rc(0, 1, 1)]));
+            let out = feed(&mut a, &report(gap, Some(1), &[rc(0, 1, 1)]));
+            let ups = out
+                .iter()
+                .flat_map(|f| f.contacts.iter())
+                .filter(|c| c.phase == ContactPhase::Up)
+                .count();
+            let fresh = out.last().map(|f| f.contacts[0].phase);
+            if lifted {
+                assert_eq!(fresh, Some(ContactPhase::Down), "gap {gap} µs: a new touch");
+            } else {
+                assert_eq!(ups, 0, "gap {gap} µs");
+                assert_eq!(fresh, Some(ContactPhase::Move), "gap {gap} µs: same touch");
+            }
+        }
     }
 
     fn rc(id: u32, x: i32, y: i32) -> RawContact {

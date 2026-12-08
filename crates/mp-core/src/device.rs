@@ -245,6 +245,20 @@ mod tests {
     }
 
     #[test]
+    fn size_on_reversed_extreme_and_invalid_axes_stays_in_range() {
+        let a = axis(i32::MAX, i32::MIN, 100.0);
+        assert_eq!(a.size_to_mm(0), 0.0);
+        assert_eq!(
+            a.size_to_mm(i32::MAX),
+            100.0 * (i32::MAX as f64 / u32::MAX as f64) as f32
+        );
+        for extent in [f32::NAN, f32::INFINITY, -5.0, 0.0] {
+            let a = axis(0, 1000, extent);
+            assert_eq!(a.size_to_mm(500), 0.0, "extent {extent}");
+        }
+    }
+
+    #[test]
     fn size_on_a_degenerate_axis_is_zero() {
         let a = axis(5, 5, 100.0);
         for raw in [0, 1, 5, 6, i32::MAX] {
