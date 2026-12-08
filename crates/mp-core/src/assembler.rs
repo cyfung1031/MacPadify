@@ -12,6 +12,11 @@ use crate::time::Micros;
 const SCAN_UNIT_US: u64 = 100;
 /// A 16-bit scan-time step of at least half the range is read as "went backwards" (out of order).
 const SCAN_HALF_RANGE: u32 = 0x8000;
+/// Furthest a scan-time frame time may run ahead of the host arrival time of its report. Device
+/// time may lag host time (reports buffered and delivered in a burst) but never legitimately
+/// leads it by more than clock skew; a larger lead means a corrupt scan jump, and the clock is
+/// rebased on host time so frame times stay in the host deadline domain.
+const MAX_SCAN_LEAD: Micros = Micros(50_000);
 
 /// Device-clock reference: scan time of the last accepted report and the frame time it maps to.
 #[derive(Debug, Clone, Copy)]
@@ -28,8 +33,15 @@ struct ScanRef {
 ///   continue it until N unique contact ids have arrived.
 /// - A contact with tip switch 0 is emitted once as `Up` and then forgotten.
 /// - A contact that was touching but is missing from a complete frame is emitted as `Up`.
-/// - Silence of `silence` (or more) lifts every remaining contact (`on_tick` or the next report).
-/// - Frame times come from Scan Time where the device reports it, and never go backwards.
+/// - Silence of `silence` (or more) lifts every remaining contact (`on_tick` or the next report)
+///   and releases the physical button.
+/// - Frame times come from Scan Time where the device reports it, and never go backwards. Scan
+///   time never runs more than 50 ms ahead of host time (a corrupt scan jump is rebased).
+///
+/// Every emitted [`Frame`] is a complete snapshot: it lists every contact still touching. A
+/// contact that was touching in the previous frame of the device and is absent from the next one
+/// has lifted, even when the frame had no room to carry its `Up` (see [`Frame`]).
+/// A change of the physical button alone also emits a frame, even with no contacts.
 pub struct FrameAssembler {
     device: DeviceInfo,
     /// Gap after which all contacts are considered lifted (`advanced.finger_settle_ms`).
@@ -43,6 +55,8 @@ pub struct FrameAssembler {
     /// Touching contacts of the last emitted frame, in millimetres.
     last: Contacts,
     last_button: bool,
+    /// Button state of the last emitted frame: a change emits a frame even without contacts.
+    emitted_button: bool,
     /// Host time of the last accepted report.
     last_t: Micros,
     /// Time of the last emitted frame. Frame times never decrease.
@@ -65,6 +79,7 @@ impl FrameAssembler {
             pending_button: false,
             last: Contacts::new(),
             last_button: false,
+            emitted_button: false,
             last_t: Micros::ZERO,
             frame_t: Micros::ZERO,
             scan: None,
@@ -101,6 +116,13 @@ impl FrameAssembler {
             );
             return;
         }
+        // Silence since the last accepted report: the previous contact set is over. Same instant
+        // as `on_tick` would lift it, so the outcome never depends on tick timing. Runs before the
+        // report is classified: a continuation arriving after the deadline belongs to a frame
+        // that has already expired and is dropped, exactly as if `on_tick` had run first.
+        if self.is_active() && report.t.saturating_sub(self.last_t) >= self.silence {
+            self.expire(self.deadline(), out);
+        }
         let announced = match report.contact_count {
             Some(n) if n > MAX_CONTACTS as u32 => {
                 self.reject_count(n);
@@ -112,12 +134,6 @@ impl FrameAssembler {
             }
             other => other,
         };
-
-        // Silence since the last accepted report: the previous contact set is over. Same instant
-        // as `on_tick` would lift it, so the outcome never depends on tick timing.
-        if report.t.saturating_sub(self.last_t) >= self.silence {
-            self.expire(self.deadline(), out);
-        }
         let t = self.report_time(report);
         match (announced, self.pending_target) {
             (Some(0), Some(_)) => self.continue_pending(report, out),
@@ -177,12 +193,14 @@ impl FrameAssembler {
         self.pending_target = None;
         self.last.clear();
         self.last_button = false;
+        self.emitted_button = false;
         self.last_t = Micros::ZERO;
         self.scan = None;
     }
 
+    /// Contacts touching, a partial frame pending, or the button held: silence must end it.
     fn is_active(&self) -> bool {
-        !self.last.is_empty() || self.pending_target.is_some()
+        !self.last.is_empty() || self.pending_target.is_some() || self.emitted_button
     }
 
     fn reject_count(&mut self, n: u32) {
@@ -201,13 +219,20 @@ impl FrameAssembler {
     }
 
     /// Frame time of an accepted report. Scan Time gives device-clock deltas (16-bit wrap
-    /// handled); the first value after inactivity is only a base. Without scan time, host time.
+    /// handled); the first value after inactivity is only a base. Without scan time, host time,
+    /// and the scan base is dropped so a later scan value starts a fresh base instead of being
+    /// read against a stale one. A scan time more than `MAX_SCAN_LEAD` ahead of host time is a
+    /// corrupt jump: the clock is rebased on host time.
     fn report_time(&mut self, report: &RawReport) -> Micros {
         match (report.scan_time, self.scan) {
             (Some(s), Some(base)) => {
                 let delta = u32::from(s.wrapping_sub(base.scan));
                 if delta < SCAN_HALF_RANGE {
-                    let t = Micros(base.t.0.saturating_add(u64::from(delta) * SCAN_UNIT_US));
+                    let mut t = Micros(base.t.0.saturating_add(u64::from(delta) * SCAN_UNIT_US));
+                    if t.saturating_sub(report.t) > MAX_SCAN_LEAD {
+                        log::debug!("scan time ran ahead of host time, clock rebased");
+                        t = report.t;
+                    }
                     self.scan = Some(ScanRef { scan: s, t });
                     t
                 } else {
@@ -222,7 +247,10 @@ impl FrameAssembler {
                 });
                 report.t
             }
-            (None, _) => report.t,
+            (None, _) => {
+                self.scan = None;
+                report.t
+            }
         }
     }
 
@@ -276,14 +304,15 @@ impl FrameAssembler {
         self.commit(built, t, button, out);
     }
 
-    /// Silence timeout at `at` (the deadline): lifts everything still touching and drops the
-    /// partial frame. Ends the scan-time clock, so the next report starts a new base.
+    /// Silence timeout at `at` (the deadline): lifts everything still touching, releases the
+    /// physical button and drops the partial frame. A silent device cannot hold the button
+    /// forever. Ends the scan-time clock, so the next report starts a new base.
     fn expire(&mut self, at: Micros, out: &mut Vec<Frame>) {
         self.pending = RawContacts::new();
         self.pending_target = None;
         self.scan = None;
-        let button = self.last_button;
-        self.commit(Contacts::new(), at, button, out);
+        self.last_button = false;
+        self.commit(Contacts::new(), at, false, out);
     }
 
     /// Converts raw contacts to phased millimetre contacts against `last`.
@@ -321,8 +350,12 @@ impl FrameAssembler {
     }
 
     /// Emits one frame at `t`. Every contact of the previous frame that is not in `built` is
-    /// lifted (`Up`): appended to `built` when it fits, else emitted as a frame of its own
-    /// just before. Then `last` becomes the touching part of `built`.
+    /// lifted (`Up`) and appended to `built` while there is room. Lifts that do not fit are left
+    /// implicit: the frame is still a complete snapshot of the touching contacts, and consumers
+    /// treat a previously touching contact absent from it as lifted. (A separate lift-only frame
+    /// would be an incomplete snapshot that makes the surviving contacts look lifted.)
+    /// Then `last` becomes the touching part of `built`. A frame is emitted when it has contacts
+    /// or the button changed.
     fn commit(&mut self, mut built: Contacts, t: Micros, button: bool, out: &mut Vec<Frame>) {
         let t = t.max(self.frame_t);
         self.frame_t = t;
@@ -336,13 +369,13 @@ impl FrameAssembler {
                 });
             }
         }
-        if !lifted.is_empty() {
-            if built.len() + lifted.len() <= MAX_CONTACTS {
-                for c in lifted {
-                    let _ = built.try_push(c);
-                }
-            } else {
-                out.push(self.frame(t, lifted, button));
+        let implicit = lifted.len().saturating_sub(MAX_CONTACTS - built.len());
+        if implicit > 0 {
+            log::debug!("frame full: {implicit} lifts left implicit (absent from the snapshot)");
+        }
+        for c in lifted {
+            if built.try_push(c).is_err() {
+                break;
             }
         }
 
@@ -350,7 +383,8 @@ impl FrameAssembler {
         for c in built.iter().filter(|c| c.phase != ContactPhase::Up) {
             let _ = self.last.try_push(*c);
         }
-        if !built.is_empty() {
+        if !built.is_empty() || button != self.emitted_button || implicit > 0 {
+            self.emitted_button = button;
             out.push(self.frame(t, built, button));
         }
     }
@@ -628,21 +662,45 @@ mod tests {
     }
 
     #[test]
-    fn lifted_contact_missing_from_frame_gets_its_own_frame_when_full() {
+    fn full_frame_leaves_lifts_implicit_and_stays_a_complete_snapshot() {
         let mut a = asm();
         let first: Vec<RawContact> = (0..10).map(|i| rc(i, 1, 1)).collect();
         feed(&mut a, &report(0, Some(10), &first));
-        // 10 new ids and 10 lifted ids cannot share one frame: the lifts lead it.
+        // 10 new ids and 10 lifted ids cannot share one frame. A lift-only frame first would be
+        // an incomplete snapshot; instead the one frame lists the touching contacts and the
+        // lifts are implied by absence.
         let second: Vec<RawContact> = (10..20).map(|i| rc(i, 1, 1)).collect();
         let out = feed(&mut a, &report(10, Some(10), &second));
-        assert_eq!(out.len(), 2);
-        assert_eq!(out[0].contacts.len(), 10);
-        assert!(out[0].contacts.iter().all(|c| c.phase == ContactPhase::Up));
-        assert_eq!(out[0].t, out[1].t);
-        assert!(out[1]
+        assert_eq!(out.len(), 1);
+        assert_eq!(ids(&out[0]), (10..20).collect::<Vec<_>>());
+        assert!(out[0]
             .contacts
             .iter()
             .all(|c| c.phase == ContactPhase::Down));
+    }
+
+    #[test]
+    fn survivors_of_a_full_membership_change_are_never_shown_lifted() {
+        // Review CORE-01: previous 0..10, next 0..5 + 10..15 (10 built + 5 lifts > capacity).
+        let mut a = asm();
+        let first: Vec<RawContact> = (0..10).map(|i| rc(i, 1, 1)).collect();
+        feed(&mut a, &report(0, Some(10), &first));
+        let second: Vec<RawContact> = (0..5).chain(10..15).map(|i| rc(i, 2, 2)).collect();
+        let out = feed(&mut a, &report(10, Some(10), &second));
+        assert_eq!(out.len(), 1, "one complete snapshot, no lift-only frame");
+        let f = &out[0];
+        assert_eq!(f.contacts.len(), 10);
+        for c in &f.contacts {
+            let want = if c.id < 5 {
+                ContactPhase::Move
+            } else {
+                ContactPhase::Down
+            };
+            assert_eq!(c.phase, want, "id {}", c.id);
+        }
+        // 5..10 are absent: lifted by omission. They are forgotten, so they come back as Down.
+        let out = feed(&mut a, &report(20, Some(1), &[rc(5, 1, 1)]));
+        assert!(shape(&out[0]).contains(&(5, ContactPhase::Down)));
     }
 
     #[test]
@@ -1291,9 +1349,99 @@ mod tests {
         a.push(&pressed_again, &mut out);
         a.on_tick(Micros::from_ms(100), &mut out);
         assert!(
-            out.last().unwrap().button,
-            "lift frame keeps the last known button state"
+            !out.last().unwrap().button,
+            "silence releases the button with the contacts"
         );
+        assert_eq!(a.next_deadline(), None);
+    }
+
+    #[test]
+    fn button_transitions_without_contacts_emit_frames() {
+        // Review CORE-03.
+        let mut a = asm();
+        let empty = |t: u64, button: bool| RawReport {
+            button,
+            ..report(t, Some(0), &[])
+        };
+        assert!(
+            feed(&mut a, &empty(0, false)).is_empty(),
+            "no change, nothing"
+        );
+        let out = feed(&mut a, &empty(10, true));
+        assert_eq!(out.len(), 1);
+        assert!(out[0].button && out[0].contacts.is_empty());
+        assert!(feed(&mut a, &empty(20, true)).is_empty(), "held, no change");
+        let out = feed(&mut a, &empty(30, false));
+        assert_eq!(out.len(), 1);
+        assert!(!out[0].button);
+        // Pressed, then silence: released once at the deadline.
+        feed(&mut a, &empty(40, true));
+        let deadline = a
+            .next_deadline()
+            .expect("held button keeps the device active");
+        let mut out = Vec::new();
+        a.on_tick(deadline, &mut out);
+        assert_eq!(out.len(), 1);
+        assert!(!out[0].button);
+        assert_eq!(a.next_deadline(), None);
+    }
+
+    #[test]
+    fn late_continuation_is_dropped_whether_or_not_tick_ran_first() {
+        // Review CORE-02: report-only and tick-then-report give the same output.
+        let run = |tick_first: bool| {
+            let mut a = asm();
+            let mut out = Vec::new();
+            a.push(&report(0, Some(1), &[rc(0, 1, 1)]), &mut out);
+            a.push(&report(1_000, Some(3), &[rc(1, 2, 2)]), &mut out);
+            let late = a.next_deadline().unwrap();
+            if tick_first {
+                a.on_tick(late, &mut out);
+            }
+            a.push(&report(late.0, Some(0), &[rc(2, 3, 3)]), &mut out);
+            a.push(&report(late.0 + 1_000, Some(1), &[rc(7, 4, 4)]), &mut out);
+            out
+        };
+        let (pushed, ticked) = (run(false), run(true));
+        assert_eq!(pushed, ticked);
+        let lifts: Vec<_> = pushed
+            .iter()
+            .flat_map(|f| f.contacts.iter())
+            .filter(|c| c.phase == ContactPhase::Up)
+            .map(|c| c.id)
+            .collect();
+        assert_eq!(lifts, vec![0], "old contact lifted once");
+        assert!(
+            pushed.iter().all(|f| f.contacts.iter().all(|c| c.id != 2)),
+            "stale continuation discarded"
+        );
+        assert_eq!(ids(pushed.last().unwrap()), vec![7]);
+    }
+
+    #[test]
+    fn corrupt_scan_jump_cannot_run_ahead_of_host_time() {
+        // Review CORE-04.
+        let mut a = asm();
+        feed(&mut a, &scanned(0, 0, Some(1), &[rc(0, 1, 1)]));
+        // 30_000 units = 3 s of device time 8 ms after the base.
+        let out = feed(&mut a, &scanned(8_000, 30_000, Some(1), &[rc(0, 2, 2)]));
+        assert_eq!(out[0].t, Micros(8_000), "rebased on host time");
+        let out = feed(&mut a, &scanned(16_000, 30_080, Some(1), &[rc(0, 3, 3)]));
+        assert_eq!(
+            out[0].t,
+            Micros(16_000),
+            "8 ms of scan time after the new base"
+        );
+    }
+
+    #[test]
+    fn scan_time_disappearing_drops_the_base() {
+        let mut a = asm();
+        feed(&mut a, &scanned(0, 0, Some(1), &[rc(0, 1, 1)]));
+        feed(&mut a, &report(8_000, Some(1), &[rc(0, 2, 2)]));
+        // Back with a value unrelated to the old base: a new base, not 3 s of delta.
+        let out = feed(&mut a, &scanned(16_000, 30_000, Some(1), &[rc(0, 3, 3)]));
+        assert_eq!(out[0].t, Micros(16_000));
     }
 
     #[test]
