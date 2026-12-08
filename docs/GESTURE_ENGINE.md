@@ -71,15 +71,32 @@ Per contact id: `down_at`, `start_pos`, `pos`, `prev_pos`, `velocity` (EMA, α=0
 `total_travel`, `class: Finger | Thumb | Palm`, `settled: bool` (down ≥ `finger_settle_ms`).
 
 Classification
-- `Palm`: HID confidence=0, or contact width/height > 15 mm when reported.
-  Palms are invisible to recognizers (strict mode also rejects contacts in the top/side 3 mm
-  band while typing — future).
-- `Thumb`: the lowest contact, inside `thumb_zone_mm` from bottom edge, when ≥4 contacts, or
-  moving opposite to the centroid of the others during a pinch.
+- `Palm`: HID confidence=0, or contact width or height > 15 mm when reported. Palms are tracked
+  (so their lift and re-confidence are seen) but are invisible to recognizers and do not count.
+  `palm_rejection = off` disables this. `strict` currently rejects exactly what `normal` does;
+  its edge-band rule (top/side 3 mm while typing) needs a typing signal the engine lacks.
+- A palm that turns into a finger starts a new lifetime at its current position: `down_at` and
+  `start_pos` reset, travel and velocity reset, and the settle quarantine applies again. The
+  jump is not counted as motion.
+- `Thumb`: the lowest non-palm contact, inside `thumb_zone_mm` of the bottom edge, when there
+  are ≥4 non-palm contacts (resting thumb), or ≥3 and it moves against the mean motion of the
+  others (speed ≥ 0.02 mm/ms on both). Classified per frame.
 
-TouchState (what recognizers see): `fingers: SmallVec<TrackedContact>` (palms removed),
-`count`, `centroid`, `centroid_delta`, `spread` (mean distance to centroid), `spread_ratio`
-vs gesture start, `angle_delta`, `button_down`, `t`.
+Timing and identity
+- `dt` = gap to the previous frame, saturating at zero. A zero or backwards step moves positions
+  but leaves velocity unchanged, so a non-monotonic clock cannot produce NaN or infinity.
+- A contact missing from a frame without a `Phase::Up` is lifted, as if reported.
+- The first occurrence of a duplicate id in one frame wins. Non-finite or out-of-range positions
+  (beyond 1000 mm of the origin) hold the previous position; a new contact with such a position
+  is dropped.
+
+TouchState (what recognizers see): `contacts` (non-palm: touching, plus those lifted this
+frame), `count` (touching non-palm), `ids_changed` (membership of touching non-palm set changed),
+`session_max_count` (largest count since a touch began from zero fingers; kept through the
+release frame), `centroid` and `spread_mm` (over touching non-palm), `centroid_delta` (mean
+displacement of contacts present on both frames, so landing or lifting fingers do not move it),
+`button`, `t`, `dt`. `update` returns a reference to a snapshot the tracker owns, so the hot path
+does not allocate.
 
 ## 4. Recognizers (`mp-engine/src/recognizers/*.rs`)
 
@@ -133,8 +150,23 @@ as soon as travel exceeds `tap_max_travel_mm`, which is below `start_distance_mm
   wins; all others `reset()`. Same-priority tie ⇒ lower `RecognizerId` (stable).
 - While owned: only the owner receives updates until it returns `End`/`Fail`, or the finger
   set changes in a way the owner declared it cannot handle (`accepts_count(n)`).
-- Discrete gestures (Swipe, EdgeSwipe, ThumbPinch, Tap, Rotate) end immediately after Begin;
-  arbiter starts a `gesture_cooldown_ms` window for that finger count.
+- Discrete gestures (Swipe, EdgeSwipe, ThumbPinch, Tap, Rotate) end immediately after Begin.
+  A `Begin` whose events carry `Phase::Discrete` is one-shot: the arbiter emits it, owns nothing,
+  and starts a `gesture_cooldown_ms` window for the gesture's own finger count (from the event,
+  e.g. `Tap { fingers }`, not the frame it fired on). Swipes (`Swipe`, `PageSwipe`,
+  `EdgeSwipeFromRight`) of that count are dropped during the window; taps, other counts and
+  continuous gestures are unaffected.
+- Touch session: one touch (first finger down to finger count 0) fires at most one discrete
+  gesture from touch frames. Recognizers are reset after a discrete win, so the arbiter marks the
+  session spent and drops further discrete begins until every finger lifts. The cooldown is a
+  separate debounce between sessions. Tick-driven discretes (a tap resolved after its window)
+  belong to an earlier touch and neither spend nor are blocked by the current session.
+- The owner is cancelled (its `cancel` events are emitted, then everything is reset) when the
+  finger count is one it does not accept. Owner `Fail` also runs `cancel` before releasing; if
+  that emits no `End`/`Cancel`, the arbiter emits a `Cancel` of the owner's `Begin` kind, so a
+  held output is always released. A `Begin` proposed by the owner is ignored.
+- `tick` reaches only recognizers whose `next_deadline` has passed. An expired cooldown is cleared
+  on the first frame or tick at or after its end.
 - Disabled-by-config recognizers are not constructed (`EngineConfig::build_recognizers`).
 
 ## 6. Transfer curves (`mp-actions/src/transfer.rs`)
