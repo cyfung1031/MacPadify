@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::action::{Action, KeyChord, MouseButton, MouseClickKind, SystemAction};
 
+/// Schema version written to `settings.toml`. Bump it together with a `migrate::STEPS` entry.
 pub const CURRENT_VERSION: u32 = 1;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -55,6 +56,8 @@ pub struct General {
     pub language: String,
     pub manage_windows_gestures: bool,
     pub restore_windows_gestures_on_exit: bool,
+    /// `None` is written to disk as `"none"` (TOML has no null, so an absent key would revert
+    /// to the default); see [`crate::disk`]. In JSON (IPC) it is `null`.
     pub pause_hotkey: Option<KeyChord>,
     pub log_level: LogLevel,
 }
@@ -272,7 +275,10 @@ pub enum DragStyle {
 #[serde(default)]
 pub struct Dragging {
     pub style: DragStyle,
-    /// Logical button (left = primary even when buttons are swapped).
+    /// Logical button. On disk it is written `"primary" | "secondary" | "middle"` (`primary`
+    /// respects swapped buttons; see [`crate::disk`]); in JSON (IPC) it keeps the
+    /// [`MouseButton`] spelling. Only Left, Right and Middle are valid: `normalize` maps others
+    /// to Left.
     pub button: MouseButton,
     pub release_delay_ms: u32,
     pub cursor_speed: f32,
@@ -368,6 +374,35 @@ impl Default for Bindings {
         }
     }
 }
+
+/// Field names of [`Bindings`], which are the keys of `app_rules[].bindings`. Keep in sync with
+/// the struct; `validate::tests::binding_keys_match_the_bindings_struct` checks it.
+pub const BINDING_KEYS: &[&str] = &[
+    "look_up",
+    "smart_zoom",
+    "rotate_cw",
+    "rotate_ccw",
+    "swipe_pages_left",
+    "swipe_pages_right",
+    "desktops_left",
+    "desktops_right",
+    "notification_center",
+    "mission_control",
+    "app_expose",
+    "launchpad",
+    "show_desktop",
+    "tap_three",
+    "tap_four",
+    "click_three",
+    "swipe_up_three",
+    "swipe_down_three",
+    "swipe_left_three",
+    "swipe_right_three",
+    "swipe_up_four",
+    "swipe_down_four",
+    "swipe_left_four",
+    "swipe_right_four",
+];
 
 // ───────────────────────────── §7 devices & apps ─────────────────────────────
 

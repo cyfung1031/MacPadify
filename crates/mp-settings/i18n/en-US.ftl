@@ -9,4 +9,6 @@ warn-pages-two-fingers-drag = Set to two fingers because Three finger drag uses 
 warn-pages-conflict-desktops = Three-finger horizontal swipes switch desktops.
 warn-settings-reset = Settings file was unreadable and has been reset.
 warn-settings-unwritable = Settings can't be saved in the data folder. Changes last until MacPadify quits.
+warn-settings-unreadable = Settings file can't be read. Using default settings.
+warn-settings-newer = Settings were saved by a newer MacPadify. Using default settings; the file is unchanged.
 err-settings-save = Couldn't save settings: { $detail }

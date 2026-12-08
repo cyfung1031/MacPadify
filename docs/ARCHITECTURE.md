@@ -227,10 +227,10 @@ mock bundle elsewhere, so `macpadify --mock` runs on macOS for UI/IPC developmen
 ## 7. Configuration lifecycle
 
 ```
-startup: SettingsStore::load()  → migrate(version) → validate() → resolve_conflicts()
+startup: SettingsStore::load()  → migrate(version) → validate::normalize()
          → apply_system(SystemTouchpad)   (only keys MacPadify manages, remembering originals)
          → broadcast Arc<Settings>
-UI edit: SetSettings(s) → validate → resolve_conflicts → broadcast → reply SettingsApplied
+UI edit: SetSettings(s) → validate::normalize → broadcast → reply SettingsApplied
          → apply only the OS side effects that changed (plan, autostart, hotkey, tray, hook)
          → persist 500 ms after the last edit (a slider drag is one write, not hundreds)
 quit:    flush pending save → stop threads → if restore_windows_gestures_on_exit →
@@ -251,7 +251,7 @@ Data folder (`mp_config::Paths::resolve`), first match wins:
 | `recordings/*.mprec` | Only when the user records a gesture. |
 
 If the folder is read-only or the file can't be read, the agent runs on defaults in memory and
-shows a warning (`warn-settings-unwritable`). Bad content can never stop gestures.
+shows a warning (`warn-settings-unreadable` or `warn-settings-unwritable`). Bad content can never stop gestures.
 
 ---
 

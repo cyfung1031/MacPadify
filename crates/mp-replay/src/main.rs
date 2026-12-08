@@ -92,8 +92,9 @@ fn run(path: &Path, settings: Option<&str>) -> Result<(), String> {
     let mut reader = open(path)?;
     let device = reader.header().device.clone();
     let settings: Settings = match settings {
-        Some(p) => toml::from_str(&std::fs::read_to_string(p).map_err(|e| e.to_string())?)
-            .map_err(|e| e.to_string())?,
+        Some(p) => {
+            mp_config::disk::from_str(&std::fs::read_to_string(p).map_err(|e| e.to_string())?)?
+        }
         None => Settings::default(),
     };
     let cfg = EngineConfig::compile(&settings, &device);
