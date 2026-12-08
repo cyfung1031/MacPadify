@@ -1,9 +1,14 @@
 //! Clamping + conflict resolution. docs/SETTINGS_SPEC.md §8 (ranges) and §9 (conflicts).
 //! Run after every load and every edit; the UI renders the returned warnings under the rows.
 //!
-//! Policy: values are clamped, never rejected. Out-of-range numbers go to the nearest bound;
-//! NaN and infinities go to the default. Text that cannot mean anything is reset to the default
-//! and logged, not reported to the UI, because the UI has no row to show it under.
+//! Policy: values that parse are clamped, never rejected. Out-of-range numbers go to the nearest
+//! bound; NaN and infinities go to the default; a valid enum value the field does not allow (a
+//! drag button of `x1`) is mapped to an allowed one. Text that cannot mean anything is reset to
+//! the default and logged, not reported to the UI, because the UI has no row to show it under.
+//!
+//! Structural problems are not this module's: a value of the wrong type or an enum spelling no
+//! version ever wrote fails parsing, and the store treats the whole file as corrupt (backed up,
+//! defaults used). See `store`.
 
 use serde::{Deserialize, Serialize};
 

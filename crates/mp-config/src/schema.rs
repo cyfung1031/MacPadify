@@ -56,9 +56,8 @@ pub struct General {
     pub language: String,
     pub manage_windows_gestures: bool,
     pub restore_windows_gestures_on_exit: bool,
-    /// `None` is written as `"none"` (a bare TOML `None` cannot be stored, so it would revert to
-    /// the default otherwise).
-    #[serde(with = "optional_chord")]
+    /// `None` is written to disk as `"none"` (TOML has no null, so an absent key would revert
+    /// to the default); see [`crate::disk`]. In JSON (IPC) it is `null`.
     pub pause_hotkey: Option<KeyChord>,
     pub log_level: LogLevel,
 }
@@ -75,30 +74,6 @@ impl Default for General {
             restore_windows_gestures_on_exit: true,
             pause_hotkey: Some(KeyChord::new("Ctrl+Alt+Shift+T")),
             log_level: LogLevel::Info,
-        }
-    }
-}
-
-/// `pause_hotkey` on disk: a chord string, or `"none"` (an empty string also means none).
-mod optional_chord {
-    use serde::{Deserialize, Deserializer, Serializer};
-
-    use crate::action::KeyChord;
-
-    pub fn serialize<S: Serializer>(v: &Option<KeyChord>, s: S) -> Result<S::Ok, S::Error> {
-        match v {
-            Some(chord) => s.serialize_str(&chord.0),
-            None => s.serialize_str("none"),
-        }
-    }
-
-    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<KeyChord>, D::Error> {
-        let text = String::deserialize(d)?;
-        let trimmed = text.trim();
-        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("none") {
-            Ok(None)
-        } else {
-            Ok(Some(KeyChord(trimmed.to_owned())))
         }
     }
 }
@@ -300,9 +275,10 @@ pub enum DragStyle {
 #[serde(default)]
 pub struct Dragging {
     pub style: DragStyle,
-    /// Logical button, written `"primary" | "secondary" | "middle"` (`primary` respects swapped
-    /// buttons). Only Left, Right and Middle are valid; see `drag_button`.
-    #[serde(with = "drag_button")]
+    /// Logical button. On disk it is written `"primary" | "secondary" | "middle"` (`primary`
+    /// respects swapped buttons; see [`crate::disk`]); in JSON (IPC) it keeps the
+    /// [`MouseButton`] spelling. Only Left, Right and Middle are valid: `normalize` maps others
+    /// to Left.
     pub button: MouseButton,
     pub release_delay_ms: u32,
     pub cursor_speed: f32,
@@ -326,36 +302,6 @@ impl Default for Dragging {
             continue_with_two_fingers: true,
             max_jump_mm: 0.0,
             smoothing_frames: 1,
-        }
-    }
-}
-
-/// `dragging.button` on disk: `primary` (Left), `secondary` (Right), `middle`. Other buttons
-/// are never valid here, so [`crate::validate::normalize`] maps them to Left.
-mod drag_button {
-    use serde::de::Error as _;
-    use serde::{Deserialize, Deserializer, Serializer};
-
-    use crate::action::MouseButton;
-
-    pub fn serialize<S: Serializer>(b: &MouseButton, s: S) -> Result<S::Ok, S::Error> {
-        s.serialize_str(match b {
-            MouseButton::Right => "secondary",
-            MouseButton::Middle => "middle",
-            MouseButton::Left | MouseButton::X1 | MouseButton::X2 => "primary",
-        })
-    }
-
-    /// `left` and `right` are accepted as well: they were this field's spelling before the spec
-    /// settled on `primary` and `secondary`, and a file that uses them should still load.
-    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<MouseButton, D::Error> {
-        match String::deserialize(d)?.as_str() {
-            "primary" | "left" => Ok(MouseButton::Left),
-            "secondary" | "right" => Ok(MouseButton::Right),
-            "middle" => Ok(MouseButton::Middle),
-            other => Err(D::Error::custom(format!(
-                "unknown drag button {other:?}; expected primary, secondary or middle"
-            ))),
         }
     }
 }

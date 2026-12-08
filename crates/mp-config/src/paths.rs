@@ -84,31 +84,42 @@ fn user_config_dir(var: &impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<
     }
 }
 
-/// Crash-safe replace of `path` with `bytes`.
+/// Atomic replace of `path` with `bytes`.
 ///
 /// 1. Creates the parent directory if it is missing.
-/// 2. Writes a temp file with a name unique to this process and call (`<name>.<pid>.<n>.tmp`),
-///    so concurrent writers never share a temp file. `create_new` refuses to reuse one.
+/// 2. Creates a temp file with a name unique to this process and call (`<name>.<pid>.<n>.tmp`)
+///    using `create_new`. If that name already exists (a stale file from a crashed process that
+///    reused the pid), another name is tried; the existing file is never touched.
 /// 3. `fsync`s the temp file, renames it over `path` (atomic replace on Windows and POSIX), and
-///    on Unix `fsync`s the directory so the rename survives a power cut.
+///    on Unix `fsync`s the directory, best effort.
 ///
-/// A crash leaves either the old file or the new one, never a truncated mix. On any error the
-/// temp file is removed. Last-writer-wins when two processes race; neither produces a torn file.
+/// Guarantee: other readers see either the old file or the complete new one, never a truncated
+/// mix (atomic visibility). Durability across a power cut is best effort: it relies on the
+/// filesystem honouring rename ordering, and a failed directory `fsync` (or a newly created
+/// parent directory) is not reported. On any error the temp file this call created is removed;
+/// files it did not create are left alone. Last-writer-wins when two processes race; neither
+/// produces a torn file.
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let dir = match path.parent() {
         Some(d) if !d.as_os_str().is_empty() => d,
         _ => Path::new("."),
     };
     fs::create_dir_all(dir)?;
-    let tmp = unique_tmp_path(path);
-    let written = write_and_sync(&tmp, bytes).and_then(|()| rename_replace(&tmp, path));
+    let (tmp, mut file) = create_tmp(path)?;
+    let synced = write_and_sync(&mut file, bytes);
+    drop(file); // Closed before rename or removal (Windows cannot do either on an open file).
+    let written = synced.and_then(|()| rename_replace(&tmp, path));
     if let Err(e) = written {
+        // Ours: `create_tmp` created it exclusively.
         let _ = fs::remove_file(&tmp);
         return Err(e);
     }
     sync_dir(dir);
     Ok(())
 }
+
+/// Distinct temp names tried before giving up.
+const TMP_ATTEMPTS: u32 = 16;
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -119,11 +130,26 @@ fn unique_tmp_path(path: &Path) -> PathBuf {
     PathBuf::from(tmp)
 }
 
-fn write_and_sync(tmp: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut f = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(tmp)?;
+/// Exclusively creates a fresh temp file next to `path`. A name that already exists belongs to
+/// someone else: skip it, never remove it.
+fn create_tmp(path: &Path) -> io::Result<(PathBuf, fs::File)> {
+    let mut last = None;
+    for _ in 0..TMP_ATTEMPTS {
+        let tmp = unique_tmp_path(path);
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+        {
+            Ok(f) => return Ok((tmp, f)),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => last = Some(e),
+            Err(e) => return Err(e),
+        }
+    }
+    Err(last.unwrap_or_else(|| io::Error::other("no temp file name available")))
+}
+
+fn write_and_sync(f: &mut fs::File, bytes: &[u8]) -> io::Result<()> {
     f.write_all(bytes)?;
     f.sync_all()
 }
@@ -233,6 +259,31 @@ mod tests {
             .collect();
         assert!(leftovers.is_empty(), "{leftovers:?}");
         assert_eq!(fs::read(&file).unwrap(), b"v4");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn colliding_temp_name_is_skipped_and_never_deleted() {
+        // Review CFG-03: a stale temp file with the next name belongs to someone else.
+        let dir = scratch("collide");
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.toml");
+        let n = TMP_COUNTER.load(Ordering::Relaxed);
+        let mut stale = Vec::new();
+        for k in 0..4 {
+            let mut name = file.as_os_str().to_owned();
+            name.push(format!(".{}.{}.tmp", std::process::id(), n + k));
+            let p = PathBuf::from(name);
+            fs::write(&p, b"not mine").unwrap();
+            stale.push(p);
+        }
+        atomic_write(&file, b"new").unwrap();
+        assert_eq!(fs::read(&file).unwrap(), b"new");
+        for p in &stale {
+            // Parallel tests share the counter, so not every name was necessarily tried; none
+            // of them may have been removed or overwritten.
+            assert_eq!(fs::read(p).unwrap(), b"not mine", "{}", p.display());
+        }
         let _ = fs::remove_dir_all(dir);
     }
 
