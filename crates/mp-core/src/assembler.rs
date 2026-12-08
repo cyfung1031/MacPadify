@@ -120,8 +120,14 @@ impl FrameAssembler {
         // as `on_tick` would lift it, so the outcome never depends on tick timing. Runs before the
         // report is classified: a continuation arriving after the deadline belongs to a frame
         // that has already expired and is dropped, exactly as if `on_tick` had run first.
-        if self.is_active() && report.t.saturating_sub(self.last_t) >= self.silence {
-            self.expire(self.deadline(), out);
+        // An idle device's scan base is dropped too: its counter kept running while nothing was
+        // reported, so after a long gap the old base would misread the delta (or wrap).
+        if report.t.saturating_sub(self.last_t) >= self.silence {
+            if self.is_active() {
+                self.expire(self.deadline(), out);
+            } else {
+                self.scan = None;
+            }
         }
         let announced = match report.contact_count {
             Some(n) if n > MAX_CONTACTS as u32 => {
@@ -1432,6 +1438,34 @@ mod tests {
             Micros(16_000),
             "8 ms of scan time after the new base"
         );
+    }
+
+    #[test]
+    fn scan_base_is_dropped_after_a_long_idle_gap_following_an_explicit_lift() {
+        // Found in pre-merge review: lift by empty report (device inactive, no silence expiry),
+        // then a new touch seconds later. Both gaps that read as "backwards" (4 s) and that
+        // wrap (7 s) must start a fresh base on host time.
+        for gap_ms in [4_000u64, 7_000] {
+            let mut a = asm();
+            feed(&mut a, &scanned(0, 0, Some(1), &[rc(0, 1, 1)]));
+            feed(&mut a, &scanned(8_000, 80, Some(0), &[]));
+            let t0 = 8_000 + gap_ms * 1000;
+            let s0 = (80 + gap_ms * 10) as u16; // wraps at 65536 for 7 s
+            let mut times = Vec::new();
+            for k in 0..3u64 {
+                let out = feed(
+                    &mut a,
+                    &scanned(
+                        t0 + k * 8_000,
+                        s0.wrapping_add((k * 80) as u16),
+                        Some(1),
+                        &[rc(1, 2, 2)],
+                    ),
+                );
+                times.push(out[0].t.0);
+            }
+            assert_eq!(times, vec![t0, t0 + 8_000, t0 + 16_000], "gap {gap_ms} ms");
+        }
     }
 
     #[test]
