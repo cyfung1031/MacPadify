@@ -68,12 +68,14 @@ impl ActionMapper {
     }
 
     /// Maps one engine event. An app rule with `disable_all` suppresses every gesture in that
-    /// app. A drag's End/Cancel still reaches the mapper so a button pressed before the app came
-    /// to the foreground is released; its owed motion is dropped, not moved into the app.
+    /// app. A drag in progress when such an app comes to the foreground is released on its first
+    /// event there (Change, End or Cancel): the button goes up and the owed motion is dropped,
+    /// not moved into the app. The drag stays released for the rest of that gesture, even if
+    /// the app changes back; only a new `Begin` presses again.
     pub fn map(&mut self, ev: &GestureEvent, ctx: &MapContext) -> Mapped {
         if let Some(rule) = matching_rule(&self.settings.app_rules, ctx) {
             if rule.disable_all {
-                return if is_drag_release(ev) {
+                return if matches!(ev.kind, GestureKind::Drag { .. }) {
                     self.release_suppressed_drag()
                 } else {
                     Mapped::default()
@@ -185,7 +187,7 @@ impl ActionMapper {
                     self.reset_drag_motion(None);
                     return Vec::new();
                 };
-                let mut out: Vec<OutputCommand> = self.drain_drag_tail().into_iter().collect();
+                let mut out: Vec<OutputCommand> = self.drain_drag_tail();
                 out.push(OutputCommand::Button {
                     button,
                     down: false,
@@ -222,14 +224,41 @@ impl ActionMapper {
         self.drag_speed
     }
 
-    /// Emits the smoothing tail and the sub-pixel remainder of the current drag, as one Move.
-    fn drain_drag_tail(&mut self) -> Option<OutputCommand> {
-        let rest = self.drag_smooth.flush();
-        let (mut dx, mut dy) = self.drag_px.push_px(rest);
+    /// Emits the smoothing tail and the sub-pixel remainder of the current drag. The tail can
+    /// exceed one frame's `MAX_FRAME_PX` bound (see `FrameSmoother`), so it is split into
+    /// bounded Moves (at most `MAX_TAIL_CHUNKS`) instead of being clamped: the total is kept.
+    fn drain_drag_tail(&mut self) -> Vec<OutputCommand> {
+        let mut rest = self.drag_smooth.flush();
+        let mut out = Vec::new();
+        for _ in 1..transfer::MAX_TAIL_CHUNKS {
+            let chunk = Vec2::new(
+                rest.x
+                    .clamp(-transfer::MAX_FRAME_PX, transfer::MAX_FRAME_PX),
+                rest.y
+                    .clamp(-transfer::MAX_FRAME_PX, transfer::MAX_FRAME_PX),
+            );
+            rest = rest - chunk;
+            let (dx, dy) = self.drag_px.push_px(chunk);
+            if dx != 0 || dy != 0 {
+                out.push(OutputCommand::Move { dx, dy });
+            }
+            if rest == Vec2::ZERO {
+                break;
+            }
+        }
+        if rest != Vec2::ZERO {
+            log::debug!("drag tail beyond the proven bound dropped");
+        }
         let (fx, fy) = self.drag_px.finish();
-        dx += fx;
-        dy += fy;
-        (dx != 0 || dy != 0).then_some(OutputCommand::Move { dx, dy })
+        match out.last_mut() {
+            Some(OutputCommand::Move { dx, dy }) => {
+                *dx += fx;
+                *dy += fy;
+            }
+            _ if fx != 0 || fy != 0 => out.push(OutputCommand::Move { dx: fx, dy: fy }),
+            _ => {}
+        }
+        out
     }
 
     /// Release of a drag whose app is disabled: the held button goes up, the motion tail is dropped.
@@ -264,12 +293,6 @@ impl ActionMapper {
         self.drag_button = None;
         vec![OutputCommand::ReleaseAll]
     }
-}
-
-/// End or Cancel of a three-finger drag: the events that must reach the mapper even when the
-/// gesture itself is suppressed, so a held button is always released.
-fn is_drag_release(ev: &GestureEvent) -> bool {
-    matches!(ev.kind, GestureKind::Drag { .. }) && matches!(ev.phase, Phase::End | Phase::Cancel)
 }
 
 fn matching_rule<'a>(rules: &'a [AppRule], ctx: &MapContext) -> Option<&'a AppRule> {
@@ -901,13 +924,97 @@ mod tests {
             &game
         )
         .is_empty());
-        // Drag started on the desktop, then the user switched into the disabled app.
+        // Drag started on the desktop, then the user switched into the disabled app: the first
+        // event there releases (review ACT-02), not only the End.
         run(&mut m, &[drag(Phase::Begin, 10, 0.0, 0.0)], &desktop);
-        assert!(run(&mut m, &[drag(Phase::Change, 20, 5.0, 0.0)], &game).is_empty());
         assert_eq!(
-            run(&mut m, &[drag(Phase::End, 30, 0.0, 0.0)], &game),
+            run(&mut m, &[drag(Phase::Change, 20, 5.0, 0.0)], &game),
             vec![button(Button::Primary, false)]
         );
+        assert!(run(&mut m, &[drag(Phase::End, 30, 0.0, 0.0)], &game).is_empty());
+    }
+
+    #[test]
+    fn disabled_app_mid_drag_releases_and_stays_released_until_a_new_begin() {
+        let mut s = linear_settings();
+        s.dragging.smoothing_frames = 4;
+        s.app_rules.push(AppRule {
+            process: "game.exe".into(),
+            disable_all: true,
+            ..Default::default()
+        });
+        let mut m = ActionMapper::new(Arc::new(s));
+        let desktop = ctx_dpi(25.4);
+        let game = MapContext {
+            foreground_process: Some("game.exe".into()),
+            ..ctx_dpi(25.4)
+        };
+        run(
+            &mut m,
+            &[
+                drag(Phase::Begin, 0, 0.0, 0.0),
+                drag(Phase::Change, 10_000, 8.0, 0.0),
+            ],
+            &desktop,
+        );
+        assert_eq!(
+            run(&mut m, &[drag(Phase::Change, 20_000, 1.0, 0.0)], &game),
+            vec![button(Button::Primary, false)],
+            "released at once, owed tail dropped"
+        );
+        // Back to the desktop before End: no motion, no re-press, no stale tail.
+        assert!(run(
+            &mut m,
+            &[
+                drag(Phase::Change, 30_000, 4.0, 0.0),
+                drag(Phase::End, 40_000, 0.0, 0.0)
+            ],
+            &desktop
+        )
+        .is_empty());
+        // A new gesture works normally.
+        assert_eq!(
+            run(&mut m, &[drag(Phase::Begin, 50_000, 0.0, 0.0)], &desktop),
+            vec![button(Button::Primary, true)]
+        );
+    }
+
+    #[test]
+    fn clamped_drag_motion_is_conserved_through_the_smoothing_tail() {
+        // Review ACT-01: N = 10, ten maximal equal frames, both signs, End and Cancel.
+        let max = transfer::MAX_FRAME_PX as i64;
+        for sign in [1.0f32, -1.0] {
+            for end in [Phase::End, Phase::Cancel] {
+                let mut s = linear_settings();
+                s.dragging.smoothing_frames = 10;
+                s.dragging.cursor_speed = 1.0; // 2× gain: the clamp must apply after it
+                s.dragging.cursor_acceleration = 1.0;
+                let mut m = ActionMapper::new(Arc::new(s));
+                let ctx = ctx_dpi(25.4);
+                let mut events = vec![drag(Phase::Begin, 0, 0.0, 0.0)];
+                for k in 1..=10u64 {
+                    events.push(drag(Phase::Change, k * 8_000, sign * 1.0e6, 0.0));
+                }
+                events.push(drag(end, 90_000, 0.0, 0.0));
+                let out = run(&mut m, &events, &ctx);
+                for c in &out {
+                    if let OutputCommand::Move { dx, .. } = c {
+                        assert!(i64::from(*dx).abs() <= max + 1, "{dx}");
+                    }
+                }
+                assert_eq!(
+                    out.last(),
+                    Some(&button(Button::Primary, false)),
+                    "release is last"
+                );
+                let (x, _) = total_move(&out);
+                if end == Phase::End {
+                    assert_eq!(x, sign as i64 * 10 * max, "every clamped pixel delivered");
+                } else {
+                    assert!(x.abs() < 10 * max, "Cancel drops the tail on purpose");
+                }
+            }
+        }
     }
 
     #[test]
