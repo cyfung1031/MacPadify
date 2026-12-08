@@ -32,7 +32,7 @@ heuristically. We make it explicit:
   - Duplicate contact ids ⇒ keep first.
 - Lift detection: use the HID **Tip Switch** (0x0D/0x42) — the reference ignored it and
   inferred lifts from a 40 ms silence. A contact with tip=false is emitted once with
-  `Phase::Up` and then dropped. Silence > `finger_settle_ms` ⇒ synthesize Up for all (fallback
+  `Phase::Up` and then dropped. Silence > `LIFT_SILENCE` (fixed 40 ms, independent of `finger_settle_ms`) ⇒ synthesize Up for all (fallback
   for devices that never send tip=false).
 - Units: `DeviceInfo.axes` (logical min/max + physical extent from HID value caps) converts raw
   to millimetres. Y grows downward (Windows convention). Missing physical units ⇒ assume a
@@ -63,6 +63,9 @@ Clarified behaviour (implemented in `mp-core/src/assembler.rs`):
   keeps the clock. Without Scan Time, host time, and the scan base is dropped. A scan time more
   than 50 ms ahead of host time is a corrupt jump and is rebased on host time, so frame times stay
   in the host deadline domain. Frame times never decrease.
+- Engine clock: `Engine` processes every frame, tick, reset and config change at no earlier than
+  the latest time it has seen, so gesture event times never decrease even when a frame's rebased
+  time lags a deadline already ticked.
 - Zero heap allocation: `push` and `on_tick` use inline `ArrayVec`s; the caller owns `out`.
 
 ## 3. ContactTracker (`mp-engine/src/tracker.rs`)

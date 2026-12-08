@@ -7,9 +7,19 @@
 //! - nothing panics, and every frame position and engine delta is finite;
 //! - per button, presses and releases alternate starting with a press (no double press, no
 //!   release without one);
-//! - after a final long silence with every timer run out, no button is still held.
+//! - after a final long silence with every timer run out, no button is still held;
+//! - frame times and gesture event times never decrease (review HARD-03);
+//! - one touch (from first contact until a frame with no contact left) produces at most one
+//!   frame-driven discrete gesture (taps after a swipe, repeated desktop switches).
 //!
-//! `MP_FUZZ_ITERS=<n>` changes the sequence count (default 20 000) for longer soak runs.
+//! These are robustness properties, not a semantic specification: the targeted scenarios and
+//! metamorphic comparisons in `pipeline.rs` pin exact actions. The "every-gesture" configuration
+//! enables every recognizer the settings can reach; it does not verify that each one is
+//! implemented beyond not breaking these properties.
+//!
+//! `MP_FUZZ_ITERS=<n>` changes the sequence count (default 20 000) for longer soak runs. Zero is
+//! rejected, so the fuzzer cannot be switched off by accident; a small positive count is allowed
+//! for debugging, and the coverage check below applies from `MIN_COVERAGE_ITERS` sequences.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -21,9 +31,9 @@ use mp_config::{
 };
 use mp_core::{
     AxisInfo, Button, DeviceId, DeviceInfo, Frame, FrameAssembler, Micros, OutputCommand,
-    RawContact, RawContacts, RawReport,
+    RawContact, RawContacts, RawReport, Vec2, LIFT_SILENCE,
 };
-use mp_engine::{Engine, EngineConfig, GestureEvent, GestureKind};
+use mp_engine::{Engine, EngineConfig, GestureEvent, GestureKind, Phase};
 
 const DEFAULT_ITERS: usize = 20_000;
 /// Mixed into every sequence seed, so the first N sequences are the same for any run length.
@@ -31,11 +41,20 @@ const SEED_BASE: u64 = 0x4D50_4655_5A5A_0000;
 /// Upper bound on timer firings after the last step. Deadlines that never clear would hit it.
 const MAX_TIMER_STEPS: usize = 100_000;
 const BUTTONS: usize = 5;
+/// Runs at least this long must show frames, events and presses happened at all.
+const MIN_COVERAGE_ITERS: usize = 1_000;
 
 fn iterations() -> usize {
-    std::env::var("MP_FUZZ_ITERS").map_or(DEFAULT_ITERS, |v| {
-        v.trim().parse().expect("MP_FUZZ_ITERS must be a number")
-    })
+    let n = std::env::var("MP_FUZZ_ITERS").map_or(DEFAULT_ITERS, |v| {
+        v.trim()
+            .parse()
+            .expect("MP_FUZZ_ITERS must be a positive number")
+    });
+    assert!(
+        n > 0,
+        "MP_FUZZ_ITERS=0 would skip the fuzzer; unset it for the default {DEFAULT_ITERS}"
+    );
+    n
 }
 
 /// xorshift64* with a non-zero state. The seed goes through SplitMix64 first, so neighbouring
@@ -365,6 +384,22 @@ fn track_button(label: &str, held: &mut [bool; BUTTONS], cmd: &OutputCommand) ->
     }
 }
 
+/// Whether the engine may count `c` as a finger: palms (low confidence, or a size over 15 mm)
+/// and wild positions are tracked but never counted, so a touch of only those has ended.
+/// Mirrors the tracker's palm rule (`mp-engine` tracker `PALM_SIZE_MM`, `SANE_POS_MM`). If it
+/// ever counts a contact the tracker does not, the oracle sees a longer touch: stricter, never
+/// looser.
+fn may_count(c: &mp_core::Contact) -> bool {
+    let finite = |v: Vec2| v.x.is_finite() && v.y.is_finite();
+    c.confidence
+        && finite(c.pos)
+        && c.pos.x.abs() <= 1_000.0
+        && c.pos.y.abs() <= 1_000.0
+        && !c
+            .size
+            .is_some_and(|s| finite(s) && (s.x > 15.0 || s.y > 15.0))
+}
+
 fn assert_frame_finite(label: &str, frame: &Frame) {
     for c in &frame.contacts {
         assert!(
@@ -420,6 +455,10 @@ struct Pipeline {
     events: Vec<GestureEvent>,
     held: [bool; BUTTONS],
     cov: Coverage,
+    last_frame_t: Option<Micros>,
+    last_event_t: Option<Micros>,
+    /// Frame-driven discrete gestures since the last frame with no contact touching.
+    touch_discretes: usize,
 }
 
 /// Next timer to fire.
@@ -430,11 +469,10 @@ enum Due {
 
 impl Pipeline {
     fn new(label: String, device: &DeviceInfo, settings: Settings) -> Self {
-        let silence = Micros::from_ms(u64::from(settings.advanced.finger_settle_ms));
         let cfg = EngineConfig::compile(&settings, device);
         Pipeline {
             label,
-            asm: FrameAssembler::new(device.clone(), silence),
+            asm: FrameAssembler::new(device.clone(), LIFT_SILENCE),
             engine: Engine::new(cfg),
             mapper: ActionMapper::new(Arc::new(settings)),
             ctx: MapContext::default(),
@@ -442,6 +480,9 @@ impl Pipeline {
             events: Vec::new(),
             held: [false; BUTTONS],
             cov: Coverage::default(),
+            last_frame_t: None,
+            last_event_t: None,
+            touch_discretes: 0,
         }
     }
 
@@ -452,14 +493,29 @@ impl Pipeline {
                 self.feed_frames();
             }
             Step::AssemblerTick(t) => {
+                if std::env::var("FZDBG").is_ok() && self.label.contains("2d39 (default") {
+                    eprintln!("ATICK {} dl={:?}", t.0, self.asm.next_deadline());
+                }
                 self.asm.on_tick(*t, &mut self.frames);
                 self.feed_frames();
             }
             Step::EngineTick(t) => {
+                if std::env::var("FZDBG").is_ok() && self.label.contains("2d39 (default") {
+                    eprintln!("ETICK {} dl={:?}", t.0, self.engine.next_deadline());
+                }
                 self.engine.on_tick(*t, &mut self.events);
+                if std::env::var("FZDBG").is_ok() && self.label.contains("2d39 (default") {
+                    for e in &self.events {
+                        eprintln!("  TEV {:?}", e);
+                    }
+                }
                 self.map_events();
             }
             Step::Reset(t) => {
+                // Device loss: a new device starts a new clock domain.
+                self.touch_discretes = 0;
+                self.last_frame_t = None;
+                self.last_event_t = None;
                 self.asm.reset();
                 self.engine.reset(*t, &mut self.events);
                 self.map_events();
@@ -469,17 +525,62 @@ impl Pipeline {
     }
 
     fn feed_frames(&mut self) {
-        for frame in self.frames.drain(..) {
+        let frames: Vec<Frame> = self.frames.drain(..).collect();
+        for frame in frames {
             assert_frame_finite(&self.label, &frame);
+            if let Some(prev) = self.last_frame_t {
+                assert!(
+                    frame.t >= prev,
+                    "{}: frame time went back from {prev:?} to {:?}",
+                    self.label,
+                    frame.t
+                );
+            }
+            self.last_frame_t = Some(frame.t);
             self.cov.frames += 1;
+            if std::env::var("FZDBG").is_ok() && self.label.contains("2d39 (default") {
+                eprintln!(
+                    "FRAME t={} touching={}",
+                    frame.t.0,
+                    frame.touching().count()
+                );
+            }
             self.engine.on_frame(&frame, &mut self.events);
+            if std::env::var("FZDBG").is_ok() && self.label.contains("2d39 (default") {
+                for e in &self.events {
+                    eprintln!("  EV {:?}", e);
+                }
+            }
+            self.touch_discretes += self
+                .events
+                .iter()
+                .filter(|e| e.phase == Phase::Discrete)
+                .count();
+            assert!(
+                self.touch_discretes <= 1,
+                "{}: more than one discrete gesture in one touch: {:?}",
+                self.label,
+                self.events
+            );
+            if !frame.touching().any(may_count) {
+                self.touch_discretes = 0;
+            }
+            self.map_events();
         }
-        self.map_events();
     }
 
     fn map_events(&mut self) {
         for ev in self.events.drain(..) {
             assert_event_finite(&self.label, &ev);
+            if let Some(prev) = self.last_event_t {
+                assert!(
+                    ev.t >= prev,
+                    "{}: event time went back from {prev:?} to {:?}",
+                    self.label,
+                    ev.t
+                );
+            }
+            self.last_event_t = Some(ev.t);
             self.cov.events += 1;
             let mapped = self.mapper.map(&ev, &self.ctx);
             for cmd in &mapped.commands {
@@ -548,7 +649,7 @@ fn random_report_sequences_never_break_the_pipeline() {
             total.presses += p.cov.presses;
         }
     }
-    if iters >= 1_000 {
+    if iters >= MIN_COVERAGE_ITERS {
         assert!(total.frames > 0, "fuzzer never produced a frame");
         assert!(total.events > 0, "fuzzer never produced a gesture event");
         assert!(total.presses > 0, "fuzzer never pressed a button");

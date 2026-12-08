@@ -11,7 +11,7 @@ use mp_core::Frame;
 use crossbeam_channel::{select, Receiver, Sender};
 use mp_actions::{ActionMapper, MapContext};
 use mp_config::Settings;
-use mp_core::{DeviceId, DeviceInfo, FrameAssembler, Micros, OutputCommand};
+use mp_core::{DeviceId, DeviceInfo, FrameAssembler, Micros, OutputCommand, LIFT_SILENCE};
 use mp_engine::{Engine, EngineConfig, GestureEvent};
 use mp_ipc::GestureLogEntry;
 use mp_platform::{Displays, ForegroundApp, InputEvent};
@@ -201,11 +201,10 @@ impl EngineThread {
         match ev {
             InputEvent::DeviceAdded(info) => {
                 let cfg = EngineConfig::compile(&self.settings, &info);
-                let settle = cfg.settle;
                 self.devices.insert(
                     info.id,
                     DevicePipeline {
-                        assembler: FrameAssembler::new(info.clone(), settle),
+                        assembler: FrameAssembler::new(info.clone(), LIFT_SILENCE),
                         engine: Engine::new(cfg),
                     },
                 );
@@ -322,7 +321,6 @@ impl EngineThread {
                     let cfg = EngineConfig::compile(&s, &info);
                     let mut events = Vec::new();
                     p.assembler.reset();
-                    p.assembler.set_silence(cfg.settle);
                     p.engine.set_config(cfg, now, &mut events);
                     self.dispatch(id, &events);
                 }
@@ -407,11 +405,10 @@ impl EngineThread {
         // A panicking pipeline is rebuilt from scratch; the device stays registered.
         for info in &self.infos {
             let cfg = EngineConfig::compile(&self.settings, info);
-            let settle = cfg.settle;
             self.devices.insert(
                 info.id,
                 DevicePipeline {
-                    assembler: FrameAssembler::new(info.clone(), settle),
+                    assembler: FrameAssembler::new(info.clone(), LIFT_SILENCE),
                     engine: Engine::new(cfg),
                 },
             );

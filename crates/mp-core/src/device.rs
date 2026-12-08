@@ -67,8 +67,14 @@ impl AxisInfo {
     }
 
     /// Length of `raw` logical units along the axis, in millimetres (contact width or height: a
-    /// size, so there is no origin offset). Clamped to `0..=span`; total like [`Self::to_mm`].
+    /// size, so there is no origin offset). Clamped to `0..=span`; a degenerate range gives 0;
+    /// total like [`Self::to_mm`].
     pub fn size_to_mm(&self, raw: i32) -> f32 {
+        let (lo, hi) = self.ordered_bounds();
+        if hi == lo {
+            // No range to measure against: a size on a degenerate axis is unknown, not full.
+            return 0.0;
+        }
         let span = self.logical_span();
         let units = i64::from(raw).clamp(0, span);
         self.fraction_to_mm(units as f64 / span as f64)
@@ -236,5 +242,13 @@ mod tests {
         );
         assert_eq!(a.size_to_mm(i32::MIN), 0.0);
         assert_eq!(a.size_to_mm(i32::MAX), 100.0);
+    }
+
+    #[test]
+    fn size_on_a_degenerate_axis_is_zero() {
+        let a = axis(5, 5, 100.0);
+        for raw in [0, 1, 5, 6, i32::MAX] {
+            assert_eq!(a.size_to_mm(raw), 0.0, "raw {raw}");
+        }
     }
 }

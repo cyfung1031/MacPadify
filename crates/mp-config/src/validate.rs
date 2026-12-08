@@ -12,33 +12,24 @@
 
 use serde::{Deserialize, Serialize};
 
-use mp_core::assembler::SCAN_CLOCK_HALF_RANGE;
-
 use crate::action::KeyChord;
 use crate::schema::*;
 
-/// Lower bound of `advanced.finger_settle_ms`. The setting is also the frame assembler's silence
-/// timeout (docs/GESTURE_ENGINE.md §2): a silence shorter than the real report interval lifts every
-/// contact between two ordinary reports. The reference assumes about one report every 10 ms
-/// (references/windows-precision-touchpad.md §5, VERIFY on hardware), and §2 notes that arrival
-/// times burst when our thread is descheduled, so 20 ms is about twice the interval.
+/// Lower bound of `advanced.finger_settle_ms` (quarantine before a new finger affects motion).
+/// Below about two report intervals (~10 ms each, references/windows-precision-touchpad.md §5,
+/// VERIFY on hardware) a finger would count as settled on its first or second report, which is
+/// what the quarantine exists to prevent. The setting is not the assembler's lift silence: that is
+/// the fixed `mp_core::LIFT_SILENCE` (review HARD-02).
 pub const FINGER_SETTLE_MIN_MS: u32 = 20;
 
-/// Upper bound of `advanced.finger_settle_ms`. The setting is the frame assembler's silence
-/// timeout, and the assembler's scan-time clock reads a gap of `SCAN_CLOCK_HALF_RANGE` (3.2768 s)
-/// as "went backwards". Keeping the silence far below that means every scan base is only ever
-/// compared with a gap the 16-bit delta can represent, so a 16-bit wrap is never misread.
+/// Upper bound of `advanced.finger_settle_ms`. Past about 200 ms a new finger is ignored long
+/// enough that the gesture it joins feels unresponsive.
 pub const FINGER_SETTLE_MAX_MS: u32 = 200;
 
-// Compile-time guards: the range must be non-empty, and the clamp must stay below the scan-clock
-// limit if either side changes.
+// Compile-time guard: the range must be non-empty.
 const _: () = assert!(
     FINGER_SETTLE_MIN_MS <= FINGER_SETTLE_MAX_MS,
     "finger_settle_ms lower bound must not exceed the upper bound"
-);
-const _: () = assert!(
-    (FINGER_SETTLE_MAX_MS as u64) * 1_000 < SCAN_CLOCK_HALF_RANGE.0,
-    "finger_settle_ms bound must stay below the scan-clock half range"
 );
 
 /// A forced change. `key` is the TOML path of the row the UI shows the note under.
@@ -644,17 +635,6 @@ mod tests {
         assert_eq!(
             s.advanced.finger_settle_ms, 120,
             "values inside the bound are kept"
-        );
-    }
-
-    #[test]
-    fn finger_settle_maximum_stays_under_the_scan_clock_limit() {
-        let mut s = Settings::default();
-        s.advanced.finger_settle_ms = u32::MAX;
-        normalize(&mut s);
-        assert!(
-            u64::from(s.advanced.finger_settle_ms) * 1_000 < SCAN_CLOCK_HALF_RANGE.0,
-            "silence must stay under the 3.2768 s scan-clock half range"
         );
     }
 

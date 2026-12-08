@@ -18,11 +18,23 @@ const SCAN_HALF_RANGE: u32 = 0x8000;
 /// rebased on host time so frame times stay in the host deadline domain.
 const MAX_SCAN_LEAD: Micros = Micros(50_000);
 
+/// Silence after which a device's contacts are all lifted (lift detection for devices that do
+/// not report tip switch 0, and for lost reports). A device-liveness policy, deliberately not
+/// tied to the user's `advanced.finger_settle_ms` gesture setting: changing how long a new
+/// finger is quarantined must not change when a still finger is considered gone. 40 ms is four
+/// report intervals at the usual ~10 ms cadence (references/windows-precision-touchpad.md §5,
+/// VERIFY on hardware), the reference's value. Later: derive per device from measured cadence.
+pub const LIFT_SILENCE: Micros = Micros::from_ms(40);
+
 /// Shortest device-clock gap that the scan-time clock reads as backwards: 0x8000 units, 3.2768 s.
-/// The scan base is only trusted across gaps shorter than the silence timeout, so a silence
-/// (`advanced.finger_settle_ms`) at or above this value would let a 16-bit wrap be misread.
-/// `mp-config` clamps the setting well below it.
+/// The scan base is only trusted across gaps shorter than the silence timeout, so a silence at or
+/// above this value would let a 16-bit wrap be misread. [`LIFT_SILENCE`] is far below it.
 pub const SCAN_CLOCK_HALF_RANGE: Micros = Micros(SCAN_HALF_RANGE as u64 * SCAN_UNIT_US);
+
+const _: () = assert!(
+    LIFT_SILENCE.0 < SCAN_CLOCK_HALF_RANGE.0,
+    "the lift silence must stay below the scan-clock half range"
+);
 
 /// Device-clock reference: scan time of the last accepted report and the frame time it maps to.
 #[derive(Debug, Clone, Copy)]
@@ -50,7 +62,7 @@ struct ScanRef {
 /// A change of the physical button alone also emits a frame, even with no contacts.
 pub struct FrameAssembler {
     device: DeviceInfo,
-    /// Gap after which all contacts are considered lifted (`advanced.finger_settle_ms`).
+    /// Gap after which all contacts are considered lifted ([`LIFT_SILENCE`] in production).
     silence: Micros,
     /// Contacts of a partial hybrid frame that is not complete yet (unique ids, device units).
     pending: RawContacts,
@@ -72,8 +84,8 @@ pub struct FrameAssembler {
 }
 
 impl FrameAssembler {
-    /// `silence`: gap after which all contacts are considered lifted
-    /// (settings `advanced.finger_settle_ms`; fallback for devices without tip switch).
+    /// `silence`: gap after which all contacts are considered lifted ([`LIFT_SILENCE`] in
+    /// production; fallback for devices without tip switch).
     /// Must exceed the gap between the parts of one hybrid frame, or those parts are dropped.
     pub fn new(device: DeviceInfo, silence: Micros) -> Self {
         FrameAssembler {
@@ -91,12 +103,6 @@ impl FrameAssembler {
             scan: None,
             warned_count: false,
         }
-    }
-
-    /// Changes the silence timeout (settings change). Call after [`reset`](Self::reset), so
-    /// no contact or partial frame measured against the old timeout survives.
-    pub fn set_silence(&mut self, silence: Micros) {
-        self.silence = silence;
     }
 
     /// The device this assembler converts units for.
@@ -1467,21 +1473,6 @@ mod tests {
             }
             assert_eq!(times, vec![t0, t0 + 8_000, t0 + 16_000], "gap {gap_ms} ms");
         }
-    }
-
-    #[test]
-    fn set_silence_after_reset_applies_the_new_timeout() {
-        // Review INT-02: a live settings change resets the assembler and changes its timeout.
-        let mut a = asm();
-        feed(&mut a, &report(0, Some(1), &[rc(0, 1, 1)]));
-        a.reset();
-        a.set_silence(Micros::from_ms(200));
-        feed(&mut a, &report(1_000, Some(1), &[rc(0, 1, 1)]));
-        assert_eq!(a.next_deadline(), Some(Micros(1_000 + 200_000)));
-        a.reset();
-        a.set_silence(Micros::from_ms(20));
-        feed(&mut a, &report(2_000, Some(1), &[rc(0, 1, 1)]));
-        assert_eq!(a.next_deadline(), Some(Micros(2_000 + 20_000)));
     }
 
     #[test]
