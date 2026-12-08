@@ -62,6 +62,11 @@ pub struct Contact {
 }
 
 /// A complete, consistent set of contacts at one instant — the engine's only input.
+///
+/// Snapshot contract: `contacts` lists every contact of the device still touching at `t`. A
+/// contact that touched in the device's previous frame and is absent here has lifted; its `Up`
+/// is included when there is room, but consumers must not rely on it. A frame may have no
+/// contacts when only the physical `button` changed.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Frame {
     pub device: DeviceId,
