@@ -134,20 +134,25 @@ impl EngineThread {
     }
 
     fn run(&mut self, mut input: Receiver<InputEvent>, ctl: Receiver<EngineCtl>) {
+        // The overdue deadline last ticked ahead of input. If a tick leaves the same deadline
+        // overdue (a timer that does not clear), input and control are served before the next
+        // tick, so the thread can never spin past Shutdown.
+        let mut ticked_overdue: Option<Micros> = None;
         loop {
-            let wait = self
-                .next_deadline()
-                .map(|d| Micros(d.0.saturating_sub(mp_platform::now().0)));
+            let deadline = self.next_deadline();
+            let wait = deadline.map(|d| Micros(d.0.saturating_sub(mp_platform::now().0)));
             // An overdue deadline runs before any queued input: a steady stream of reports
             // (from this or another device) must not starve timeouts, and a deadline is always
             // processed before input that arrived after it (review INT-03).
-            if wait == Some(Micros::ZERO) {
+            if wait == Some(Micros::ZERO) && deadline != ticked_overdue {
+                ticked_overdue = deadline;
                 let step = catch_unwind(AssertUnwindSafe(|| self.on_tick(mp_platform::now())));
                 if let Err(payload) = step {
                     self.recover(payload);
                 }
                 continue;
             }
+            ticked_overdue = None;
             let precise = wait.is_some_and(|w| w < PRECISE_TIMER_HORIZON);
             if precise != self.precise_timers {
                 self.precise_timers = precise;
