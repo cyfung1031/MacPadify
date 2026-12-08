@@ -84,7 +84,7 @@ Columns
 | Key | Type / range | Default | Notes |
 |---|---|---|---|
 | `dragging.style` | off \| three_finger \| double_tap \| double_tap_lock | three_finger | macOS "Dragging style": Without Drag Lock / With Drag Lock / Three Finger Drag. `double_tap*` maps to OS `tapAndDragEnabled` + ENG lock. |
-| `dragging.button` | primary \| secondary \| middle | primary | Logical button (respects swapped buttons). |
+| `dragging.button` | primary \| secondary \| middle | primary | Logical button (respects swapped buttons). `left`/`right` are also read. On the IPC wire (JSON) the button keeps its `MouseButton` spelling and `pause_hotkey = "none"` is `null`: the file spellings are disk-only (`mp_config::disk`). |
 | `dragging.release_delay_ms` | 0‥2000 | 500 | Grace period to lift and re-place fingers without dropping (reference: `ReleaseDelay`). 0 = drop immediately. |
 | `dragging.cursor_speed` | 0.0‥1.0 | 0.5 | Drag motion gain. |
 | `dragging.cursor_acceleration` | 0.0‥1.0 | 0.5 | Uses the reference's sigmoid curve (see `GESTURE_ENGINE.md` §6). |
@@ -154,7 +154,10 @@ swipe_min_distance_mm 3‥50, swipe_direction_ratio 1‥5, edge_zone_mm 1‥20, 
 ## 9. Conflict resolution and clamping (implemented in `mp-config::validate::normalize`)
 
 Applied after every load and every edit; each forced change returns a `Warning` the UI shows
-inline under the affected row (never a modal). Values are clamped, never rejected. Device
+inline under the affected row (never a modal). Values that parse are clamped, never rejected
+(a parseable but disallowed enum value, such as drag button `x1`, maps to an allowed one). A
+value of the wrong type or an unknown enum spelling is a parse failure: the file is treated as
+corrupt (§10), not clamped. Device
 overrides that are NaN become "inherit". An app rule with no process name is dropped; an unknown
 binding key is dropped from its rule, not the whole rule (both logged only).
 
