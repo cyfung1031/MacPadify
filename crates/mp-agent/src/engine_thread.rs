@@ -307,8 +307,8 @@ impl EngineThread {
             EngineCtl::Settings(s) => {
                 // Engine, assembler and mapper switch together (review INT-02): the engine
                 // cancels its gesture and forgets its contacts, so the assembler drops its
-                // contact set and partial frame too and takes the new silence timeout. The same
-                // physical input then behaves exactly as after a replug.
+                // contact set and partial frame too (its lift silence is the fixed
+                // `LIFT_SILENCE`, not a setting). The same physical input then behaves exactly as after a replug.
                 let now = mp_platform::now();
                 let ids: Vec<DeviceId> = self.devices.keys().copied().collect();
                 for id in ids {
@@ -572,7 +572,7 @@ mod tests {
         let settings = linear_drag();
         let info = device(1);
         let cfg = EngineConfig::compile(&settings, &info);
-        let silence = cfg.settle;
+        let silence = LIFT_SILENCE;
         let mut p = DevicePipeline {
             assembler: FrameAssembler::new(info, silence),
             engine: Engine::new(cfg),
