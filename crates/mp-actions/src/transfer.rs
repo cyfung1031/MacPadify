@@ -18,6 +18,10 @@ pub const MAX_FRAME_PX: f32 = 16_384.0;
 /// Upper bound of `dragging.smoothing_frames` (`mp-config::validate` clamps to 1‥=10).
 pub const MAX_SMOOTHING_FRAMES: usize = 10;
 
+/// Chunks of at most `MAX_FRAME_PX` per axis that a smoothing tail needs:
+/// `ceil((MAX_SMOOTHING_FRAMES − 1) / 2)` plus one for the sub-pixel remainder.
+pub const MAX_TAIL_CHUNKS: usize = MAX_SMOOTHING_FRAMES / 2 + 1;
+
 /// Average finger speed in mm/ms, the centre of the reference acceleration curve.
 pub const AVERAGE_FINGER_SPEED_MM_PER_MS: f32 = 0.08;
 
@@ -86,6 +90,8 @@ fn sigmoid(x: f64) -> f64 {
 /// One drag frame: finger delta (mm) → pixel delta (sub-pixel, not yet rounded).
 /// `px = mm × dpi/25.4 × gain(cursor_speed) × drag_acceleration(speed, cursor_acceleration)`.
 /// `speed_mm_per_ms` is the frame's finger speed; `dpi` falls back to `DEFAULT_DPI` when unusable.
+/// The combined factor is applied before the single clamp, so the result is always within
+/// ±`MAX_FRAME_PX` per axis.
 pub fn drag_px(
     delta_mm: Vec2,
     speed_mm_per_ms: f32,
@@ -93,19 +99,26 @@ pub fn drag_px(
     cursor_acceleration: f32,
     dpi: f32,
 ) -> Vec2 {
-    let k = gain(cursor_speed) * drag_acceleration(speed_mm_per_ms, cursor_acceleration);
-    mm_to_px(delta_mm, dpi).scale(k)
+    let k = px_per_mm(dpi)
+        * gain(cursor_speed)
+        * drag_acceleration(speed_mm_per_ms, cursor_acceleration);
+    Vec2::new(sanitize_px(delta_mm.x * k), sanitize_px(delta_mm.y * k))
 }
 
-/// Converts mm deltas to pixels at `dpi` (linear, sub-pixel). Non-finite or non-positive DPI
-/// falls back to `DEFAULT_DPI`; NaN components become zero; magnitudes clamp to `MAX_FRAME_PX`.
-pub fn mm_to_px(mm: Vec2, dpi: f32) -> Vec2 {
+/// Pixels per millimetre at `dpi`; non-finite or non-positive DPI falls back to `DEFAULT_DPI`.
+fn px_per_mm(dpi: f32) -> f32 {
     let dpi = if dpi.is_finite() && dpi > 0.0 {
         dpi
     } else {
         DEFAULT_DPI
     };
-    let k = dpi / MM_PER_INCH;
+    dpi / MM_PER_INCH
+}
+
+/// Converts mm deltas to pixels at `dpi` (linear, sub-pixel). Non-finite or non-positive DPI
+/// falls back to `DEFAULT_DPI`; NaN components become zero; magnitudes clamp to `MAX_FRAME_PX`.
+pub fn mm_to_px(mm: Vec2, dpi: f32) -> Vec2 {
+    let k = px_per_mm(dpi);
     Vec2::new(sanitize_px(mm.x * k), sanitize_px(mm.y * k))
 }
 
@@ -146,7 +159,10 @@ impl SubpixelAccumulator {
 /// `dragging.smoothing_frames`: averages the last N frames of pixel motion.
 ///
 /// The windowed average lags the input, so the motion not yet emitted is tracked in `owed`.
-/// `flush` hands that out when the drag ends, so smoothing never drops distance.
+/// `flush` hands that out when the drag ends, so smoothing never drops distance. With inputs
+/// bounded by `MAX_FRAME_PX`, `owed` is at most `(N − 1) / 2 × MAX_FRAME_PX` per axis (4.5× for
+/// N = 10), so the tail can exceed one frame's bound: callers emit it in chunks
+/// ([`MAX_TAIL_CHUNKS`]).
 #[derive(Debug, Default, Clone)]
 pub struct FrameSmoother {
     history: [Vec2; MAX_SMOOTHING_FRAMES],
@@ -661,5 +677,15 @@ mod tests {
         s.reset();
         assert_eq!(s.flush(), Vec2::ZERO);
         assert_eq!(s.push(Vec2::new(5.0, 0.0), 1), Vec2::new(5.0, 0.0));
+    }
+
+    #[test]
+    fn drag_px_bound_holds_after_gain_and_acceleration() {
+        // Review ACT-01: the clamp applies to the combined factor, not before it.
+        for mm in [1.0e3f32, 1.0e6, f32::MAX, f32::INFINITY] {
+            let px = drag_px(Vec2::new(mm, -mm), 4.0, 1.0, 1.0, 400.0);
+            assert_eq!(px.x, MAX_FRAME_PX, "{mm}");
+            assert_eq!(px.y, -MAX_FRAME_PX, "{mm}");
+        }
     }
 }

@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use mp_actions::{ActionMapper, MapContext};
 use mp_config::Settings;
+use mp_core::record::RecordReader;
 use mp_core::{FrameAssembler, Micros};
 use mp_engine::{Engine, EngineConfig};
 
@@ -44,14 +45,17 @@ fn settings_arg(args: &[String]) -> Option<&str> {
         .map(String::as_str)
 }
 
-fn load(path: &Path) -> Result<mp_core::record::Recording, String> {
+type Reader = RecordReader<std::io::BufReader<std::fs::File>>;
+
+/// Opens a recording for streaming: reports are read one at a time, never all held in memory.
+fn open(path: &Path) -> Result<Reader, String> {
     let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    mp_core::record::read(std::io::BufReader::new(file)).map_err(|e| e.to_string())
+    RecordReader::new(std::io::BufReader::new(file)).map_err(|e| e.to_string())
 }
 
 fn info(path: &Path) -> Result<(), String> {
-    let rec = load(path)?;
-    let h = &rec.header;
+    let mut reader = open(path)?;
+    let h = reader.header().clone();
     println!(
         "device   : {} ({:04x}:{:04x}) {:.1}×{:.1} mm{}",
         h.device.display_name,
@@ -67,29 +71,34 @@ fn info(path: &Path) -> Result<(), String> {
     );
     println!("created  : {}", h.created);
     println!("note     : {}", h.note);
-    println!("reports  : {}", rec.reports.len());
-    if let (Some(a), Some(b)) = (rec.reports.first(), rec.reports.last()) {
-        println!("duration : {:.1} ms", b.t.saturating_sub(a.t).as_ms_f32());
+    let (mut count, mut hybrid) = (0usize, 0usize);
+    let (mut first, mut last) = (None, None);
+    while let Some(r) = reader.next_report().map_err(|e| e.to_string())? {
+        count += 1;
+        hybrid += usize::from(r.contact_count == Some(0));
+        first.get_or_insert(r.t);
+        last = Some(r.t);
     }
-    let hybrid = rec
-        .reports
-        .iter()
-        .filter(|r| r.contact_count == Some(0))
-        .count();
+    println!("reports  : {count}");
+    if let (Some(a), Some(b)) = (first, last) {
+        println!("duration : {:.1} ms", b.saturating_sub(a).as_ms_f32());
+    }
     println!("hybrid continuation reports: {hybrid}");
     Ok(())
 }
 
 /// Same pipeline as the agent's engine thread, single device, offline.
 fn run(path: &Path, settings: Option<&str>) -> Result<(), String> {
-    let rec = load(path)?;
+    let mut reader = open(path)?;
+    let device = reader.header().device.clone();
     let settings: Settings = match settings {
-        Some(p) => toml::from_str(&std::fs::read_to_string(p).map_err(|e| e.to_string())?)
-            .map_err(|e| e.to_string())?,
+        Some(p) => {
+            mp_config::disk::from_str(&std::fs::read_to_string(p).map_err(|e| e.to_string())?)?
+        }
         None => Settings::default(),
     };
-    let cfg = EngineConfig::compile(&settings, &rec.header.device);
-    let mut assembler = FrameAssembler::new(rec.header.device.clone(), cfg.settle);
+    let cfg = EngineConfig::compile(&settings, &device);
+    let mut assembler = FrameAssembler::new(device, cfg.settle);
     let mut engine = Engine::new(cfg);
     let mut mapper = ActionMapper::new(Arc::new(settings));
     let ctx = MapContext {
@@ -100,7 +109,8 @@ fn run(path: &Path, settings: Option<&str>) -> Result<(), String> {
     let mut frames = Vec::new();
     let mut events = Vec::new();
     let mut last_t = Micros::ZERO;
-    for report in &rec.reports {
+    while let Some(report) = reader.next_report().map_err(|e| e.to_string())? {
+        let report = &report;
         // Fire deadlines that passed between reports, exactly like the engine thread.
         while let Some(d) = engine.next_deadline().filter(|d| *d <= report.t) {
             engine.on_tick(d, &mut events);
