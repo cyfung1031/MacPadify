@@ -5,6 +5,8 @@ mod app;
 mod engine_thread;
 mod ipc_server;
 mod msg;
+mod ownership;
+mod session;
 mod system;
 
 use std::time::{Duration, Instant};
@@ -134,11 +136,21 @@ fn take_over() -> Option<mp_platform::Platform> {
     }
 }
 
+/// One-shot message to the running agent. `OpenSettings` goes alone (the launcher exception);
+/// anything else needs a session, so a `Hello` is sent first.
 fn send_to_running_agent(msg: UiToAgent) {
     let name = mp_platform::ipc::endpoint_name();
     match mp_platform::ipc::connect(&name) {
         Ok(mut s) => {
-            if let Err(e) = write_message(&mut s, &msg) {
+            let hello = UiToAgent::Hello {
+                protocol: mp_ipc::PROTOCOL_VERSION,
+            };
+            let sent = if msg == UiToAgent::OpenSettings {
+                write_message(&mut s, &msg)
+            } else {
+                write_message(&mut s, &hello).and_then(|()| write_message(&mut s, &msg))
+            };
+            if let Err(e) = sent {
                 log::warn!("cannot reach the running agent: {e}");
             }
         }

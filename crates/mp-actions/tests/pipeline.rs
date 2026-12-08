@@ -654,6 +654,60 @@ fn two_finger_swipe_from_the_right_edge_opens_notification_center() {
     assert_eq!(p.commands(), vec![chord(&[VK_WIN, VK_N])]);
 }
 
+// ─────────────────────── one touch, one discrete gesture ───────────────────────
+
+/// Review ENG-01 / DISC-01: four fingers slide 13 mm (a swipe), stay down past the cooldown,
+/// then slide 13 mm more before lifting. One physical touch switches the desktop once, with the
+/// default cooldown and with none. A second, separate touch switches again.
+#[test]
+fn long_swipe_on_one_touch_fires_once_across_the_cooldown() {
+    for cooldown_ms in [350, 0] {
+        let mut s = Settings::default();
+        s.advanced.gesture_cooldown_ms = cooldown_ms;
+        let mut p = Pipeline::new(s);
+        let at = [(400, 300), (500, 300), (600, 300), (700, 300)];
+        p.place(&at);
+        p.hold(60);
+        p.slide(-130, 0, 26);
+        p.hold(400);
+        p.slide(-130, 0, 26);
+        p.lift_all();
+        p.idle(600);
+        assert_single_swipe(&p, 4, Direction::Left);
+        assert_eq!(
+            p.commands(),
+            vec![chord(&[VK_CTRL, VK_WIN, VK_RIGHT])],
+            "cooldown {cooldown_ms}"
+        );
+
+        // A new touch is a new gesture.
+        p.place(&at);
+        p.hold(60);
+        p.slide(-130, 0, 26);
+        p.lift_all();
+        p.idle(600);
+        assert_eq!(p.events.len(), 2, "cooldown {cooldown_ms}: {:?}", p.events);
+    }
+}
+
+/// The same for the right-edge swipe: it cannot re-anchor on its original edge start.
+#[test]
+fn edge_swipe_on_one_touch_fires_once() {
+    let mut s = Settings::default();
+    s.advanced.gesture_cooldown_ms = 0;
+    let mut p = Pipeline::new(s);
+    p.place(&[(960, 300), (970, 500)]);
+    p.hold(60);
+    p.slide(-140, 0, 28);
+    p.hold(400);
+    p.slide(-140, 0, 28);
+    p.lift_all();
+    p.idle(600);
+    assert_eq!(p.events.len(), 1, "{:?}", p.events);
+    assert_eq!(p.events[0].kind, GestureKind::EdgeSwipeFromRight);
+    assert_eq!(p.commands(), vec![chord(&[VK_WIN, VK_N])]);
+}
+
 // ───────────────────────────────── rest ─────────────────────────────────
 
 /// Three fingers resting on the pad with ±0.2 mm sensor jitter for 3 s. Net travel never reaches

@@ -87,6 +87,12 @@ impl FrameAssembler {
         }
     }
 
+    /// Changes the silence timeout (settings change). Call after [`reset`](Self::reset), so
+    /// no contact or partial frame measured against the old timeout survives.
+    pub fn set_silence(&mut self, silence: Micros) {
+        self.silence = silence;
+    }
+
     /// The device this assembler converts units for.
     pub fn device(&self) -> &DeviceInfo {
         &self.device
@@ -1466,6 +1472,21 @@ mod tests {
             }
             assert_eq!(times, vec![t0, t0 + 8_000, t0 + 16_000], "gap {gap_ms} ms");
         }
+    }
+
+    #[test]
+    fn set_silence_after_reset_applies_the_new_timeout() {
+        // Review INT-02: a live settings change resets the assembler and changes its timeout.
+        let mut a = asm();
+        feed(&mut a, &report(0, Some(1), &[rc(0, 1, 1)]));
+        a.reset();
+        a.set_silence(Micros::from_ms(200));
+        feed(&mut a, &report(1_000, Some(1), &[rc(0, 1, 1)]));
+        assert_eq!(a.next_deadline(), Some(Micros(1_000 + 200_000)));
+        a.reset();
+        a.set_silence(Micros::from_ms(20));
+        feed(&mut a, &report(2_000, Some(1), &[rc(0, 1, 1)]));
+        assert_eq!(a.next_deadline(), Some(Micros(2_000 + 20_000)));
     }
 
     #[test]
