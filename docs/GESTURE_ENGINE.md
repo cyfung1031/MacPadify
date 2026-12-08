@@ -125,11 +125,19 @@ as soon as travel exceeds `tap_max_travel_mm`, which is below `start_distance_mm
   set changes in a way the owner declared it cannot handle (`accepts_count(n)`).
 - Discrete gestures (Swipe, EdgeSwipe, ThumbPinch, Tap, Rotate) end immediately after Begin.
   A `Begin` whose events carry `Phase::Discrete` is one-shot: the arbiter emits it, owns nothing,
-  and starts a `gesture_cooldown_ms` window for the current finger count. Discrete begins of that
-  count are dropped during the window; other counts and continuous gestures are unaffected.
+  and starts a `gesture_cooldown_ms` window for the gesture's own finger count (from the event,
+  e.g. `Tap { fingers }`, not the frame it fired on). Swipes (`Swipe`, `PageSwipe`,
+  `EdgeSwipeFromRight`) of that count are dropped during the window; taps, other counts and
+  continuous gestures are unaffected.
+- Touch session: one touch (first finger down to finger count 0) fires at most one discrete
+  gesture from touch frames. Recognizers are reset after a discrete win, so the arbiter marks the
+  session spent and drops further discrete begins until every finger lifts. The cooldown is a
+  separate debounce between sessions. Tick-driven discretes (a tap resolved after its window)
+  belong to an earlier touch and neither spend nor are blocked by the current session.
 - The owner is cancelled (its `cancel` events are emitted, then everything is reset) when the
-  finger count is one it does not accept. Owner `Fail` releases silently. A `Begin` proposed by
-  the owner is ignored.
+  finger count is one it does not accept. Owner `Fail` also runs `cancel` before releasing; if
+  that emits no `End`/`Cancel`, the arbiter emits a `Cancel` of the owner's `Begin` kind, so a
+  held output is always released. A `Begin` proposed by the owner is ignored.
 - `tick` reaches only recognizers whose `next_deadline` has passed. An expired cooldown is cleared
   on the first frame or tick at or after its end.
 - Disabled-by-config recognizers are not constructed (`EngineConfig::build_recognizers`).
