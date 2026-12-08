@@ -205,7 +205,17 @@ as soon as travel exceeds `tap_max_travel_mm`, which is below `start_distance_mm
   - Drag accel: the reference sigmoid
     `0.7 + 0.8·σ(2.6a·(v − 1 + (3 − log2(0.8/0.3 − 1))/(2.6a)) − 3)` with a = acceleration×2;
     a=0 ⇒ 1.0. Velocity v normalized to "1 = average speed" ≈ 0.08 mm/ms.
-  - Sub-pixel remainder carried between frames (reference `_decimalX`).
+    Continuity at a→0: the raw sigmoid tends to ≈0.959 there, so the output is blended toward 1.0
+    as `1 + min(a,1)·(raw − 1)`. a ≥ 1 (default, slider 0.5) is the raw sigmoid unchanged; a→0⁺ → 1.0.
+  - Finger speed for `a` is `|delta| / Δt` of the drag frame (ms); a frame with no time elapsed
+    reuses the previous speed. The speed is clamped to 0‥4 × average (NaN counts as 0).
+  - `dragging.smoothing_frames` = N averages the last N frames of px motion. The lag is owed,
+    and End emits the owed motion. Cancel drops it.
+  - Sub-pixel remainder carried between frames (reference `_decimalX`). End rounds the last
+    remainder to nearest, so a finished drag is within ½ px of its exact total.
+  - Non-finite input is never propagated: NaN deltas are dropped, non-finite or ≤ 0 DPI falls
+    back to 96, and out-of-range sliders clamp (non-finite sliders use the spec default).
+  - [P5] Pointer, scroll and pinch are not mapped yet. They produce no output.
 - Scroll (macpadify engine): wheel units = mm × 120/`mm_per_notch(speed)`; hi-res wheel
   deltas sent as-is (Windows supports < 120). Momentum: v₀ from last 50 ms, exponential decay
   τ = {short: 120, natural: 325, long: 600} ms (macOS ≈ 325), stop at < 0.02 mm/ms or on touch.
