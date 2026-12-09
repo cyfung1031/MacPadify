@@ -346,6 +346,12 @@ Windows build measures them.
 | Latency | report in → `SendInput` out ≤ 1 ms at p99 (engine work is µs) | no allocation, no locks and no disk I/O on the hot path; trace logging compiled out of release builds; above-normal thread priority; EcoQoS opt-out |
 | Startup | agent ready ≤ 150 ms, window shown ≤ 300 ms | no runtime to load; settings read once |
 
+"No allocation on the hot path" is measured for the pure core only (`mp-actions/tests/no_alloc.rs`):
+assembler, engine and mapper in steady continuous gestures of the covered kinds, with a bounded
+one-shot budget for building a key chord. The agent's dispatch (foreground name, gesture tee),
+the output channel, the logger and `SendInput` are not measured; neither are latency, channel
+depth or binary size (review PERF-02).
+
 Hot crates (`mp-core`, `mp-engine`, `mp-actions`, Slint's software renderer) are built at
 `opt-level=3` inside the size-optimised profile. `panic = "unwind"` stays, because recovering
 from an engine panic is worth the small size cost.

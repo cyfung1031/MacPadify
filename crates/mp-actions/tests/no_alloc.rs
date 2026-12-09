@@ -57,9 +57,11 @@ static GLOBAL: counting::Counting = counting::Counting;
 
 const DPI: f32 = 96.0;
 const REPORT_MS: u64 = 8;
-/// Mapper allocations allowed for one `Discrete` step: building the key chord. The swipe in
+/// Most mapper allocations allowed for one `Discrete` step: building the key chord. The swipe in
 /// `four_finger_swipe_allocates_only_for_its_one_shot_chord` measures 7 (`parse_chord`'s vectors and
-/// the `Keys` vector). A regression that allocates per key or per frame exceeds this.
+/// the `Keys` vector). A regression that allocates per key or per frame exceeds this. Zero is
+/// allowed (review PERF-04): precompiled chords should pass, and `keys == 1` already keeps the
+/// test from passing vacuously.
 const CHORD_ALLOC_BUDGET: usize = 8;
 
 /// A zero count in the tests below means something only if the counter sees ordinary allocations.
@@ -303,7 +305,7 @@ fn four_finger_swipe_allocates_only_for_its_one_shot_chord() {
     assert_eq!(r.discrete_steps, 1, "exactly one swipe");
     assert_eq!(r.keys, 1, "the swipe sent its bound chord");
     assert!(
-        (1..=CHORD_ALLOC_BUDGET).contains(&r.discrete_mapper_allocs),
+        r.discrete_mapper_allocs <= CHORD_ALLOC_BUDGET,
         "the one-shot chord should allocate in the mapper, within budget: got {}",
         r.discrete_mapper_allocs
     );

@@ -1072,6 +1072,34 @@ mod tests {
     }
 
     #[test]
+    fn button_switch_after_a_maximal_tail_fits_one_batch() {
+        // The largest batch: a held drag with the longest smoothing tail, then a Begin with a
+        // different button (tail, old up, new down). It must fit `CommandBatch` and keep order.
+        let mut s = linear_settings();
+        s.dragging.smoothing_frames = 10;
+        s.dragging.cursor_speed = 1.0;
+        s.dragging.cursor_acceleration = 1.0;
+        let mut m = ActionMapper::new(Arc::new(s.clone()));
+        let ctx = ctx_dpi(25.4);
+        let mut events = vec![drag(Phase::Begin, 0, 0.0, 0.0)];
+        for k in 1..=10u64 {
+            events.push(drag(Phase::Change, k * 8_000, 1.0e6, 0.0));
+        }
+        run(&mut m, &events, &ctx);
+        s.dragging.button = mp_config::MouseButton::Right;
+        m.set_settings(Arc::new(s));
+        let cmds = m.map(&drag(Phase::Begin, 90_000, 0.0, 0.0), &ctx).commands;
+        let n = cmds.len();
+        assert!(n <= mp_core::MAX_COMMANDS_PER_EVENT);
+        assert!(n >= 4, "a split tail, then the switch: {cmds:?}");
+        assert!(cmds[..n - 2]
+            .iter()
+            .all(|c| matches!(c, OutputCommand::Move { .. })));
+        assert_eq!(cmds[n - 2], button(Button::Primary, false));
+        assert_eq!(cmds[n - 1], button(Button::Secondary, true));
+    }
+
+    #[test]
     fn app_rule_disable_all_drops_the_owed_tail_on_end() {
         // Smoothing lag from frames before the switch must not move the cursor inside the app.
         let mut s = linear_settings();
