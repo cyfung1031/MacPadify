@@ -9,7 +9,7 @@ pub mod output;
 pub mod record;
 pub mod time;
 
-pub use assembler::FrameAssembler;
+pub use assembler::{FrameAssembler, LIFT_SILENCE};
 pub use device::{AxisInfo, DeviceId, DeviceInfo, DeviceKey};
 pub use frame::{
     Contact, ContactPhase, Contacts, Frame, RawContact, RawContacts, RawReport, MAX_CONTACTS,

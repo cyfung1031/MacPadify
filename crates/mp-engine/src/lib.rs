@@ -12,6 +12,8 @@ pub use event::{
     ClickKind, EventBuf, GestureEvent, GestureKind, Phase, RotateDir, MAX_EVENTS_PER_CALL,
 };
 
+use std::borrow::Cow;
+
 use mp_core::{Frame, Micros};
 
 use crate::arbiter::Arbiter;
@@ -21,6 +23,10 @@ pub struct Engine {
     cfg: EngineConfig,
     tracker: ContactTracker,
     arbiter: Arbiter,
+    /// Latest time seen from any input. Every input is processed at no earlier than this, so
+    /// event times never decrease even when a frame's time (device scan time rebased onto the
+    /// host clock) lags a deadline already ticked.
+    clock: Micros,
 }
 
 impl Engine {
@@ -30,6 +36,7 @@ impl Engine {
             cfg,
             tracker: ContactTracker::new(),
             arbiter,
+            clock: Micros::ZERO,
         }
     }
 
@@ -39,6 +46,7 @@ impl Engine {
 
     /// Swap configuration. Any active gesture is cancelled (emits Cancel events into `out`).
     pub fn set_config(&mut self, cfg: EngineConfig, now: Micros, out: &mut Vec<GestureEvent>) {
+        let now = self.advance(now);
         self.arbiter.rebuild(&cfg, now, out);
         self.tracker.reset();
         self.cfg = cfg;
@@ -47,13 +55,20 @@ impl Engine {
     /// Feeds one frame. Events are appended to `out`, which the caller owns and reuses: `clear()` it
     /// between calls. Once it has grown to its working size, this allocates nothing.
     pub fn on_frame(&mut self, frame: &Frame, out: &mut Vec<GestureEvent>) {
-        let state = self.tracker.update(frame, &self.cfg);
+        let t = self.advance(frame.t);
+        let frame = if t == frame.t {
+            Cow::Borrowed(frame)
+        } else {
+            Cow::Owned(Frame { t, ..frame.clone() })
+        };
+        let state = self.tracker.update(&frame, &self.cfg);
         self.arbiter.update(state, &self.cfg, out);
     }
 
     /// Delivers a deadline (release delay, tap timeout, momentum). Events are appended to `out`, as
     /// for `on_frame`.
     pub fn on_tick(&mut self, now: Micros, out: &mut Vec<GestureEvent>) {
+        let now = self.advance(now);
         self.arbiter.tick(now, &self.cfg, out);
     }
 
@@ -61,9 +76,57 @@ impl Engine {
         self.arbiter.next_deadline()
     }
 
+    /// Moves the engine clock to `t` if later, and returns the clock (review HARD-03).
+    fn advance(&mut self, t: Micros) -> Micros {
+        self.clock = self.clock.max(t);
+        self.clock
+    }
+
     /// Device lost / engine paused: cancel everything and release held buttons.
     pub fn reset(&mut self, now: Micros, out: &mut Vec<GestureEvent>) {
+        let now = self.advance(now);
         self.arbiter.cancel_owner(now, out);
         self.tracker.reset();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testkit::Script;
+    use mp_config::Settings;
+    use mp_core::{DeviceInfo, Vec2};
+
+    /// Review HARD-03: a frame stamped before a tick already processed (scan time rebased onto
+    /// the host clock can lag it) is handled at the engine clock, so event times never go back.
+    #[test]
+    fn events_are_stamped_no_earlier_than_any_earlier_input() {
+        let mut e = Engine::new(EngineConfig::compile(
+            &Settings::default(),
+            &DeviceInfo::mock(),
+        ));
+        let mut out = Vec::new();
+        let late = Micros::from_ms(10_000);
+        e.on_tick(late, &mut out);
+        assert!(out.is_empty());
+        let frames = Script::new()
+            .down(&[
+                Vec2::new(20.0, 30.0),
+                Vec2::new(30.0, 30.0),
+                Vec2::new(40.0, 30.0),
+            ])
+            .hold_ms(40)
+            .up_all()
+            .frames();
+        assert!(frames.iter().all(|f| f.t < late));
+        for f in &frames {
+            e.on_frame(f, &mut out);
+        }
+        assert_eq!(out.len(), 1, "{out:?}");
+        assert_eq!(out[0].kind, GestureKind::Tap { fingers: 3 });
+        assert_eq!(
+            out[0].t, late,
+            "stamped at the engine clock, not the stale frame time"
+        );
     }
 }

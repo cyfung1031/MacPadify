@@ -28,8 +28,10 @@ const OUTPUT_QUEUE: usize = 256;
 
 struct Client {
     tx: Sender<AgentToUi>,
-    /// Sent `Hello`, i.e. a settings window (a one-shot launcher never does).
+    /// Completed a valid `Hello`, i.e. a settings window. A one-shot `OpenSettings` launcher
+    /// never does; a `Quit` launcher does but disconnects at once.
     window: bool,
+    session: crate::session::Session,
     frames: bool,
     gestures: bool,
 }
@@ -90,17 +92,9 @@ impl App {
         } = platform;
 
         let store = SettingsStore::new(paths.settings());
-        // A read-only or broken data folder must not stop gestures: run on defaults in memory.
-        let (settings, warnings) = store.load().unwrap_or_else(|e| {
-            log::error!("cannot load settings ({e}); using defaults");
-            let mut s = Settings::default();
-            let mut w = normalize(&mut s);
-            w.push(Warning {
-                key: "general".into(),
-                message_id: "warn-settings-unwritable".into(),
-            });
-            (s, w)
-        });
+        // Content and I/O problems come back as defaults plus warnings, so a read-only or broken
+        // data folder never stops gestures (docs/SETTINGS_SPEC.md §10).
+        let (settings, warnings) = store.load();
         let settings = Arc::new(settings);
         let (agent_tx, agent_rx) = unbounded::<AgentMsg>();
 
@@ -219,6 +213,7 @@ impl App {
                     Client {
                         tx,
                         window: false,
+                        session: crate::session::Session::default(),
                         frames: false,
                         gestures: false,
                     },
@@ -276,12 +271,30 @@ impl App {
 
     /// Returns false when the agent should quit.
     fn on_ui(&mut self, client: ClientId, msg: UiToAgent) -> bool {
+        let gate = self
+            .clients
+            .get(&client)
+            .map(|c| c.session.admit(&msg))
+            .unwrap_or(crate::session::Gate::NeedsHello);
+        if gate == crate::session::Gate::NeedsHello {
+            log::warn!("ipc client {client}: {msg:?} before a valid Hello, refused");
+            self.send(
+                client,
+                AgentToUi::Error {
+                    message_id: "err-protocol-mismatch".into(),
+                    detail: "Hello with a matching protocol version required".into(),
+                },
+            );
+            return true;
+        }
         match msg {
             UiToAgent::Hello { protocol } => {
-                if let Some(c) = self.clients.get_mut(&client) {
-                    c.window = true;
-                }
-                let reply = if protocol == PROTOCOL_VERSION {
+                let ok = self.clients.get_mut(&client).is_some_and(|c| {
+                    let ok = c.session.hello(protocol);
+                    c.window = ok;
+                    ok
+                });
+                let reply = if ok {
                     AgentToUi::Welcome {
                         protocol: PROTOCOL_VERSION,
                         state: Box::new(self.state()),

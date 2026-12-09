@@ -175,8 +175,8 @@ impl ContactTracker {
     /// owned by the tracker and valid until the next call.
     ///
     /// Rules (GESTURE_ENGINE.md §3):
-    /// - Timestamps: `dt` is the gap to the previous frame, saturating at zero, so a
-    ///   non-monotonic clock never yields negative time. A zero `dt` moves positions but leaves
+    /// - Timestamps: `dt` is the gap to the latest frame time seen, saturating at zero, so a
+    ///   non-monotonic clock never yields negative or inflated time. A zero `dt` moves positions but leaves
     ///   velocity unchanged.
     /// - A contact is a palm when palm rejection is on and its HID confidence is off or its
     ///   reported size exceeds 15 mm. Palms are tracked but not counted.
@@ -197,7 +197,10 @@ impl ContactTracker {
         let dt = self
             .last_t
             .map_or(Micros::ZERO, |prev| t.saturating_sub(prev));
-        self.last_t = Some(t);
+        // The reference clock never goes backwards: after a regressed timestamp the next `dt`
+        // is measured from the latest time seen, not from the regressed one (which would
+        // inflate it and distort velocity).
+        self.last_t = Some(self.last_t.map_or(t, |prev| prev.max(t)));
         let dt_ms = dt.as_ms_f32();
 
         // Contacts that lifted last frame leave now.
@@ -1596,8 +1599,11 @@ mod tests {
         let s = tr.update(&frame_us(50_000, &[mv(1, 11.6, 10.0)]), &cfg);
         assert_eq!(s.dt, Micros::ZERO);
         assert!(find(s, 1).velocity.x.is_finite());
-        // Time recovers: dt is measured from the regressed timestamp.
+        // Still behind the latest time seen: zero, not 8 ms from the regressed timestamp.
         let s = tr.update(&frame_us(58_000, &[mv(1, 12.4, 10.0)]), &cfg);
+        assert_eq!(s.dt, Micros::ZERO);
+        // Measured from the latest time seen once the clock passes it.
+        let s = tr.update(&frame_us(116_000, &[mv(1, 13.2, 10.0)]), &cfg);
         assert_eq!(s.dt, Micros::from_ms(8));
     }
 

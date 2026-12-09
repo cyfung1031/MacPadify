@@ -266,7 +266,7 @@ const TABS=[
  fine:[R("Start distance (mm)","","dragging.start_distance_mm",sl("0.5","10",16),"drag3",{dep:1}),
  R("Ignore jumps above (mm, 0 = off)","","dragging.max_jump_mm",sl("0","30",0),"drag3",{dep:1}),
  R("Smoothing (frames)","","dragging.smoothing_frames",nm(1,1,10),"drag3",{dep:1}),
- R("Finger settle time (ms)","","advanced.finger_settle_ms",nm(40,0,200),"drag3",{dep:1})]},
+ R("Finger settle time (ms)","","advanced.finger_settle_ms",nm(40,20,200),"drag3",{dep:1})]},
 {id:"gen",name:"General",file:"ui/panes/general.slint",rows:[
  R("Launch at login","","general.launch_at_login",tg(true),""),
  R("Work with administrator apps","Needs one administrator approval","general.work_with_admin_apps",tg(false),""),

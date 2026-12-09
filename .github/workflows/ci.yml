@@ -21,7 +21,8 @@ env:
 # This repository uses the SHA-256 object format. actions/checkout creates a SHA-1 repository on
 # the runner and fails with "mismatched algorithms: client sha1; server sha256", so each job
 # checks out with plain git instead. github.ref is refs/pull/N/merge on PRs and refs/heads/* on
-# pushes. Requires git 2.29+ (all GitHub-hosted runners have it).
+# pushes. Requires git 2.29+ (all GitHub-hosted runners have it). Each job verifies that the
+# fetched commit is exactly github.sha, so all four jobs certify the same snapshot.
 jobs:
   linux:
     name: Format, clippy, test, docs (Linux)
@@ -29,10 +30,19 @@ jobs:
     steps:
       - name: Check out (SHA-256 repository)
         shell: bash
+        env:
+          EXPECTED_SHA: ${{ github.sha }}
         run: |
           git init --quiet --object-format=sha256 .
           git remote add origin "https://github.com/${{ github.repository }}"
           git fetch --no-tags --depth=1 origin "${{ github.ref }}"
+          # The ref can move between the event and this fetch (a push, or a new PR merge ref).
+          # Refuse to certify a different snapshot than the one this run was triggered for.
+          actual="$(git rev-parse FETCH_HEAD)"
+          if [ "$actual" != "$EXPECTED_SHA" ]; then
+            echo "::error::${{ github.ref }} moved: expected $EXPECTED_SHA, fetched $actual. Re-run on the new commit."
+            exit 1
+          fi
           git checkout --quiet --detach FETCH_HEAD
       # Slint's software renderer links fontconfig through pkg-config at build time
       # (yeslogic-fontconfig-sys). Wayland, X11 and xkbcommon are dlopen-ed at run time, so
@@ -57,10 +67,19 @@ jobs:
     steps:
       - name: Check out (SHA-256 repository)
         shell: bash
+        env:
+          EXPECTED_SHA: ${{ github.sha }}
         run: |
           git init --quiet --object-format=sha256 .
           git remote add origin "https://github.com/${{ github.repository }}"
           git fetch --no-tags --depth=1 origin "${{ github.ref }}"
+          # The ref can move between the event and this fetch (a push, or a new PR merge ref).
+          # Refuse to certify a different snapshot than the one this run was triggered for.
+          actual="$(git rev-parse FETCH_HEAD)"
+          if [ "$actual" != "$EXPECTED_SHA" ]; then
+            echo "::error::${{ github.ref }} moved: expected $EXPECTED_SHA, fetched $actual. Re-run on the new commit."
+            exit 1
+          fi
           git checkout --quiet --detach FETCH_HEAD
       - name: Install system packages
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libfontconfig1-dev
@@ -77,10 +96,19 @@ jobs:
     steps:
       - name: Check out (SHA-256 repository)
         shell: bash
+        env:
+          EXPECTED_SHA: ${{ github.sha }}
         run: |
           git init --quiet --object-format=sha256 .
           git remote add origin "https://github.com/${{ github.repository }}"
           git fetch --no-tags --depth=1 origin "${{ github.ref }}"
+          # The ref can move between the event and this fetch (a push, or a new PR merge ref).
+          # Refuse to certify a different snapshot than the one this run was triggered for.
+          actual="$(git rev-parse FETCH_HEAD)"
+          if [ "$actual" != "$EXPECTED_SHA" ]; then
+            echo "::error::${{ github.ref }} moved: expected $EXPECTED_SHA, fetched $actual. Re-run on the new commit."
+            exit 1
+          fi
           git checkout --quiet --detach FETCH_HEAD
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -102,14 +130,24 @@ jobs:
     steps:
       - name: Check out (SHA-256 repository)
         shell: bash
+        env:
+          EXPECTED_SHA: ${{ github.sha }}
         run: |
           git init --quiet --object-format=sha256 .
           git remote add origin "https://github.com/${{ github.repository }}"
           git fetch --no-tags --depth=1 origin "${{ github.ref }}"
+          # The ref can move between the event and this fetch (a push, or a new PR merge ref).
+          # Refuse to certify a different snapshot than the one this run was triggered for.
+          actual="$(git rev-parse FETCH_HEAD)"
+          if [ "$actual" != "$EXPECTED_SHA" ]; then
+            echo "::error::${{ github.ref }} moved: expected $EXPECTED_SHA, fetched $actual. Re-run on the new commit."
+            exit 1
+          fi
           git checkout --quiet --detach FETCH_HEAD
       - name: Install system packages
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libfontconfig1-dev
       # Must match `rust-version` in the workspace Cargo.toml.
       - uses: dtolnay/rust-toolchain@1.95
       - uses: Swatinem/rust-cache@v2
-      - run: cargo check --workspace --locked
+      # --all-targets: tests and examples are part of the MSRV promise too.
+      - run: cargo check --workspace --all-targets --locked

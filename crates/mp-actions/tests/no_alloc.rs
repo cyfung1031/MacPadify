@@ -2,12 +2,14 @@
 //! ARCHITECTURE.md §11. Frames and timer ticks are driven exactly as `pipeline.rs` drives them.
 //!
 //! Allocations are counted per thread, so the test harness and parallel tests cannot disturb a
-//! measurement. Every step is measured in two classes:
-//! - a step whose engine output has no `Discrete` event must allocate nothing;
-//! - a step that emits a `Discrete` event (a swipe, a tap) may allocate in the mapper. That is the
-//!   one-shot cost of building a key chord (`parse_chord` and the `Keys` vector are owned by
-//!   `OutputCommand`), not the per-frame path. The swipe test requires exactly one such step, so it
-//!   cannot pass vacuously.
+//! measurement. Every step is split into the allocations made by the mapper and those made
+//! everywhere else (assembler and engine):
+//! - the assembler and engine must allocate nothing on any step, discrete or not;
+//! - the mapper must allocate nothing on a step whose engine output has no `Discrete` event;
+//! - a step that emits a `Discrete` event (a swipe, a tap) may allocate in the mapper only. That is
+//!   the one-shot cost of building a key chord (`parse_chord` and the `Keys` vector are owned by
+//!   `OutputCommand`), not the per-frame path. The swipe test requires exactly one such step and a
+//!   bounded number of mapper allocations, so it cannot pass vacuously.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -55,6 +57,12 @@ static GLOBAL: counting::Counting = counting::Counting;
 
 const DPI: f32 = 96.0;
 const REPORT_MS: u64 = 8;
+/// Most mapper allocations allowed for one `Discrete` step: building the key chord. The swipe in
+/// `four_finger_swipe_allocates_only_for_its_one_shot_chord` measures 7 (`parse_chord`'s vectors and
+/// the `Keys` vector). A regression that allocates per key or per frame exceeds this. Zero is
+/// allowed (review PERF-04): precompiled chords should pass, and `keys == 1` already keeps the
+/// test from passing vacuously.
+const CHORD_ALLOC_BUDGET: usize = 8;
 
 /// A zero count in the tests below means something only if the counter sees ordinary allocations.
 fn assert_counter_is_live() {
@@ -79,8 +87,11 @@ struct Rig {
     events: Vec<GestureEvent>,
     /// Set when the current measured step produced a `Discrete` event.
     saw_discrete: bool,
+    /// Allocations made inside `ActionMapper::map` during the current measured step.
+    mapper_allocs: usize,
     discrete_steps: usize,
-    discrete_allocs: usize,
+    /// Mapper allocations summed over all `Discrete` steps.
+    discrete_mapper_allocs: usize,
     moves: usize,
     buttons: usize,
     keys: usize,
@@ -106,8 +117,9 @@ impl Rig {
             frames: Vec::with_capacity(8),
             events: Vec::with_capacity(16),
             saw_discrete: false,
+            mapper_allocs: 0,
             discrete_steps: 0,
-            discrete_allocs: 0,
+            discrete_mapper_allocs: 0,
             moves: 0,
             buttons: 0,
             keys: 0,
@@ -117,17 +129,24 @@ impl Rig {
     /// Runs one step and classifies its allocations as described in the module docs.
     fn measured(&mut self, step: impl FnOnce(&mut Rig)) {
         self.saw_discrete = false;
+        self.mapper_allocs = 0;
         let before = counting::allocations();
         step(self);
-        let allocs = counting::allocations() - before;
+        let total = counting::allocations() - before;
+        let outside = total - self.mapper_allocs;
+        assert_eq!(
+            outside, 0,
+            "assembler or engine allocated {outside} time(s) at {:?}",
+            self.now
+        );
         if self.saw_discrete {
             self.discrete_steps += 1;
-            self.discrete_allocs += allocs;
+            self.discrete_mapper_allocs += self.mapper_allocs;
         } else {
             assert_eq!(
-                allocs, 0,
-                "per-frame step at {:?} allocated {allocs} time(s)",
-                self.now
+                self.mapper_allocs, 0,
+                "per-frame mapping at {:?} allocated {} time(s)",
+                self.now, self.mapper_allocs
             );
         }
     }
@@ -138,7 +157,9 @@ impl Rig {
             if ev.phase == Phase::Discrete {
                 self.saw_discrete = true;
             }
+            let before = counting::allocations();
             let mapped = self.mapper.map(&ev, &self.ctx);
+            self.mapper_allocs += counting::allocations() - before;
             for c in &mapped.commands {
                 match c {
                     OutputCommand::Move { .. } => self.moves += 1,
@@ -283,4 +304,9 @@ fn four_finger_swipe_allocates_only_for_its_one_shot_chord() {
 
     assert_eq!(r.discrete_steps, 1, "exactly one swipe");
     assert_eq!(r.keys, 1, "the swipe sent its bound chord");
+    assert!(
+        r.discrete_mapper_allocs <= CHORD_ALLOC_BUDGET,
+        "the one-shot chord should allocate in the mapper, within budget: got {}",
+        r.discrete_mapper_allocs
+    );
 }

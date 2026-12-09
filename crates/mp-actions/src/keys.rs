@@ -3,6 +3,12 @@
 //! Grammar (SETTINGS_SPEC.md §1, §6): keys are separated by `+`; names are case-insensitive;
 //! whitespace around a name is ignored; a repeated key is pressed once. The `+` key itself is
 //! spelled `Plus` (and `-` as `Minus`), because `+` is the separator.
+//!
+//! Semantics: names are Windows virtual keys, i.e. physical key positions, not characters.
+//! `Plus` is `VK_OEM_PLUS` (the `=`/`+` key on US layouts); a literal `+` character needs
+//! `Shift+Plus` there. Modifiers (Ctrl, Shift, Alt, Win) are always pressed first, whatever
+//! order they are written in, so `A+Ctrl` sends the same strokes as `Ctrl+A`. At most
+//! [`MAX_CHORD_KEYS`] distinct keys.
 
 use mp_core::{KeyStroke, VirtualKey};
 
@@ -14,6 +20,16 @@ pub enum ChordError {
     EmptyKey,
     #[error("unknown key `{0}`")]
     UnknownKey(String),
+    #[error("too many keys in shortcut (at most {MAX_CHORD_KEYS})")]
+    TooManyKeys,
+}
+
+/// Most distinct keys one chord may press.
+pub const MAX_CHORD_KEYS: usize = 8;
+
+/// Ctrl, Shift, Alt, Win.
+fn is_modifier(vk: VirtualKey) -> bool {
+    matches!(vk.0, 0x10 | 0x11 | 0x12 | 0x5B)
 }
 
 /// Windows VK codes for the names the shortcut recorder produces. Case-insensitive, trims whitespace.
@@ -110,7 +126,7 @@ fn canonical_name(vk: u16) -> Option<String> {
 
 /// Human-readable chord (`"Ctrl+Win+Left"`) for a list of virtual keys, joined with `+`.
 /// Returns `None` for an empty list or a key without a canonical name. `parse_chord` of the
-/// result yields the same keys in the same order (repeated input keys collapse to one).
+/// result yields the same keys (repeated input keys collapse to one), modifiers first.
 pub fn format_chord(keys: &[VirtualKey]) -> Option<String> {
     if keys.is_empty() {
         return None;
@@ -119,24 +135,30 @@ pub fn format_chord(keys: &[VirtualKey]) -> Option<String> {
     Some(names?.join("+"))
 }
 
-/// Parses a chord into key strokes: every distinct key down in order, then up in reverse.
+/// Parses a chord into key strokes: every distinct key down (modifiers first, each group in
+/// written order), then up in reverse.
 /// Errors: all-blank input → `Empty`; an empty segment (`"Ctrl+"`, `"Ctrl++"`) → `EmptyKey`;
-/// an unrecognised name → `UnknownKey`.
+/// an unrecognised name → `UnknownKey`; more than [`MAX_CHORD_KEYS`] distinct keys →
+/// `TooManyKeys`. Scratch space is bounded by `MAX_CHORD_KEYS`, whatever the input length.
 pub fn parse_chord(chord: &str) -> Result<Vec<KeyStroke>, ChordError> {
-    let parts: Vec<&str> = chord.split('+').map(str::trim).collect();
-    if parts.iter().all(|p| p.is_empty()) {
+    if chord.split('+').all(|p| p.trim().is_empty()) {
         return Err(ChordError::Empty);
     }
-    let mut keys: Vec<VirtualKey> = Vec::with_capacity(parts.len());
-    for part in parts {
+    let mut keys: Vec<VirtualKey> = Vec::with_capacity(MAX_CHORD_KEYS);
+    for part in chord.split('+').map(str::trim) {
         if part.is_empty() {
             return Err(ChordError::EmptyKey);
         }
         let vk = vk_from_name(part).ok_or_else(|| ChordError::UnknownKey(part.to_string()))?;
         if !keys.contains(&vk) {
+            if keys.len() == MAX_CHORD_KEYS {
+                return Err(ChordError::TooManyKeys);
+            }
             keys.push(vk);
         }
     }
+    // Stable: modifiers keep their written order, and so do the other keys.
+    keys.sort_by_key(|&vk| !is_modifier(vk));
     let mut out: Vec<KeyStroke> = keys
         .iter()
         .map(|&vk| KeyStroke { vk, down: true })
@@ -476,7 +498,34 @@ mod tests {
                 }
                 Err(ChordError::Empty) => assert!(s.chars().all(|c| c == '+' || c.is_whitespace())),
                 Err(ChordError::EmptyKey) => assert!(s.contains('+')),
+                Err(ChordError::TooManyKeys) => assert!(s.matches('+').count() >= MAX_CHORD_KEYS),
             }
         }
+    }
+
+    #[test]
+    fn modifiers_are_pressed_first_whatever_the_written_order() {
+        // Review ACT-03.
+        assert_eq!(parse_chord("A+Ctrl"), parse_chord("Ctrl+A"));
+        assert_eq!(parse_chord("Left+Win+Ctrl"), parse_chord("Win+Ctrl+Left"));
+        let s = parse_chord("Tab+Shift+Alt").unwrap();
+        let downs: Vec<u16> = s.iter().filter(|k| k.down).map(|k| k.vk.0).collect();
+        assert_eq!(downs, vec![0x10, 0x12, 0x09]);
+        assert_eq!(
+            parse_chord("control+CTRL+a"),
+            parse_chord("Ctrl+A"),
+            "aliases collapse"
+        );
+    }
+
+    #[test]
+    fn chord_key_count_is_bounded() {
+        assert!(parse_chord("A+B+C+D+E+F+G+H").is_ok());
+        assert_eq!(
+            parse_chord("A+B+C+D+E+F+G+H+I"),
+            Err(ChordError::TooManyKeys)
+        );
+        // Repeats do not count.
+        assert!(parse_chord("A+".repeat(1000).trim_end_matches('+')).is_ok());
     }
 }

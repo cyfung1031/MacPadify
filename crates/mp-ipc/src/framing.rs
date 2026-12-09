@@ -4,9 +4,15 @@
 //! Stream rules (what callers may rely on):
 //! - [`read_message`] returns `Ok(None)` only when the stream ends exactly on a frame boundary.
 //!   EOF anywhere inside a header or body is [`FrameError::Truncated`].
-//! - Length is checked before the body is read. A length of `0` or above
-//!   [`MAX_MESSAGE_BYTES`] is rejected without reading the body and without allocating for it;
-//!   the body is then unread, so the stream is out of sync and the connection must be closed.
+//! - Length is checked before the body is read. A length above [`MAX_MESSAGE_BYTES`] is rejected
+//!   without reading the body and without allocating for it; the body is then unread, so the
+//!   stream is out of sync and the connection must be closed. A length of `0` is rejected too
+//!   ([`FrameError::Empty`]), but it has no body, so the stream stays aligned and the next frame
+//!   can be read.
+//! - Writing never buffers more than [`MAX_MESSAGE_BYTES`] of body: serialization stops as soon
+//!   as the limit is passed.
+//! - The limit bounds one message, not a connection: a peer that sends a valid header and then
+//!   stalls blocks the reader. Connection deadlines belong to the transport (named pipe, P3).
 //! - The body buffer grows only with bytes actually received, never by the peer's claimed length.
 //! - Partial reads and writes, and `ErrorKind::Interrupted`, are retried internally.
 //! - `ErrorKind::WouldBlock` is not retried: it surfaces as [`FrameError::Io`]. A partly read
@@ -114,16 +120,26 @@ impl DecodeErrorPolicy {
 
 /// Serializes `msg` as one frame and writes it with a single `write_all`, then flushes.
 ///
-/// Nothing is written if the body exceeds [`MAX_MESSAGE_BYTES`]. An I/O error may
-/// leave a partial frame on the stream, so the connection must then be closed.
+/// Nothing is written if the body exceeds [`MAX_MESSAGE_BYTES`], and serialization stops as soon
+/// as it does, so a huge value costs at most the limit in memory (`TooLarge.len` is then the
+/// limit + 1, not the full size). An I/O error may leave a partial frame on the stream, so the
+/// connection must then be closed.
 pub fn write_message<T: Serialize>(w: &mut impl Write, msg: &T) -> Result<(), FrameError> {
     // Reserve the header, serialize the body after it, then patch the length in place:
     // one allocation and one write call per message.
+    let limit = MAX_MESSAGE_BYTES as usize;
     let mut buf = Vec::with_capacity(HEADER_LEN + 128);
     buf.extend_from_slice(&[0u8; HEADER_LEN]);
-    serde_json::to_writer(&mut buf, msg)?;
+    let mut capped = Capped {
+        buf: &mut buf,
+        room: limit + 1,
+    };
+    if let Err(e) = serde_json::to_writer(&mut capped, msg) {
+        if capped.room > 0 || !e.is_io() {
+            return Err(e.into());
+        }
+    }
     let body_len = buf.len() - HEADER_LEN;
-    let limit = MAX_MESSAGE_BYTES as usize;
     if body_len > limit {
         return Err(FrameError::TooLarge {
             len: body_len,
@@ -136,6 +152,28 @@ pub fn write_message<T: Serialize>(w: &mut impl Write, msg: &T) -> Result<(), Fr
     w.write_all(&buf)?;
     w.flush()?;
     Ok(())
+}
+
+/// Appends to `buf` until `room` bytes have been taken, then fails: bounds serialization.
+struct Capped<'a> {
+    buf: &'a mut Vec<u8>,
+    room: usize,
+}
+
+impl Write for Capped<'_> {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        if self.room == 0 {
+            return Err(io::Error::other("message exceeds the frame limit"));
+        }
+        let n = data.len().min(self.room);
+        self.buf.extend_from_slice(&data[..n]);
+        self.room -= n;
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 /// Reads one frame and deserializes its body.
@@ -485,6 +523,21 @@ mod tests {
             out.is_empty(),
             "nothing may reach the stream for an oversized message"
         );
+    }
+
+    #[test]
+    fn write_stops_serializing_at_the_limit() {
+        // Review IPC-02: a value far larger than the limit is not serialized in full.
+        let huge = Value::String("x".repeat(16 * MAX_MESSAGE_BYTES as usize));
+        let mut out = Vec::new();
+        match write_message(&mut out, &huge) {
+            Err(FrameError::TooLarge { len, limit }) => {
+                assert_eq!(limit, MAX_MESSAGE_BYTES as usize);
+                assert_eq!(len, limit + 1, "stopped one byte past the limit");
+            }
+            other => panic!("expected TooLarge, got {other:?}"),
+        }
+        assert!(out.is_empty());
     }
 
     #[test]

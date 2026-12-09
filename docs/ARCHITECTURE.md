@@ -211,6 +211,16 @@ it holds 1 ms timer resolution (`mp_platform::perf::precise_timers`), because th
 | hook | `WH_MOUSE_LL` | `GetMessageW` | take > 1 ms per callback (Windows drops slow hooks) |
 | ipc | pipe server, per-client writers | pipe I/O | mutate settings directly (sends to main) |
 
+The engine thread keeps one `FrameAssembler` + `Engine` per device but one `ActionMapper` for
+the one OS pointer. Continuous gestures (drag, pointer, scroll, pinch) are owned by one device at
+a time (`mp-agent/src/ownership.rs`): the first `Begin` owns until its own `End`/`Cancel`, and
+other devices' continuous events are dropped meanwhile; when the owning device is removed its
+button is released. Overdue deadlines run before queued input, and every deadline up to a
+report's time runs before that report. Within a device, assembler and engine deadlines fire
+earliest first, each at its own time (`run_due`), exactly as mp-replay and the pipeline tests
+run them. A settings change resets each device's assembler together with its engine; the
+assembler's lift silence is the fixed `mp_core::LIFT_SILENCE`, not a setting.
+
 Input, engine and output threads run at `THREAD_PRIORITY_ABOVE_NORMAL`. At start the process
 opts out of Windows 11 power throttling (EcoQoS), which otherwise parks windowless
 background processes on efficiency cores (`mp_platform::perf`).
@@ -330,7 +340,10 @@ shows a warning (`warn-settings-unreadable` or `warn-settings-unwritable`). Bad 
 
 - `Settings.version` (u32) with forward migrations in `mp-config::migrate`.
 - `mp-ipc::PROTOCOL_VERSION`; `Hello` handshake rejects mismatches with a user-visible
-  "Restart MacPadify to finish updating" message.
+  "Restart MacPadify to finish updating" message. The agent enforces it per connection
+  (`mp-agent/src/session.rs`): until a `Hello` with the exact version arrives, every command
+  except the one-shot launcher's `OpenSettings` is refused with `err-protocol-mismatch`.
+  One-shot clients that need a command (`Quit` on take-over) send `Hello` first.
 - `.mprec` header carries its own format version.
 
 ---
@@ -349,6 +362,12 @@ Windows build measures them.
 | Idle CPU | 0 wakeups while no finger touches | engine blocks without a deadline; no polling; 1 ms timers only while a deadline is near |
 | Latency | report in → `SendInput` out ≤ 1 ms at p99 (engine work is µs) | no allocation, no locks and no disk I/O on the hot path; trace logging compiled out of release builds; above-normal thread priority; EcoQoS opt-out |
 | Startup | agent ready ≤ 150 ms, window shown ≤ 300 ms | no runtime to load; settings read once |
+
+"No allocation on the hot path" is measured for the pure core only (`mp-actions/tests/no_alloc.rs`):
+assembler, engine and mapper in steady continuous gestures of the covered kinds, with a bounded
+one-shot budget for building a key chord. The agent's dispatch (foreground name, gesture tee),
+the output channel, the logger and `SendInput` are not measured; neither are latency, channel
+depth or binary size (review PERF-02).
 
 Hot crates (`mp-core`, `mp-engine`, `mp-actions`, Slint's software renderer) are built at
 `opt-level=3` inside the size-optimised profile. `panic = "unwind"` stays, because recovering

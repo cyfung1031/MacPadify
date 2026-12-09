@@ -13,6 +13,12 @@ use crate::frame::RawReport;
 /// The only `.mprec` version this build reads and writes.
 pub const FORMAT_VERSION: u32 = 1;
 
+/// Longest line the reader accepts, in bytes (line ending included). A report holds at most
+/// `MAX_CONTACTS` contacts (well under 2 KiB of JSON); the rest is room for a header with a long
+/// note. A longer line is corrupt and fails with [`RecordError::LineTooLong`] before more than
+/// this much of it is buffered.
+pub const MAX_LINE_BYTES: usize = 64 * 1024;
+
 /// First line of a recording.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RecordHeader {
@@ -56,6 +62,9 @@ pub enum RecordError {
     /// The header declares a format version this build does not read.
     #[error("unsupported mprec version {found} (this build reads version {expected})")]
     Version { found: u32, expected: u32 },
+    /// A line is longer than [`MAX_LINE_BYTES`].
+    #[error("line {line}: longer than {MAX_LINE_BYTES} bytes")]
+    LineTooLong { line: usize },
 }
 
 /// A whole recording held in memory. Prefer [`RecordReader`] for large files.
@@ -194,14 +203,22 @@ pub fn read(r: impl BufRead) -> Result<Recording, RecordError> {
 }
 
 /// Reads one line into `buf` (which must be empty). Returns the bytes read; 0 at end of input.
+/// Buffers at most [`MAX_LINE_BYTES`] + 1 bytes of a line: a longer line is an error.
 fn read_line(
     input: &mut impl BufRead,
     buf: &mut String,
     line: usize,
 ) -> Result<usize, RecordError> {
-    input
+    use std::io::Read;
+    let n = input
+        .by_ref()
+        .take(MAX_LINE_BYTES as u64 + 1)
         .read_line(buf)
-        .map_err(|source| RecordError::Read { line, source })
+        .map_err(|source| RecordError::Read { line, source })?;
+    if n > MAX_LINE_BYTES {
+        return Err(RecordError::LineTooLong { line });
+    }
+    Ok(n)
 }
 
 /// Version is checked before the rest of the header is parsed, so a future format reports its
@@ -635,5 +652,31 @@ mod tests {
         let text = String::from_utf8(data).unwrap();
         assert_eq!(text.lines().count(), 2);
         assert!(text.lines().all(|l| l.starts_with('{') && l.ends_with('}')));
+    }
+
+    #[test]
+    fn line_longer_than_the_cap_is_rejected_with_its_number() {
+        let mut data = file(&[report(1, &[contact(0)])]);
+        data.extend(std::iter::repeat_n(b' ', MAX_LINE_BYTES + 10));
+        data.extend_from_slice(b"{}\n");
+        let mut reader = RecordReader::new(data.as_slice()).unwrap();
+        assert!(reader.next_report().unwrap().is_some());
+        match reader.next_report() {
+            Err(RecordError::LineTooLong { line: 3 }) => {}
+            other => panic!("expected LineTooLong on line 3, got {other:?}"),
+        }
+        assert!(
+            reader.next_report().unwrap().is_none(),
+            "finished after the error"
+        );
+    }
+
+    #[test]
+    fn full_report_fits_well_within_the_line_cap() {
+        let contacts: Vec<RawContact> = (0..crate::MAX_CONTACTS as u32).map(contact).collect();
+        let data = file(&[report(1, &contacts)]);
+        let longest = data.split(|b| *b == b'\n').map(<[u8]>::len).max().unwrap();
+        assert!(longest * 8 < MAX_LINE_BYTES, "{longest} bytes");
+        assert_eq!(read(data.as_slice()).unwrap().reports.len(), 1);
     }
 }

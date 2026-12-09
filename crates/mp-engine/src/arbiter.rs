@@ -1,9 +1,9 @@
 //! Exclusive ownership between recognizers. GESTURE_ENGINE.md §5.
 
-use mp_core::Micros;
+use mp_core::{Micros, Vec2};
 
 use crate::config::EngineConfig;
-use crate::event::{EventBuf, GestureEvent, Phase};
+use crate::event::{EventBuf, GestureEvent, GestureKind, Phase};
 use crate::recognizers::{self, Proposal, Recognizer};
 use crate::tracker::TouchState;
 
@@ -11,8 +11,15 @@ pub struct Arbiter {
     recognizers: Vec<Box<dyn Recognizer>>,
     /// Index into `recognizers` of the current owner.
     owner: Option<usize>,
-    /// (finger count, until) — discrete gestures of this count are ignored until `until`.
+    /// Kind of the owner's `Begin`, so a silent owner `Fail` can still be terminated with a
+    /// `Cancel` (the mapper must release whatever the `Begin` pressed).
+    owner_kind: Option<GestureKind>,
+    /// (finger count, until) — swipes of this finger count are ignored until `until`.
     cooldown: Option<(u8, Micros)>,
+    /// The current touch session already produced a discrete gesture: no further discrete
+    /// gesture until every finger lifts. Recognizers are reset after a discrete win, so this is
+    /// what keeps one physical touch from firing a one-shot gesture twice.
+    spent: bool,
     /// Finger count of the most recent touch frame. Used when a cooldown starts from a tick.
     count: u8,
 }
@@ -33,7 +40,9 @@ impl Arbiter {
         Arbiter {
             recognizers,
             owner: None,
+            owner_kind: None,
             cooldown: None,
+            spent: false,
             count: 0,
         }
     }
@@ -51,8 +60,11 @@ impl Arbiter {
     /// - With no owner, every recognizer is fed. Among `Begin` proposals the highest priority wins,
     ///   with the lower `RecognizerId` breaking ties. The other recognizers are reset.
     /// - A `Begin` containing a `Discrete` event is one-shot: it ends at once and starts a
-    ///   cooldown for the current finger count. Discrete begins of that count are dropped during
-    ///   the cooldown.
+    ///   cooldown for the gesture's finger count. Swipes of that count are dropped during the
+    ///   cooldown.
+    /// - One touch session (first finger down to last finger up) yields at most one discrete
+    ///   gesture from touch frames: after one fires, discrete begins are dropped until the
+    ///   finger count returns to zero. A new touch can fire again (subject to the cooldown).
     pub fn update(&mut self, s: &TouchState, cfg: &EngineConfig, out: &mut Vec<GestureEvent>) {
         self.count = s.count;
         self.expire_cooldown(s.t);
@@ -61,12 +73,15 @@ impl Arbiter {
                 self.feed_owner(i, Input::Touch(s), s.t, cfg, out);
                 if let Some(i) = self.owner {
                     if !self.recognizers[i].accepts_count(s.count) {
-                        out.extend(self.recognizers[i].cancel(s.t));
+                        self.terminate_owner(i, s.t, out);
                         self.release();
                     }
                 }
             }
             None => self.arbitrate(Input::Touch(s), s.t, cfg, out),
+        }
+        if s.count == 0 {
+            self.spent = false;
         }
     }
 
@@ -90,13 +105,16 @@ impl Arbiter {
     }
 
     pub fn cancel_owner(&mut self, now: Micros, out: &mut Vec<GestureEvent>) {
-        if let Some(i) = self.owner.take() {
-            out.extend(self.recognizers[i].cancel(now));
+        if let Some(i) = self.owner {
+            self.terminate_owner(i, now, out);
         }
+        self.owner = None;
+        self.owner_kind = None;
         for r in &mut self.recognizers {
             r.reset();
         }
         self.cooldown = None;
+        self.spent = false;
     }
 
     pub fn recognizer_count(&self) -> usize {
@@ -122,7 +140,10 @@ impl Arbiter {
                 out.extend(events);
                 self.release();
             }
-            Proposal::Fail => self.release(),
+            Proposal::Fail => {
+                self.terminate_owner(i, now, out);
+                self.release();
+            }
             Proposal::Begin(_) => {
                 // Static text: this can repeat every frame if a recognizer misbehaves.
                 log::debug!("recognizer proposed Begin while owning the touch; ignored");
@@ -131,8 +152,30 @@ impl Arbiter {
     }
 
     /// Give up ownership without emitting anything and reset every recognizer.
+    /// Ends the owner's gesture on every path that takes ownership away (Fail, a finger count it
+    /// does not accept, reset). An owner has emitted a `Begin`, so downstream holds state for it
+    /// (a pressed button, the agent's device ownership). Its `cancel` gets the chance to clean
+    /// up; if that emits no `End`/`Cancel`, the arbiter emits a Cancel of the Begin's kind.
+    fn terminate_owner(&mut self, i: usize, now: Micros, out: &mut Vec<GestureEvent>) {
+        let before = out.len();
+        out.extend(self.recognizers[i].cancel(now));
+        let terminated = out[before..]
+            .iter()
+            .any(|e| matches!(e.phase, Phase::End | Phase::Cancel));
+        if !terminated {
+            if let Some(kind) = self.owner_kind {
+                out.push(GestureEvent {
+                    t: now,
+                    phase: Phase::Cancel,
+                    kind: at_rest(kind),
+                });
+            }
+        }
+    }
+
     fn release(&mut self) {
         self.owner = None;
+        self.owner_kind = None;
         for r in &mut self.recognizers {
             r.reset();
         }
@@ -154,7 +197,7 @@ impl Arbiter {
             let Proposal::Begin(events) = proposal else {
                 continue;
             };
-            if self.suppressed(&events) {
+            if self.suppressed(&events, input) {
                 self.recognizers[i].reset();
                 continue;
             }
@@ -173,18 +216,29 @@ impl Arbiter {
                 r.reset();
             }
         }
-        let discrete = events.iter().any(|e| e.phase == Phase::Discrete);
+        let discrete = events.iter().find(|e| e.phase == Phase::Discrete).copied();
+        let begin = events
+            .iter()
+            .find(|e| e.phase == Phase::Begin)
+            .map(|e| e.kind);
         out.extend(events);
-        if discrete {
+        if let Some(d) = discrete {
             self.recognizers[w].reset();
             self.owner = None;
+            if matches!(input, Input::Touch(_)) {
+                // A tick-driven decision (a tap resolved after its window) concerns an earlier
+                // touch; only a discrete fired from touch frames spends the current session.
+                self.spent = true;
+            }
             if cfg.cooldown > Micros::ZERO {
                 // Saturating: `now` comes from device timestamps and must not overflow.
                 let until = Micros(now.0.saturating_add(cfg.cooldown.0));
-                self.cooldown = Some((self.count, until));
+                let fingers = gesture_fingers(&d.kind).unwrap_or(self.count);
+                self.cooldown = Some((fingers, until));
             }
         } else {
             self.owner = Some(w);
+            self.owner_kind = begin;
         }
     }
 
@@ -194,10 +248,19 @@ impl Arbiter {
         a.priority() > b.priority() || (a.priority() == b.priority() && a.id() < b.id())
     }
 
-    /// A discrete begin of the cooldown's finger count is ignored.
-    fn suppressed(&self, events: &[GestureEvent]) -> bool {
-        matches!(self.cooldown, Some((c, _)) if c == self.count)
-            && events.iter().any(|e| e.phase == Phase::Discrete)
+    /// A discrete begin is ignored when the touch session is already spent (touch input only),
+    /// or when it is a swipe of the cooldown's finger count.
+    fn suppressed(&self, events: &[GestureEvent], input: Input) -> bool {
+        events
+            .iter()
+            .filter(|e| e.phase == Phase::Discrete)
+            .any(|e| {
+                let spent = self.spent && matches!(input, Input::Touch(_));
+                let cooling = is_swipe(&e.kind)
+                    && matches!(self.cooldown, Some((c, _))
+                    if c == gesture_fingers(&e.kind).unwrap_or(self.count));
+                spent || cooling
+            })
     }
 
     fn expire_cooldown(&mut self, now: Micros) {
@@ -206,6 +269,41 @@ impl Arbiter {
                 self.cooldown = None;
             }
         }
+    }
+}
+
+/// Finger count a gesture was performed with, when its kind records it.
+fn gesture_fingers(kind: &GestureKind) -> Option<u8> {
+    match *kind {
+        GestureKind::Tap { fingers }
+        | GestureKind::DoubleTap { fingers }
+        | GestureKind::PageSwipe { fingers, .. }
+        | GestureKind::Swipe { fingers, .. } => Some(fingers),
+        GestureKind::EdgeSwipeFromRight => Some(2),
+        GestureKind::ThumbPinch { .. } => Some(4),
+        _ => None,
+    }
+}
+
+/// Swipe-like gestures, the ones `gesture_cooldown_ms` debounces (SETTINGS_SPEC.md).
+fn is_swipe(kind: &GestureKind) -> bool {
+    matches!(
+        kind,
+        GestureKind::Swipe { .. } | GestureKind::PageSwipe { .. } | GestureKind::EdgeSwipeFromRight
+    )
+}
+
+/// `kind` with its per-event motion zeroed, for a synthesized terminal event.
+fn at_rest(kind: GestureKind) -> GestureKind {
+    match kind {
+        GestureKind::PointerMove { .. } => GestureKind::PointerMove { delta: Vec2::ZERO },
+        GestureKind::Scroll { .. } => GestureKind::Scroll {
+            delta: Vec2::ZERO,
+            momentum: false,
+        },
+        GestureKind::Pinch { .. } => GestureKind::Pinch { scale: 1.0 },
+        GestureKind::Drag { .. } => GestureKind::Drag { delta: Vec2::ZERO },
+        other => other,
     }
 }
 
@@ -330,11 +428,27 @@ mod tests {
         }
     }
 
+    /// A four-finger swipe (the fake recognizers' usual discrete gesture).
     fn discrete(t_ms: u64) -> GestureEvent {
+        swipe(t_ms, 4)
+    }
+
+    fn swipe(t_ms: u64, fingers: u8) -> GestureEvent {
         GestureEvent {
             t: Micros::from_ms(t_ms),
             phase: Phase::Discrete,
-            kind: GestureKind::Tap { fingers: 3 },
+            kind: GestureKind::Swipe {
+                fingers,
+                dir: mp_core::geom::Direction::Left,
+            },
+        }
+    }
+
+    fn tap(t_ms: u64, fingers: u8) -> GestureEvent {
+        GestureEvent {
+            t: Micros::from_ms(t_ms),
+            phase: Phase::Discrete,
+            kind: GestureKind::Tap { fingers },
         }
     }
 
@@ -537,7 +651,8 @@ mod tests {
     }
 
     #[test]
-    fn owner_fail_releases_silently() {
+    fn owner_fail_runs_cancel_before_release() {
+        // Review ENG-02: an owner that emitted Begin and then fails is cancelled first.
         let cfg = cfg();
         let (a, ha) = Fake::boxed(RecognizerId::Scroll, 50, any_count);
         let (mut arb, _) = arbiter(vec![(a, ha.clone())]);
@@ -551,7 +666,92 @@ mod tests {
         let mut out = Vec::new();
         arb.update(&touch(1, 2), &cfg, &mut out);
         arb.update(&touch(2, 2), &cfg, &mut out);
-        assert_eq!(out, vec![ev(1, Phase::Begin)]);
+        // The fake's cancel emits a Cancel (stamped 0 by the fake).
+        assert_eq!(out, vec![ev(1, Phase::Begin), ev(0, Phase::Cancel)]);
+        assert_eq!(arb.owner, None);
+        let c = calls(&ha);
+        let cancel = c.iter().position(|w| *w == "cancel").expect("cancelled");
+        assert!(c[cancel..].contains(&"reset"), "reset after cancel");
+    }
+
+    /// A three-finger owner whose `cancel` emits nothing. It begins at 1 ms; afterwards it fails
+    /// when `fails`, otherwise it continues silently.
+    struct Silent {
+        fails: bool,
+    }
+
+    impl Recognizer for Silent {
+        fn id(&self) -> RecognizerId {
+            RecognizerId::ThreeFingerDrag
+        }
+        fn priority(&self) -> u8 {
+            75
+        }
+        fn accepts_count(&self, n: u8) -> bool {
+            n == 3
+        }
+        fn update(&mut self, s: &TouchState, _cfg: &EngineConfig) -> Proposal {
+            if s.t == Micros::from_ms(1) {
+                Proposal::Begin(EventBuf::one(GestureEvent {
+                    t: s.t,
+                    phase: Phase::Begin,
+                    kind: GestureKind::Drag {
+                        delta: Vec2::new(1.0, 1.0),
+                    },
+                }))
+            } else if self.fails {
+                Proposal::Fail
+            } else {
+                Proposal::Continue(EventBuf::new())
+            }
+        }
+        fn tick(&mut self, _now: Micros, _cfg: &EngineConfig) -> Proposal {
+            Proposal::Idle
+        }
+        fn next_deadline(&self) -> Option<Micros> {
+            None
+        }
+        fn reset(&mut self) {}
+        fn cancel(&mut self, _now: Micros) -> EventBuf {
+            EventBuf::new()
+        }
+    }
+
+    #[test]
+    fn owner_fail_with_silent_cancel_gets_a_synthesized_cancel() {
+        let cfg = cfg();
+        let mut arb = Arbiter::with_recognizers(vec![Box::new(Silent { fails: true })]);
+        let mut out = Vec::new();
+        arb.update(&touch(1, 3), &cfg, &mut out);
+        arb.update(&touch(2, 3), &cfg, &mut out);
+        assert_eq!(out.len(), 2);
+        assert_eq!(
+            out[1],
+            ev(2, Phase::Cancel),
+            "Drag at rest, at the fail time"
+        );
+        assert_eq!(arb.owner, None);
+    }
+
+    #[test]
+    fn owner_losing_its_count_or_reset_with_silent_cancel_gets_a_synthesized_cancel() {
+        // Every path that takes ownership away terminates the gesture, so nothing downstream
+        // (a held button, the agent's device ownership) is left waiting for an End.
+        let cfg = cfg();
+        let mut arb = Arbiter::with_recognizers(vec![Box::new(Silent { fails: false })]);
+        let mut out = Vec::new();
+        arb.update(&touch(1, 3), &cfg, &mut out);
+        arb.update(&touch(2, 2), &cfg, &mut out);
+        assert_eq!(out.len(), 2, "{out:?}");
+        assert_eq!(out[1], ev(2, Phase::Cancel));
+        assert_eq!(arb.owner, None);
+
+        let mut arb = Arbiter::with_recognizers(vec![Box::new(Silent { fails: false })]);
+        let mut out = Vec::new();
+        arb.update(&touch(1, 3), &cfg, &mut out);
+        arb.cancel_owner(Micros::from_ms(2), &mut out);
+        assert_eq!(out.len(), 2, "{out:?}");
+        assert_eq!(out[1], ev(2, Phase::Cancel));
         assert_eq!(arb.owner, None);
     }
 
@@ -681,13 +881,77 @@ mod tests {
             &ha,
             vec![
                 Proposal::Begin(EventBuf::one(discrete(10))),
-                Proposal::Begin(EventBuf::one(discrete(50))),
+                Proposal::Idle,
+                Proposal::Begin(EventBuf::one(swipe(50, 3))),
             ],
         );
         let mut out = Vec::new();
         arb.update(&touch(10, 4), &cfg, &mut out);
+        arb.update(&touch(30, 0), &cfg, &mut out);
         arb.update(&touch(50, 3), &cfg, &mut out);
-        assert_eq!(out, vec![discrete(10), discrete(50)]);
+        assert_eq!(out, vec![discrete(10), swipe(50, 3)]);
+    }
+
+    #[test]
+    fn cooldown_count_comes_from_the_gesture_not_the_current_frame() {
+        // Review ENG-03: a 3-finger tap emitted on the lift frame (count 0) cools down 3-finger
+        // swipes, not "0-finger" ones; and taps themselves are never debounced.
+        let mut cfg = cfg();
+        cfg.cooldown = Micros::from_ms(350);
+        let (a, ha) = Fake::boxed(RecognizerId::Tap, 40, any_count);
+        let (mut arb, _) = arbiter(vec![(a, ha.clone())]);
+        script(
+            &ha,
+            vec![
+                Proposal::Begin(EventBuf::one(tap(10, 3))),
+                Proposal::Begin(EventBuf::one(swipe(120, 3))),
+                Proposal::Begin(EventBuf::one(tap(150, 4))),
+                Proposal::Begin(EventBuf::one(swipe(210, 4))),
+                Proposal::Idle,
+                Proposal::Begin(EventBuf::one(swipe(600, 4))),
+            ],
+        );
+        let mut out = Vec::new();
+        arb.update(&touch(10, 0), &cfg, &mut out);
+        assert_eq!(arb.cooldown, Some((3, Micros::from_ms(360))));
+        arb.update(&touch(120, 3), &cfg, &mut out);
+        arb.update(&touch(150, 0), &cfg, &mut out);
+        assert_eq!(arb.cooldown, Some((4, Micros::from_ms(500))));
+        arb.update(&touch(210, 4), &cfg, &mut out);
+        arb.update(&touch(260, 0), &cfg, &mut out);
+        arb.update(&touch(600, 4), &cfg, &mut out);
+        assert_eq!(
+            out,
+            vec![tap(10, 3), tap(150, 4), swipe(600, 4)],
+            "swipes of the cooling count are dropped, taps are not; later swipes fire"
+        );
+    }
+
+    #[test]
+    fn one_touch_session_fires_at_most_one_discrete_gesture() {
+        // Review ENG-01: same physical touch, past the cooldown and with zero cooldown.
+        for cooldown in [Micros::from_ms(350), Micros::ZERO] {
+            let mut cfg = cfg();
+            cfg.cooldown = cooldown;
+            let (a, ha) = Fake::boxed(RecognizerId::Swipe, 60, any_count);
+            let (mut arb, _) = arbiter(vec![(a, ha.clone())]);
+            script(
+                &ha,
+                vec![
+                    Proposal::Begin(EventBuf::one(discrete(10))),
+                    Proposal::Begin(EventBuf::one(discrete(500))),
+                    Proposal::Begin(EventBuf::one(tap(600, 4))),
+                    Proposal::Begin(EventBuf::one(discrete(700))),
+                ],
+            );
+            let mut out = Vec::new();
+            arb.update(&touch(10, 4), &cfg, &mut out);
+            arb.update(&touch(500, 4), &cfg, &mut out);
+            arb.update(&touch(600, 0), &cfg, &mut out);
+            assert_eq!(out, vec![discrete(10)], "nothing more from the same touch");
+            arb.update(&touch(700, 4), &cfg, &mut out);
+            assert_eq!(out, vec![discrete(10), discrete(700)], "a new touch fires");
+        }
     }
 
     #[test]
@@ -700,11 +964,13 @@ mod tests {
             &ha,
             vec![
                 Proposal::Begin(EventBuf::one(discrete(10))),
+                Proposal::Idle,
                 Proposal::Begin(EventBuf::one(discrete(360))),
             ],
         );
         let mut out = Vec::new();
         arb.update(&touch(10, 4), &cfg, &mut out);
+        arb.update(&touch(200, 0), &cfg, &mut out);
         arb.update(&touch(360, 4), &cfg, &mut out);
         assert_eq!(out, vec![discrete(10), discrete(360)]);
     }
@@ -770,11 +1036,13 @@ mod tests {
             &ha,
             vec![
                 Proposal::Begin(EventBuf::one(discrete(10))),
+                Proposal::Idle,
                 Proposal::Begin(EventBuf::one(discrete(10))),
             ],
         );
         let mut out = Vec::new();
         arb.update(&touch(10, 4), &cfg, &mut out);
+        arb.update(&touch(10, 0), &cfg, &mut out);
         arb.update(&touch(10, 4), &cfg, &mut out);
         assert_eq!(out.len(), 2);
         assert_eq!(arb.cooldown, None);
@@ -820,18 +1088,23 @@ mod tests {
         let (a, ha) = Fake::boxed(RecognizerId::Tap, 40, any_count);
         let (mut arb, _) = arbiter(vec![(a, ha.clone())]);
         // A touch frame sets the count, then the tap timeout fires.
+        // The tick's discrete carries no finger count of its own (a pinch-like kind).
+        let thumb = GestureEvent {
+            t: Micros::from_ms(100),
+            phase: Phase::Discrete,
+            kind: GestureKind::Rotate {
+                dir: crate::event::RotateDir::Clockwise,
+            },
+        };
         script(
             &ha,
-            vec![
-                Proposal::Idle,
-                Proposal::Begin(EventBuf::one(discrete(100))),
-            ],
+            vec![Proposal::Idle, Proposal::Begin(EventBuf::one(thumb))],
         );
         let mut out = Vec::new();
         arb.update(&touch(90, 2), &cfg, &mut out);
         set_deadline(&ha, Some(Micros::from_ms(100)));
         arb.tick(Micros::from_ms(100), &cfg, &mut out);
-        assert_eq!(out, vec![discrete(100)]);
+        assert_eq!(out, vec![thumb]);
         assert_eq!(arb.cooldown, Some((2, Micros::from_ms(450))));
     }
 
@@ -1004,8 +1277,8 @@ mod tests {
         script(
             &ha,
             vec![
-                Proposal::Begin(EventBuf::one(discrete(10))),
-                Proposal::Begin(EventBuf::one(discrete(100))),
+                Proposal::Begin(EventBuf::one(swipe(10, 2))),
+                Proposal::Begin(EventBuf::one(swipe(100, 2))),
             ],
         );
         let mut out = Vec::new();
@@ -1014,7 +1287,7 @@ mod tests {
         arb.tick(Micros::from_ms(100), &cfg, &mut out);
         assert_eq!(
             out,
-            vec![discrete(10)],
+            vec![swipe(10, 2)],
             "the tick's discrete begin is dropped"
         );
         assert_eq!(arb.owner, None);

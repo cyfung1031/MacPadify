@@ -10,7 +10,10 @@
 //! - unwritable folder: the settings are used in memory and a warning is shown.
 //!
 //! Unknown keys survive a rewrite: keys that the schema does not know are copied back into the
-//! file on every save. Keys inside `[[app_rules]]` entries are the exception; see `unknown_keys`.
+//! file on every save. Inside `[[app_rules]]`, unknown keys of a rule (including unknown
+//! binding keys) are kept with the rule that has the same process name (case-insensitive,
+//! trimmed); when two rules share a name, the first one's extras are used. A rule deleted in the
+//! UI takes its extras with it. Arrays are never merged by position.
 
 use std::fs;
 use std::io;
@@ -45,6 +48,15 @@ const WARN_NEWER: &str = "warn-settings-newer";
 /// Numbered backups tried after `settings.toml.bad` (`.bad.1` … `.bad.MAX_BACKUPS`).
 const MAX_BACKUPS: u32 = 99;
 
+/// Parts of the file the schema does not model, copied back on every rewrite.
+#[derive(Default)]
+struct Preserved {
+    /// Unknown keys outside arrays, with their nesting.
+    keys: Table,
+    /// Unknown keys of `[[app_rules]]` entries, by normalized process name.
+    rules: Vec<(String, Table)>,
+}
+
 /// A migration step over the raw table; see [`crate::migrate::migrate`].
 type Migrator = fn(&mut Table) -> Result<bool, MigrateError>;
 
@@ -64,7 +76,7 @@ enum Disk {
         /// large and the other variants are small.
         settings: Box<Settings>,
         /// Keys the schema ignored. Copied back on every rewrite.
-        unknown: Table,
+        unknown: Preserved,
         /// The migration changed the file, so it should be rewritten at the current version.
         migrated: bool,
     },
@@ -85,15 +97,14 @@ impl SettingsStore {
         &self.path
     }
 
-    /// Reads the settings, applying the rules in the module docs. Returns `Ok` for every content
-    /// or I/O problem: the error case is reserved for future use and is never produced today, so
-    /// the agent can always start.
-    pub fn load(&self) -> Result<(Settings, Vec<Warning>), StoreError> {
+    /// Reads the settings, applying the rules in the module docs. Infallible: every content or I/O
+    /// problem becomes defaults plus a [`Warning`], so the agent can always start.
+    pub fn load(&self) -> (Settings, Vec<Warning>) {
         self.load_with(migrate::migrate)
     }
 
     /// [`SettingsStore::load`] with an injected migration, so tests can exercise a rewrite.
-    fn load_with(&self, migrate: Migrator) -> Result<(Settings, Vec<Warning>), StoreError> {
+    fn load_with(&self, migrate: Migrator) -> (Settings, Vec<Warning>) {
         let mut warnings = Vec::new();
         let settings = match self.read_disk(migrate) {
             Disk::Missing => {
@@ -134,7 +145,14 @@ impl SettingsStore {
                 migrated,
             } => {
                 let mut settings = *settings;
-                let names = key_paths(&unknown);
+                let mut names = key_paths(&unknown.keys);
+                for (process, extra) in &unknown.rules {
+                    names.extend(
+                        key_paths(extra)
+                            .into_iter()
+                            .map(|k| format!("app_rules[{process}].{k}")),
+                    );
+                }
                 if !names.is_empty() {
                     log::warn!(
                         "settings: ignoring unknown keys (kept on save): {}",
@@ -149,7 +167,7 @@ impl SettingsStore {
             }
         };
         // Defaults are already normal; the valid branch normalized above.
-        Ok((settings, warnings))
+        (settings, warnings)
     }
 
     /// Writes `s` to disk, keeping unknown keys from the existing file. Clamps and resolves
@@ -205,32 +223,53 @@ impl SettingsStore {
                 return Disk::Unreadable(io::Error::other(e.to_string()))
             }
         };
-        let settings: Settings = match Value::Table(table.clone()).try_into() {
+        let settings: Settings = match crate::disk::from_table(table.clone()) {
             Ok(s) => s,
             Err(e) => return Disk::Corrupt(format!("invalid value: {e}")),
         };
-        let typed = match Table::try_from(&settings) {
+        let typed = match crate::disk::to_table(&settings) {
             Ok(t) => t,
             Err(e) => return Disk::Corrupt(format!("cannot re-serialize: {e}")),
         };
+        let unknown = Preserved {
+            keys: unknown_keys(&typed, &table),
+            rules: rule_extras(&settings, &table),
+        };
         Disk::Valid {
             settings: Box::new(settings),
-            unknown: unknown_keys(&typed, &table),
+            unknown,
             migrated,
         }
     }
 
     /// Writes `s`, adding back `unknown` keys that the new table does not already have.
-    fn write(&self, s: &Settings, unknown: Option<&Table>) -> Result<(), StoreError> {
-        let mut table = Table::try_from(s)?;
+    fn write(&self, s: &Settings, unknown: Option<&Preserved>) -> Result<(), StoreError> {
+        let mut table = crate::disk::to_table(s)?;
         if let Some(unknown) = unknown {
-            merge_missing(&mut table, unknown);
+            merge_missing(&mut table, &unknown.keys);
+            if let Some(Value::Array(rules)) = table.get_mut("app_rules") {
+                for rule in rules {
+                    let Value::Table(rule) = rule else { continue };
+                    let Some(Value::String(process)) = rule.get("process") else {
+                        continue;
+                    };
+                    let key = rule_key(process);
+                    if let Some((_, extra)) = unknown.rules.iter().find(|(k, _)| *k == key) {
+                        merge_missing(rule, extra);
+                    }
+                }
+            }
         }
         let text = toml::to_string_pretty(&table)?;
         atomic_write(&self.path, text.as_bytes()).map_err(|e| self.io_error(e))
     }
 
-    fn write_or_warn(&self, s: &Settings, unknown: Option<&Table>, warnings: &mut Vec<Warning>) {
+    fn write_or_warn(
+        &self,
+        s: &Settings,
+        unknown: Option<&Preserved>,
+        warnings: &mut Vec<Warning>,
+    ) {
         if let Err(e) = self.write(s, unknown) {
             log::error!("cannot write settings: {e}; using them in memory only");
             warnings.push(warning(WARN_UNWRITABLE));
@@ -239,6 +278,10 @@ impl SettingsStore {
 
     /// Moves the current file to the first free `settings.toml.bad[.N]` name, so an earlier
     /// backup is never overwritten. Fails (leaving the file in place) when all names are taken.
+    ///
+    /// Precondition: the agent is the only writer of the settings folder (ARCHITECTURE.md). The
+    /// free-name check and the rename are separate steps, so two concurrent writers could pick
+    /// the same name; that case is out of scope rather than guarded.
     fn back_up(&self) -> io::Result<PathBuf> {
         let name = self.path.file_name().map_or_else(
             || "settings.toml".into(),
@@ -333,6 +376,38 @@ fn unknown_keys(known: &Table, raw: &Table) -> Table {
     out
 }
 
+/// Identity of an app rule across a rewrite: its process name, trimmed and lower-cased.
+fn rule_key(process: &str) -> String {
+    process.trim().to_lowercase()
+}
+
+/// Unknown keys of each raw `[[app_rules]]` entry (binding keys outside `BINDING_KEYS` count as
+/// unknown: `normalize` drops them in memory), keyed by [`rule_key`]. First rule per key wins.
+fn rule_extras(settings: &Settings, raw: &Table) -> Vec<(String, Table)> {
+    let Some(Value::Array(raw_rules)) = raw.get("app_rules") else {
+        return Vec::new();
+    };
+    let mut out: Vec<(String, Table)> = Vec::new();
+    for (raw_rule, rule) in raw_rules.iter().zip(&settings.app_rules) {
+        let Value::Table(raw_rule) = raw_rule else {
+            continue;
+        };
+        let mut known = rule.clone();
+        known
+            .bindings
+            .retain(|k, _| crate::schema::BINDING_KEYS.contains(&k.as_str()));
+        let Ok(known) = Table::try_from(&known) else {
+            continue;
+        };
+        let extra = unknown_keys(&known, raw_rule);
+        let key = rule_key(&rule.process);
+        if !extra.is_empty() && !key.is_empty() && !out.iter().any(|(k, _)| *k == key) {
+            out.push((key, extra));
+        }
+    }
+    out
+}
+
 /// Inserts every key of `extra` that `table` lacks, recursing into shared tables.
 fn merge_missing(table: &mut Table, extra: &Table) {
     for (key, value) in extra {
@@ -409,10 +484,10 @@ mod tests {
     #[test]
     fn roundtrip_defaults() {
         let (dir, store) = fixture("roundtrip");
-        let (first, w) = store.load().unwrap();
+        let (first, w) = store.load();
         assert!(w.is_empty());
         assert!(store.path().exists());
-        let (second, w) = store.load().unwrap();
+        let (second, w) = store.load();
         assert_eq!(first, second);
         assert!(w.is_empty());
         cleanup(dir);
@@ -422,10 +497,10 @@ mod tests {
     fn missing_file_is_created_with_defaults_and_creates_the_folder() {
         let (dir, store) = fixture("missing");
         assert!(!dir.exists());
-        let (s, w) = store.load().unwrap();
+        let (s, w) = store.load();
         assert_eq!(s, Settings::default());
         assert!(w.is_empty());
-        let on_disk: Settings = toml::from_str(&fs::read_to_string(store.path()).unwrap()).unwrap();
+        let on_disk = crate::disk::from_str(&fs::read_to_string(store.path()).unwrap()).unwrap();
         assert_eq!(on_disk, Settings::default());
         cleanup(dir);
     }
@@ -434,7 +509,7 @@ mod tests {
     fn partial_file_fills_defaults() {
         let (dir, store) = fixture("partial");
         write_raw(&store, "version = 1\n[dragging]\nrelease_delay_ms = 0\n");
-        let (s, w) = store.load().unwrap();
+        let (s, w) = store.load();
         assert_eq!(s.dragging.release_delay_ms, 0);
         assert_eq!(s.point_click, Settings::default().point_click);
         assert!(w.is_empty());
@@ -445,7 +520,7 @@ mod tests {
     fn empty_file_is_a_valid_all_defaults_file() {
         let (dir, store) = fixture("empty");
         write_raw(&store, "");
-        let (s, w) = store.load().unwrap();
+        let (s, w) = store.load();
         assert_eq!(s, Settings::default());
         assert!(w.is_empty());
         assert!(!bad_path(&store).exists());
@@ -457,7 +532,7 @@ mod tests {
         let (dir, store) = fixture("noversion");
         let raw = "[general]\nenabled = false\n";
         write_raw(&store, raw);
-        let (s, w) = store.load().unwrap();
+        let (s, w) = store.load();
         assert!(!s.general.enabled);
         assert!(w.is_empty());
         assert_eq!(
@@ -475,7 +550,7 @@ mod tests {
         let mut bytes = vec![0xEF, 0xBB, 0xBF];
         bytes.extend_from_slice(b"[general]\nenabled = false\n");
         fs::write(store.path(), bytes).unwrap();
-        let (s, w) = store.load().unwrap();
+        let (s, w) = store.load();
         assert!(!s.general.enabled);
         assert!(w.is_empty());
         cleanup(dir);
@@ -486,7 +561,7 @@ mod tests {
         let (dir, store) = fixture("clampload");
         let raw = "[point_click]\ntracking_speed = 7.0\n";
         write_raw(&store, raw);
-        let (s, _) = store.load().unwrap();
+        let (s, _) = store.load();
         assert_eq!(s.point_click.tracking_speed, 1.0);
         assert_eq!(
             fs::read_to_string(store.path()).unwrap(),
@@ -497,11 +572,36 @@ mod tests {
     }
 
     #[test]
+    fn finger_settle_zero_on_disk_loads_as_the_minimum_and_keeps_other_keys_on_save() {
+        // A file written before the lower bound existed: 0 is clamped in memory, and the next
+        // save writes the clamped value while keeping every other known and unknown key.
+        let (dir, store) = fixture("settlemin");
+        write_raw(
+            &store,
+            "version = 1\nfuture_top = 1\n[general]\nenabled = false\n[point_click]\ntracking_speed = 0.25\n[advanced]\nfinger_settle_ms = 0\n",
+        );
+        let (s, w) = store.load();
+        assert_eq!(s.advanced.finger_settle_ms, 20);
+        assert!(!s.general.enabled);
+        assert!(w.is_empty(), "{w:?}");
+        store.save(&s).unwrap();
+        let (back, w) = store.load();
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(back.advanced.finger_settle_ms, 20);
+        assert!(!back.general.enabled);
+        assert_eq!(back.point_click.tracking_speed, 0.25);
+        let text = fs::read_to_string(store.path()).unwrap();
+        assert!(text.contains("future_top = 1"), "{text}");
+        assert!(text.contains("finger_settle_ms = 20"), "{text}");
+        cleanup(dir);
+    }
+
+    #[test]
     fn conflicts_on_disk_are_resolved_and_reported() {
         let (dir, store) = fixture("conflict");
         // Drag off, so rule 1 (three-finger drag) does not run first and hide rule 2.
         write_raw(&store, "[dragging]\nstyle = \"off\"\n[gestures]\nswipe_between_desktops = \"three\"\nswipe_between_pages = \"three\"\n");
-        let (s, w) = store.load().unwrap();
+        let (s, w) = store.load();
         assert_eq!(s.gestures.swipe_between_pages, PageSwipe::TwoFingerScroll);
         assert!(has(&w, "warn-pages-conflict-desktops"));
         cleanup(dir);
@@ -513,14 +613,14 @@ mod tests {
     fn corrupt_file_is_backed_up_and_defaults_are_written() {
         let (dir, store) = fixture("corrupt");
         write_raw(&store, "this is = = not toml");
-        let (s, w) = store.load().unwrap();
+        let (s, w) = store.load();
         assert_eq!(s, Settings::default());
         assert!(has(&w, WARN_RESET));
         assert_eq!(
             fs::read_to_string(bad_path(&store)).unwrap(),
             "this is = = not toml"
         );
-        let on_disk: Settings = toml::from_str(&fs::read_to_string(store.path()).unwrap()).unwrap();
+        let on_disk = crate::disk::from_str(&fs::read_to_string(store.path()).unwrap()).unwrap();
         assert_eq!(
             on_disk,
             Settings::default(),
@@ -533,9 +633,9 @@ mod tests {
     fn second_corrupt_file_does_not_overwrite_the_first_backup() {
         let (dir, store) = fixture("corrupt2");
         write_raw(&store, "first = = bad");
-        store.load().unwrap();
+        store.load();
         write_raw(&store, "second = = bad");
-        let (_, w) = store.load().unwrap();
+        let (_, w) = store.load();
         assert!(has(&w, WARN_RESET));
         assert_eq!(
             fs::read_to_string(bad_path(&store)).unwrap(),
@@ -553,7 +653,7 @@ mod tests {
         let (dir, store) = fixture("latin1");
         fs::create_dir_all(&dir).unwrap();
         fs::write(store.path(), [0x5b, 0x67, 0xff, 0xfe, 0x5d]).unwrap();
-        let (s, w) = store.load().unwrap();
+        let (s, w) = store.load();
         assert_eq!(s, Settings::default());
         assert!(has(&w, WARN_RESET));
         cleanup(dir);
@@ -563,7 +663,7 @@ mod tests {
     fn schema_type_error_is_treated_as_corrupt() {
         let (dir, store) = fixture("typeerr");
         write_raw(&store, "[point_click]\ntap_to_click = \"yes\"\n");
-        let (s, w) = store.load().unwrap();
+        let (s, w) = store.load();
         assert_eq!(s, Settings::default());
         assert!(has(&w, WARN_RESET));
         cleanup(dir);
@@ -573,7 +673,7 @@ mod tests {
     fn unknown_enum_value_is_treated_as_corrupt() {
         let (dir, store) = fixture("badenum");
         write_raw(&store, "[scroll_zoom]\nmomentum = \"medium\"\n");
-        let (_, w) = store.load().unwrap();
+        let (_, w) = store.load();
         assert!(has(&w, WARN_RESET));
         cleanup(dir);
     }
@@ -583,7 +683,7 @@ mod tests {
         for text in ["version = \"1\"\n", "version = 0\n", "version = 1.5\n"] {
             let (dir, store) = fixture("badver");
             write_raw(&store, text);
-            let (s, w) = store.load().unwrap();
+            let (s, w) = store.load();
             assert_eq!(s, Settings::default(), "{text:?}");
             assert!(has(&w, WARN_RESET), "{text:?}");
             cleanup(dir);
@@ -599,7 +699,7 @@ mod tests {
         for n in 1..100 {
             fs::create_dir_all(dir.join(format!("settings.toml.bad.{n}"))).unwrap();
         }
-        let (s, w) = store.load().unwrap();
+        let (s, w) = store.load();
         assert_eq!(s, Settings::default());
         assert!(has(&w, WARN_RESET));
         assert_eq!(
@@ -625,7 +725,7 @@ mod tests {
             )
             .unwrap();
         }
-        let (s, w) = store.load().unwrap();
+        let (s, w) = store.load();
         assert_eq!(s, Settings::default());
         assert!(has(&w, WARN_RESET));
         assert_eq!(
@@ -652,7 +752,7 @@ mod tests {
             ("middle", MouseButton::Middle),
         ] {
             write_raw(&store, &format!("[dragging]\nbutton = \"{text}\"\n"));
-            let (s, w) = store.load().unwrap();
+            let (s, w) = store.load();
             assert_eq!(s.dragging.button, want, "{text}");
             assert!(w.is_empty(), "{text}: {w:?}");
         }
@@ -666,7 +766,7 @@ mod tests {
         let (dir, store) = fixture("newer");
         let raw = "version = 99\n[general]\nenabled = false\nfuture_setting = \"x\"\n";
         write_raw(&store, raw);
-        let (s, w) = store.load().unwrap();
+        let (s, w) = store.load();
         assert_eq!(s, Settings::default());
         assert!(has(&w, WARN_NEWER));
         assert!(!has(&w, WARN_RESET));
@@ -684,7 +784,7 @@ mod tests {
         let (dir, store) = fixture("newerbroken");
         let raw = "version = 99\n[general\nenabled = = \n";
         write_raw(&store, raw);
-        let (s, w) = store.load().unwrap();
+        let (s, w) = store.load();
         assert_eq!(s, Settings::default());
         assert!(has(&w, WARN_NEWER));
         assert!(!has(&w, WARN_RESET));
@@ -732,7 +832,7 @@ mod tests {
         let (dir, store) = fixture("nostep");
         let raw = "version = 1\n[dragging]\nrelease_ms = 3\n";
         write_raw(&store, raw);
-        let (s, w) = store.load_with(no_step).unwrap();
+        let (s, w) = store.load_with(no_step);
         assert_eq!(s, Settings::default());
         assert!(has(&w, WARN_UNREADABLE));
         assert_eq!(fs::read_to_string(store.path()).unwrap(), raw);
@@ -745,7 +845,7 @@ mod tests {
         let (dir, store) = fixture("newersave");
         let raw = "version = 99\n[general]\nenabled = false\n";
         write_raw(&store, raw);
-        let (s, _) = store.load().unwrap();
+        let (s, _) = store.load();
         let mut changed = s.clone();
         changed.general.enabled = true;
         match store.save(&changed) {
@@ -761,7 +861,7 @@ mod tests {
         // A directory at the settings path is "unreadable as a file" on every platform.
         let (dir, store) = fixture("unreadable");
         fs::create_dir_all(store.path()).unwrap();
-        let (s, w) = store.load().unwrap();
+        let (s, w) = store.load();
         assert_eq!(s, Settings::default());
         assert!(has(&w, WARN_UNREADABLE));
         assert!(
@@ -781,9 +881,7 @@ mod tests {
         let blocker = dir.join("not-a-dir");
         fs::write(&blocker, b"x").unwrap();
         let store = SettingsStore::new(blocker.join("settings.toml"));
-        let (s, w) = store
-            .load()
-            .expect("content and I/O problems must not fail startup");
+        let (s, w) = store.load();
         assert_eq!(s, Settings::default());
         // Unix reports "not a directory" (unreadable). Windows reports "not found", which
         // load treats as a missing file, so the write fails and the warning is unwritable.
@@ -819,7 +917,7 @@ mod tests {
         s.scroll_zoom.momentum = crate::schema::Momentum::Long;
         s.general.pause_hotkey = Some(KeyChord::new("Ctrl+Shift+P"));
         store.save(&s).unwrap();
-        let (back, w) = store.load().unwrap();
+        let (back, w) = store.load();
         assert_eq!(back, s);
         assert!(w.is_empty());
         cleanup(dir);
@@ -847,7 +945,7 @@ mod tests {
         s.gestures.swipe_between_desktops = FingerChoice::Three;
         s.gestures.swipe_between_pages = PageSwipe::Three;
         store.save(&s).unwrap();
-        let (back, _) = store.load().unwrap();
+        let (back, _) = store.load();
         assert_eq!(back.point_click.tracking_speed, 1.0);
         assert_eq!(back.dragging.release_delay_ms, 2000);
         assert_eq!(
@@ -868,7 +966,7 @@ mod tests {
             fs::read_to_string(bad_path(&store)).unwrap(),
             "garbage = = "
         );
-        assert!(!store.load().unwrap().0.general.enabled);
+        assert!(!store.load().0.general.enabled);
         cleanup(dir);
     }
 
@@ -880,7 +978,7 @@ mod tests {
         store.save(&s).unwrap();
         let text = fs::read_to_string(store.path()).unwrap();
         assert!(text.contains("button = \"secondary\""), "{text}");
-        assert_eq!(store.load().unwrap().0.dragging.button, MouseButton::Right);
+        assert_eq!(store.load().0.dragging.button, MouseButton::Right);
         cleanup(dir);
     }
 
@@ -893,7 +991,7 @@ mod tests {
         assert!(fs::read_to_string(store.path())
             .unwrap()
             .contains("pause_hotkey = \"none\""));
-        assert_eq!(store.load().unwrap().0.general.pause_hotkey, None);
+        assert_eq!(store.load().0.general.pause_hotkey, None);
         cleanup(dir);
     }
 
@@ -902,7 +1000,7 @@ mod tests {
         let (dir, store) = fixture("hotkeyabsent");
         write_raw(&store, "[general]\nenabled = true\n");
         assert_eq!(
-            store.load().unwrap().0.general.pause_hotkey,
+            store.load().0.general.pause_hotkey,
             Some(KeyChord::new("Ctrl+Alt+Shift+T"))
         );
         cleanup(dir);
@@ -948,7 +1046,7 @@ mod tests {
         s.scroll_zoom.scroll_engine = Engine::Macpadify;
         s.dragging.style = DragStyle::DoubleTapLock;
         store.save(&s).unwrap();
-        let (back, _) = store.load().unwrap();
+        let (back, _) = store.load();
         assert_eq!(back.devices.get(&key), s.devices.get(&key));
         assert_eq!(back.app_rules, s.app_rules);
         assert_eq!(back.bindings.tap_three, s.bindings.tap_three);
@@ -970,7 +1068,7 @@ mod tests {
             *slot = Action::system(*action);
         }
         store.save(&s).unwrap();
-        assert_eq!(store.load().unwrap().0, s);
+        assert_eq!(store.load().0, s);
         cleanup(dir);
     }
 
@@ -989,10 +1087,54 @@ mod tests {
     }
 
     #[test]
+    fn unknown_app_rule_keys_survive_an_unrelated_edit() {
+        // Review CFG-02: a known rule with an unknown nested key and an unknown binding key.
+        let (dir, store) = fixture("rulekeep");
+        write_raw(
+            &store,
+            "[[app_rules]]\nprocess = \"Photoshop.exe\"\ndisable_all = false\n\
+             future_flag = 7\n[app_rules.bindings]\nfuture_gesture = { type = \"none\" }\n\
+             [[app_rules]]\nprocess = \"other.exe\"\ndisable_all = true\n",
+        );
+        let (mut s, _) = store.load();
+        assert_eq!(s.app_rules.len(), 2);
+        assert!(
+            s.app_rules[0].bindings.is_empty(),
+            "unknown binding not in memory"
+        );
+        s.general.enabled = false;
+        // Reordered and renamed with different case: identity is the process name.
+        s.app_rules.swap(0, 1);
+        s.app_rules[1].process = "photoshop.EXE".into();
+        store.save(&s).unwrap();
+        let text = fs::read_to_string(store.path()).unwrap();
+        let raw: Table = text.parse().unwrap();
+        let Some(Value::Array(rules)) = raw.get("app_rules") else {
+            panic!("{text}");
+        };
+        let ps = rules[1].as_table().unwrap();
+        assert_eq!(ps["future_flag"].as_integer(), Some(7), "{text}");
+        assert!(ps["bindings"]
+            .as_table()
+            .unwrap()
+            .contains_key("future_gesture"));
+        let other = rules[0].as_table().unwrap();
+        assert!(
+            !other.contains_key("future_flag"),
+            "extras stay with their rule"
+        );
+        // A deleted rule takes its extras with it.
+        s.app_rules.truncate(1);
+        store.save(&s).unwrap();
+        assert!(!fs::read_to_string(store.path()).unwrap().contains("future"));
+        cleanup(dir);
+    }
+
+    #[test]
     fn migration_rewrites_the_file_at_the_new_version() {
         let (dir, store) = fixture("migrate");
         write_raw(&store, "version = 1\n[dragging]\nrelease_ms = 123\n");
-        let (s, w) = store.load_with(migrate_v1_to_v2).unwrap();
+        let (s, w) = store.load_with(migrate_v1_to_v2);
         assert_eq!(s.dragging.release_delay_ms, 123);
         assert!(w.is_empty());
         let text = fs::read_to_string(store.path()).unwrap();
@@ -1008,9 +1150,9 @@ mod tests {
     fn migration_is_not_repeated_after_the_rewrite() {
         let (dir, store) = fixture("migrateonce");
         write_raw(&store, "version = 1\n[dragging]\nrelease_ms = 5\n");
-        store.load_with(migrate_v1_to_v2).unwrap();
+        store.load_with(migrate_v1_to_v2);
         let first = fs::read_to_string(store.path()).unwrap();
-        store.load_with(migrate_v1_to_v2).unwrap();
+        store.load_with(migrate_v1_to_v2);
         assert_eq!(fs::read_to_string(store.path()).unwrap(), first);
         cleanup(dir);
     }
@@ -1022,7 +1164,7 @@ mod tests {
             &store,
             "version = 1\nfuture_top = 1\n[general]\nenabled = false\nfuture_flag = true\n[bindings.look_up]\ntype = \"none\"\nextra = \"x\"\n[future_section]\nvalue = 3\n",
         );
-        let (mut s, w) = store.load().unwrap();
+        let (mut s, w) = store.load();
         assert!(!s.general.enabled);
         assert!(w.is_empty());
         s.general.enabled = true;
@@ -1040,7 +1182,7 @@ mod tests {
     fn unknown_keys_are_not_duplicated_on_repeated_saves() {
         let (dir, store) = fixture("unknownonce");
         write_raw(&store, "[future]\nkeep = 1\n");
-        let (s, _) = store.load().unwrap();
+        let (s, _) = store.load();
         store.save(&s).unwrap();
         store.save(&s).unwrap();
         let text = fs::read_to_string(store.path()).unwrap();
@@ -1052,7 +1194,7 @@ mod tests {
     fn schema_value_overrides_a_stale_copy_of_a_known_key() {
         let (dir, store) = fixture("known");
         write_raw(&store, "[general]\nenabled = false\n");
-        let (mut s, _) = store.load().unwrap();
+        let (mut s, _) = store.load();
         s.general.enabled = true;
         store.save(&s).unwrap();
         let text = fs::read_to_string(store.path()).unwrap();
@@ -1070,7 +1212,7 @@ mod tests {
             &store,
             "[devices.\"046d:c52b:0000000000000001\"]\ntracking_speed = nan\n",
         );
-        let (s, _) = store.load().unwrap();
+        let (s, _) = store.load();
         store.save(&s).unwrap();
         let on_disk: Table = fs::read_to_string(store.path()).unwrap().parse().unwrap();
         let device = on_disk["devices"]["046d:c52b:0000000000000001"]
@@ -1119,7 +1261,7 @@ mod tests {
         for h in handles {
             h.join().unwrap();
         }
-        let (s, w) = store.load().unwrap();
+        let (s, w) = store.load();
         assert!(w.is_empty(), "{w:?}");
         assert!((0.0..=1.0).contains(&s.point_click.tracking_speed));
         cleanup(dir);

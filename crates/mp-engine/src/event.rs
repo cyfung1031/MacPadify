@@ -98,9 +98,11 @@ pub const MAX_EVENTS_PER_CALL: usize = 2;
 /// Events returned by one recognizer call. Inline and fixed-capacity.
 ///
 /// Overflow policy: `push` cannot exceed `MAX_EVENTS_PER_CALL` in any shipped recognizer. If it
-/// ever did, debug builds assert, and release builds log an error and drop the oldest event. The
-/// newest event carries the latest state (for example the End that releases a button), so it is
-/// the one kept.
+/// ever did, debug builds assert, and release builds log an error and drop a `Change` (the
+/// incoming one, else the oldest buffered one): a `Change` only carries motion, while `Begin`,
+/// `End`, `Cancel` and `Discrete` change state downstream (a pressed button, device ownership),
+/// so losing one would leave that state stuck (review PERF-03). Only a buffer of boundary events
+/// with a boundary event incoming loses its oldest event.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct EventBuf(ArrayVec<GestureEvent, MAX_EVENTS_PER_CALL>);
 
@@ -119,14 +121,30 @@ impl EventBuf {
 
     /// Appends `ev`. See the type docs for the overflow policy.
     pub fn push(&mut self, ev: GestureEvent) {
-        if self.0.is_full() {
-            debug_assert!(
-                false,
-                "EventBuf overflow: more than {MAX_EVENTS_PER_CALL} events in one call"
-            );
-            log::error!("gesture event buffer overflow; oldest event dropped");
-            self.0.remove(0);
+        debug_assert!(
+            !self.0.is_full(),
+            "EventBuf overflow: more than {MAX_EVENTS_PER_CALL} events in one call"
+        );
+        self.push_lossy(ev);
+    }
+
+    /// `push` without the debug assertion: applies the overflow policy.
+    fn push_lossy(&mut self, ev: GestureEvent) {
+        if !self.0.is_full() {
+            self.0.push(ev);
+            return;
         }
+        // Static text: logging must not allocate on the frame path.
+        log::error!("gesture event buffer overflow; a Change event dropped");
+        if ev.phase == Phase::Change {
+            return;
+        }
+        let victim = self
+            .0
+            .iter()
+            .position(|e| e.phase == Phase::Change)
+            .unwrap_or(0);
+        self.0.remove(victim);
         self.0.push(ev);
     }
 }
@@ -189,14 +207,45 @@ mod tests {
         }
     }
 
+    fn at(t_ms: u64, phase: Phase) -> GestureEvent {
+        GestureEvent { phase, ..ev(t_ms) }
+    }
+
+    #[test]
+    fn overflow_never_drops_a_boundary_event_for_a_change() {
+        // Review PERF-03, the policy itself (both build profiles).
+        let full = |a: Phase, b: Phase| {
+            let mut buf = EventBuf::new();
+            buf.push_lossy(at(1, a));
+            buf.push_lossy(at(2, b));
+            buf
+        };
+        // Incoming Change is the one dropped.
+        let mut b = full(Phase::Begin, Phase::End);
+        b.push_lossy(at(3, Phase::Change));
+        assert_eq!(&*b, &[at(1, Phase::Begin), at(2, Phase::End)]);
+        // Incoming End evicts the buffered Change, not the Begin.
+        let mut b = full(Phase::Begin, Phase::Change);
+        b.push_lossy(at(3, Phase::End));
+        assert_eq!(&*b, &[at(1, Phase::Begin), at(3, Phase::End)]);
+        // Oldest Change goes first.
+        let mut b = full(Phase::Change, Phase::Change);
+        b.push_lossy(at(3, Phase::Cancel));
+        assert_eq!(&*b, &[at(2, Phase::Change), at(3, Phase::Cancel)]);
+        // Boundaries only: the oldest is dropped, the newest state kept.
+        let mut b = full(Phase::Begin, Phase::Discrete);
+        b.push_lossy(at(3, Phase::End));
+        assert_eq!(&*b, &[at(2, Phase::Discrete), at(3, Phase::End)]);
+    }
+
     #[test]
     #[cfg(not(debug_assertions))]
-    fn overflow_drops_the_oldest_event_in_release_builds() {
+    fn overflow_does_not_panic_in_release_builds() {
         let mut b = EventBuf::new();
         for t in 0..=MAX_EVENTS_PER_CALL as u64 {
             b.push(ev(t));
         }
         let kept: Vec<u64> = b.into_iter().map(|e| e.t.0 / 1000).collect();
-        assert_eq!(kept, vec![1, 2], "newest events survive, oldest dropped");
+        assert_eq!(kept, vec![0, 1], "the incoming Change is the one dropped");
     }
 }

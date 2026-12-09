@@ -1,6 +1,7 @@
 //! Settings: the single typed source of truth. Mirrors docs/SETTINGS_SPEC.md one-to-one.
 
 pub mod action;
+pub mod disk;
 pub mod migrate;
 pub mod paths;
 pub mod schema;
