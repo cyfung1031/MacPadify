@@ -83,6 +83,10 @@ asserts the exact event and `OutputCommand` stream for each gesture: drag press,
 release, lift-and-replace, silence, swipes, taps, edge swipe, and the no-output cases. It lives in
 mp-actions because that crate already depends on mp-core, mp-engine and mp-config.
 
+`mp-actions/tests/no_alloc.rs` runs the same pipeline under a per-thread counting allocator. A
+three-finger drag must allocate nothing on any step. A four-finger swipe may allocate only on the
+one step that emits its discrete event, where the key chord is built (ARCHITECTURE.md §11).
+
 ## 5. Manual acceptance on Windows (checklist in ROADMAP per phase)
 Each phase lists observable checks (e.g. "drag a window by its title bar with 3 fingers,
 including MacPadify's own settings window").

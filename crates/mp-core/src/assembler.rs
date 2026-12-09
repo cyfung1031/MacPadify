@@ -125,13 +125,15 @@ impl FrameAssembler {
     ///
     /// Allocates nothing: all state is inline (`ArrayVec`). `out` is caller-owned; reserve it
     /// once and `clear()` it between calls to keep the hot path allocation-free.
+    ///
+    /// Logging: the `log` calls on this path (reached per report, per hybrid part and per dropped
+    /// contact) use static text only. Formatting arguments would run on every report whenever debug
+    /// logging is on, and a logger that formats into owned buffers would allocate there. The one
+    /// exception is the first `contact_count` rejection, which warns once with its values.
     pub fn push(&mut self, report: &RawReport, out: &mut Vec<Frame>) {
         if report.device != self.device.id {
-            log::debug!(
-                "report for {:?} ignored by assembler of {:?}",
-                report.device,
-                self.device.id
-            );
+            // Static text only: see the logging note on `push`.
+            log::debug!("report for another device ignored");
             return;
         }
         // Silence since the last accepted report: the previous contact set is over. Same instant
@@ -229,10 +231,7 @@ impl FrameAssembler {
 
     fn reject_count(&mut self, n: u32) {
         if self.warned_count {
-            log::debug!(
-                "{}: contact_count {n} > {MAX_CONTACTS}, report dropped",
-                self.device.display_name
-            );
+            log::debug!("contact_count above capacity, report dropped");
         } else {
             self.warned_count = true;
             log::warn!(
@@ -300,10 +299,10 @@ impl FrameAssembler {
         };
         let raw = std::mem::take(&mut self.pending);
         if raw.is_empty() {
-            log::debug!("partial frame ({target} announced) had no contacts, dropped");
+            log::debug!("partial frame had no contacts, dropped");
             return;
         }
-        log::debug!("partial frame flushed: {} of {target} contacts", raw.len());
+        log::debug!("partial frame flushed");
         let mut built = self.build(&raw);
         // Never pad past the announced count: the device said that many contacts touch.
         let mut room = target.saturating_sub(raw.len());
@@ -432,7 +431,7 @@ fn dedup_into(dst: &mut RawContacts, src: &[RawContact], limit: usize) {
             break;
         }
         if dst.iter().any(|d| d.id == rc.id) {
-            log::debug!("duplicate contact id {} ignored", rc.id);
+            log::debug!("duplicate contact id ignored");
             continue;
         }
         if dst.try_push(*rc).is_err() {
@@ -1509,10 +1508,9 @@ mod tests {
         assert_eq!(out[0].t, Micros(16_000));
     }
 
-    #[test]
-    fn push_and_tick_do_not_heap_allocate_in_steady_state() {
-        // Covers complete, hybrid, truncated, flushed, and silence-expired paths.
-        let frames: Vec<RawReport> = (0..400u64)
+    /// Reports covering complete, hybrid, truncated, flushed, and silence-expired paths.
+    fn steady_state_reports() -> Vec<RawReport> {
+        (0..400u64)
             .map(|i| {
                 let cs: Vec<RawContact> = (0..10)
                     .map(|k| rc(k, (i as i32 * 7 + k as i32) % 1000, 300))
@@ -1531,7 +1529,12 @@ mod tests {
                     _ => scanned(t, scan, Some(0), &[]),
                 }
             })
-            .collect();
+            .collect()
+    }
+
+    #[test]
+    fn push_and_tick_do_not_heap_allocate_in_steady_state() {
+        let frames = steady_state_reports();
         let mut a = asm();
         let mut out = Vec::with_capacity(64);
         let before = counting::allocations();
@@ -1551,6 +1554,76 @@ mod tests {
             counting::allocations() - before,
             0,
             "hot path must not allocate"
+        );
+    }
+
+    /// Records whether each log record on this thread carried formatting arguments. Static text
+    /// has none (`Arguments::as_str` is `Some`), so any record that fails that check formats.
+    mod probe {
+        use std::cell::Cell;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        thread_local! {
+            pub static ARMED: Cell<bool> = const { Cell::new(false) };
+        }
+        pub static RECORDS: AtomicUsize = AtomicUsize::new(0);
+        pub static FORMATTED: AtomicUsize = AtomicUsize::new(0);
+
+        struct Probe;
+
+        impl log::Log for Probe {
+            fn enabled(&self, _: &log::Metadata) -> bool {
+                true
+            }
+            fn log(&self, record: &log::Record) {
+                if ARMED.try_with(|a| a.get()).unwrap_or(false) {
+                    RECORDS.fetch_add(1, Ordering::Relaxed);
+                    if record.args().as_str().is_none() {
+                        FORMATTED.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+            }
+            fn flush(&self) {}
+        }
+
+        static PROBE: Probe = Probe;
+
+        /// Installs the probe once for the test binary and lets every record through.
+        pub fn install() {
+            static ONCE: std::sync::Once = std::sync::Once::new();
+            ONCE.call_once(|| {
+                let _ = log::set_logger(&PROBE);
+                log::set_max_level(log::LevelFilter::Trace);
+            });
+        }
+    }
+
+    #[test]
+    fn hot_path_log_records_are_static_text() {
+        // Debug records are reached on this path (truncation, duplicates, flushes, dropped
+        // reports). Each must carry no formatting arguments, so nothing is formatted or allocated
+        // there whatever the logger does with it.
+        probe::install();
+        let frames = steady_state_reports();
+        let mut a = asm();
+        let mut out = Vec::with_capacity(64);
+        let (records, formatted) = (
+            probe::RECORDS.load(std::sync::atomic::Ordering::Relaxed),
+            probe::FORMATTED.load(std::sync::atomic::Ordering::Relaxed),
+        );
+        probe::ARMED.with(|a| a.set(true));
+        for r in &frames {
+            out.clear();
+            a.push(r, &mut out);
+            a.on_tick(r.t, &mut out);
+        }
+        probe::ARMED.with(|a| a.set(false));
+        let new_records = probe::RECORDS.load(std::sync::atomic::Ordering::Relaxed) - records;
+        let new_formatted = probe::FORMATTED.load(std::sync::atomic::Ordering::Relaxed) - formatted;
+        assert!(new_records > 0, "the scenario must reach debug logging");
+        assert_eq!(
+            new_formatted, 0,
+            "hot-path log records with formatting arguments"
         );
     }
 }

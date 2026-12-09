@@ -26,15 +26,14 @@
 //! - After a deadline end, a later three-finger touch re-arms from zero travel. It does not
 //!   resume the old drag.
 //!
-//! Allocation: `Proposal` carries `Vec<GestureEvent>`, so a frame that emits an event allocates.
-//! Skipped frames return `Vec::new()`, which does not allocate. Removing the per-event allocation
-//! needs `Proposal` to use a fixed-capacity buffer; that is a `recognizers/mod.rs` change.
+//! Allocation: none. `Proposal` carries an inline `EventBuf`, so emitting an event does not
+//! allocate.
 
 use mp_core::{Micros, Vec2};
 
 use super::{Proposal, Recognizer, RecognizerId};
 use crate::config::EngineConfig;
-use crate::event::{GestureEvent, GestureKind, Phase};
+use crate::event::{EventBuf, GestureEvent, GestureKind, Phase};
 use crate::tracker::TouchState;
 
 /// Contact id and the position it had when arming began.
@@ -86,25 +85,25 @@ impl ThreeFingerDragRecognizer {
     fn begin_release(&mut self, now: Micros, cfg: &EngineConfig) -> Proposal {
         if cfg.drag_release_delay == Micros::ZERO {
             self.state = DragState::Idle;
-            return Proposal::End(vec![Self::event(now, Phase::End, Vec2::ZERO)]);
+            return Proposal::End(EventBuf::one(Self::event(now, Phase::End, Vec2::ZERO)));
         }
         let deadline = Micros(now.0.saturating_add(cfg.drag_release_delay.0));
         self.state = DragState::Releasing { deadline };
-        Proposal::Continue(Vec::new())
+        Proposal::Continue(EventBuf::new())
     }
 
     /// One frame of an active drag: emit the longest settled delta as `Change`.
     fn drag_step(&mut self, s: &TouchState, cfg: &EngineConfig) -> Proposal {
         self.state = DragState::Dragging;
         if s.ids_changed {
-            return Proposal::Continue(Vec::new());
+            return Proposal::Continue(EventBuf::new());
         }
         let d = s.longest_settled_delta();
         let jump = cfg.drag_max_jump_mm > 0.0 && d.length() > cfg.drag_max_jump_mm;
         if jump || !d.x.is_finite() || !d.y.is_finite() {
-            return Proposal::Continue(Vec::new());
+            return Proposal::Continue(EventBuf::new());
         }
-        Proposal::Continue(vec![Self::event(s.t, Phase::Change, d)])
+        Proposal::Continue(EventBuf::one(Self::event(s.t, Phase::Change, d)))
     }
 
     /// `Idle`/`Arming`/`Failed`: wait for three settled fingers, then measure net travel.
@@ -145,7 +144,7 @@ impl ThreeFingerDragRecognizer {
         };
         if travel >= cfg.drag_start_mm {
             self.state = DragState::Dragging;
-            return Proposal::Begin(vec![Self::event(s.t, Phase::Begin, Vec2::ZERO)]);
+            return Proposal::Begin(EventBuf::one(Self::event(s.t, Phase::Begin, Vec2::ZERO)));
         }
         self.state = DragState::Arming {
             travel_mm: travel,
@@ -159,12 +158,12 @@ impl ThreeFingerDragRecognizer {
     fn releasing_step(&mut self, s: &TouchState, cfg: &EngineConfig, deadline: Micros) -> Proposal {
         if s.t >= deadline {
             self.state = DragState::Idle;
-            return Proposal::End(vec![Self::event(deadline, Phase::End, Vec2::ZERO)]);
+            return Proposal::End(EventBuf::one(Self::event(deadline, Phase::End, Vec2::ZERO)));
         }
         if s.session_max_count == 3 && s.count == 3 {
             return self.drag_step(s, cfg);
         }
-        Proposal::Continue(Vec::new())
+        Proposal::Continue(EventBuf::new())
     }
 }
 
@@ -247,7 +246,7 @@ impl Recognizer for ThreeFingerDragRecognizer {
             // Stamped at the deadline, not `now`: output does not depend on tick latency.
             DragState::Releasing { deadline } if now >= deadline => {
                 self.state = DragState::Idle;
-                Proposal::End(vec![Self::event(deadline, Phase::End, Vec2::ZERO)])
+                Proposal::End(EventBuf::one(Self::event(deadline, Phase::End, Vec2::ZERO)))
             }
             _ => Proposal::Idle,
         }
@@ -266,16 +265,16 @@ impl Recognizer for ThreeFingerDragRecognizer {
 
     /// Stuck-button guard: `Dragging` and `Releasing` hold the button and emit `Cancel`.
     /// `Idle`, `Arming` and `Failed` hold nothing and emit nothing.
-    fn cancel(&mut self, now: Micros) -> Vec<GestureEvent> {
+    fn cancel(&mut self, now: Micros) -> EventBuf {
         let holding = matches!(
             self.state,
             DragState::Dragging | DragState::Releasing { .. }
         );
         self.reset();
         if holding {
-            vec![Self::event(now, Phase::Cancel, Vec2::ZERO)]
+            EventBuf::one(Self::event(now, Phase::Cancel, Vec2::ZERO))
         } else {
-            Vec::new()
+            EventBuf::new()
         }
     }
 }
@@ -855,7 +854,7 @@ mod tests {
         let cfg = cfg();
         let mut r = dragging(&cfg);
         let p = r.update(&touch(at(32), three(Vec2::new(4.0, 0.0)), 3, true), &cfg);
-        assert_eq!(p, Proposal::Continue(Vec::new()));
+        assert_eq!(p, Proposal::Continue(EventBuf::new()));
         assert_eq!(r.state(), DragState::Dragging);
     }
 
@@ -868,11 +867,11 @@ mod tests {
         let p = r.update(&touch(at(32), c, 3, false), &cfg);
         assert_eq!(
             p,
-            Proposal::Continue(vec![ThreeFingerDragRecognizer::event(
+            Proposal::Continue(EventBuf::one(ThreeFingerDragRecognizer::event(
                 at(32),
                 Phase::Change,
                 Vec2::ZERO
-            )])
+            )))
         );
     }
 
@@ -882,7 +881,7 @@ mod tests {
         cfg.drag_max_jump_mm = 5.0;
         let mut r = dragging(&cfg);
         let p = r.update(&touch(at(32), three(Vec2::new(6.0, 0.0)), 3, false), &cfg);
-        assert_eq!(p, Proposal::Continue(Vec::new()));
+        assert_eq!(p, Proposal::Continue(EventBuf::new()));
         assert_eq!(r.state(), DragState::Dragging);
         // Normal frame after the jump moves again.
         let p = r.update(&touch(at(40), three(Vec2::new(1.0, 0.0)), 3, false), &cfg);
@@ -915,7 +914,7 @@ mod tests {
             &touch(at(32), three(Vec2::new(f32::INFINITY, 0.0)), 3, false),
             &cfg,
         );
-        assert_eq!(p, Proposal::Continue(Vec::new()));
+        assert_eq!(p, Proposal::Continue(EventBuf::new()));
         assert_eq!(r.state(), DragState::Dragging);
     }
 
@@ -944,7 +943,7 @@ mod tests {
             lift(finger(2, Vec2::ZERO, true)),
         ];
         let p = r.update(&touch(at(1000), two, 3, false), &cfg);
-        assert_eq!(p, Proposal::Continue(Vec::new()));
+        assert_eq!(p, Proposal::Continue(EventBuf::new()));
         assert_eq!(
             r.state(),
             DragState::Releasing {
@@ -964,7 +963,7 @@ mod tests {
             lift(finger(2, Vec2::ZERO, true)),
         ];
         let p = r.update(&touch(at(1000), one, 3, false), &cfg);
-        assert_eq!(p, Proposal::Continue(Vec::new()));
+        assert_eq!(p, Proposal::Continue(EventBuf::new()));
         assert_eq!(r.state(), DragState::Releasing { deadline: at(1500) });
     }
 
@@ -998,14 +997,14 @@ mod tests {
         let four = fingers(&[0, 1, 2, 3], Vec2::new(1.0, 0.0), true);
         assert_eq!(
             r.update(&touch(at(32), four, 4, false), &cfg),
-            Proposal::Continue(Vec::new())
+            Proposal::Continue(EventBuf::new())
         );
         assert_eq!(r.state(), DragState::Releasing { deadline: at(532) });
         // Four lifted, three remain. Origin is still 4, so no resume.
         let three_left = three(Vec2::new(1.0, 0.0));
         assert_eq!(
             r.update(&touch(at(40), three_left, 4, false), &cfg),
-            Proposal::Continue(Vec::new())
+            Proposal::Continue(EventBuf::new())
         );
         assert!(matches!(r.state(), DragState::Releasing { .. }));
     }
@@ -1040,7 +1039,7 @@ mod tests {
         ];
         assert_eq!(
             r.update(&touch(at(116), none, 3, false), &cfg),
-            Proposal::Continue(Vec::new())
+            Proposal::Continue(EventBuf::new())
         );
         assert_eq!(r.tick(at(607), &cfg), Proposal::Idle);
         assert!(matches!(r.tick(at(608), &cfg), Proposal::End(_)));
@@ -1067,11 +1066,11 @@ mod tests {
         assert!(matches!(r.state(), DragState::Releasing { .. }));
         assert_eq!(
             r.update(&touch(at(1110), vec![], 0, false), &cfg),
-            Proposal::Continue(Vec::new())
+            Proposal::Continue(EventBuf::new())
         );
         // Three fingers placed again: new ids, origin 3. Resume without a Begin.
         let p = r.update(&touch(at(1200), three(Vec2::ZERO), 3, true), &cfg);
-        assert_eq!(p, Proposal::Continue(Vec::new()));
+        assert_eq!(p, Proposal::Continue(EventBuf::new()));
         assert_eq!(r.state(), DragState::Dragging);
         // Next motion frame moves the drag again.
         let p = r.update(&touch(at(1208), three(Vec2::new(2.0, 0.0)), 3, false), &cfg);
@@ -1092,7 +1091,7 @@ mod tests {
         let two = fingers(&[0, 1], Vec2::new(1.0, 0.0), true);
         assert_eq!(
             r.update(&touch(at(1100), two, 3, false), &cfg),
-            Proposal::Continue(Vec::new())
+            Proposal::Continue(EventBuf::new())
         );
         assert_eq!(r.state(), DragState::Releasing { deadline: at(1500) });
     }
@@ -1183,7 +1182,7 @@ mod tests {
         // Same timestamp again: deadline is unchanged, nothing ends.
         assert_eq!(
             r.update(&touch(at(1000), one, 3, false), &cfg),
-            Proposal::Continue(Vec::new())
+            Proposal::Continue(EventBuf::new())
         );
         assert_eq!(r.state(), DragState::Releasing { deadline: at(1500) });
     }
@@ -1317,7 +1316,7 @@ mod tests {
         assert!(r.accepts_count(4));
         let four = fingers(&[0, 1, 2, 3], Vec2::ZERO, true);
         let p = r.update(&touch(at(40), four, 4, false), &cfg);
-        assert_eq!(p, Proposal::Continue(Vec::new()));
+        assert_eq!(p, Proposal::Continue(EventBuf::new()));
         assert!(matches!(r.state(), DragState::Releasing { .. }));
     }
 

@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::{bounded, unbounded, Receiver, RecvTimeoutError, Sender, TrySendError};
 use mp_config::{normalize, KeyChord, Paths, Settings, SettingsStore, SystemPlan, Warning};
-use mp_core::{DeviceInfo, OutputCommand};
+use mp_core::{CommandBatch, DeviceInfo};
 use mp_ipc::{AgentState, AgentStatus, AgentToUi, Capabilities, UiToAgent, PROTOCOL_VERSION};
 use mp_platform::{
     Autostart, AutostartMode, Elevation, Hotkeys, Platform, SingleInstance, SuppressPolicy,
@@ -99,7 +99,7 @@ impl App {
         let (agent_tx, agent_rx) = unbounded::<AgentMsg>();
 
         // output thread: ends (after releasing every button) when the engine thread drops its sender
-        let (out_tx, out_rx) = bounded::<Vec<OutputCommand>>(OUTPUT_QUEUE);
+        let (out_tx, out_rx) = bounded::<CommandBatch>(OUTPUT_QUEUE);
         let output_thread = std::thread::Builder::new()
             .name("output".into())
             .spawn(move || {

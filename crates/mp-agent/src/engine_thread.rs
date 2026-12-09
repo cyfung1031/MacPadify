@@ -11,7 +11,9 @@ use mp_core::Frame;
 use crossbeam_channel::{select, Receiver, Sender};
 use mp_actions::{ActionMapper, MapContext};
 use mp_config::Settings;
-use mp_core::{DeviceId, DeviceInfo, FrameAssembler, Micros, OutputCommand, LIFT_SILENCE};
+use mp_core::{
+    CommandBatch, DeviceId, DeviceInfo, FrameAssembler, Micros, OutputCommand, LIFT_SILENCE,
+};
 use mp_engine::{Engine, EngineConfig, GestureEvent};
 use mp_ipc::GestureLogEntry;
 use mp_platform::{Displays, ForegroundApp, InputEvent};
@@ -73,7 +75,7 @@ pub struct EngineThread {
     tee_gestures: bool,
     foreground: Box<dyn ForegroundApp>,
     displays: Box<dyn Displays>,
-    output: Sender<Vec<OutputCommand>>,
+    output: Sender<CommandBatch>,
     agent: Sender<AgentMsg>,
     /// Reused per report so the steady state does not allocate (ARCHITECTURE.md §11).
     frames: Vec<Frame>,
@@ -89,7 +91,7 @@ impl EngineThread {
         settings: Arc<Settings>,
         input: Receiver<InputEvent>,
         ctl: Receiver<EngineCtl>,
-        output: Sender<Vec<OutputCommand>>,
+        output: Sender<CommandBatch>,
         agent: Sender<AgentMsg>,
         foreground: Box<dyn ForegroundApp>,
         displays: Box<dyn Displays>,
@@ -106,7 +108,7 @@ impl EngineThread {
 
     fn new(
         settings: Arc<Settings>,
-        output: Sender<Vec<OutputCommand>>,
+        output: Sender<CommandBatch>,
         agent: Sender<AgentMsg>,
         foreground: Box<dyn ForegroundApp>,
         displays: Box<dyn Displays>,
@@ -406,7 +408,9 @@ impl EngineThread {
             .or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string()))
             .unwrap_or_else(|| "unknown panic".into());
         log::error!("engine panicked: {msg}");
-        let _ = self.output.send(vec![OutputCommand::ReleaseAll]);
+        let mut release = CommandBatch::new();
+        release.push(OutputCommand::ReleaseAll);
+        let _ = self.output.send(release);
         // A panicking pipeline is rebuilt from scratch; the device stays registered.
         for info in &self.infos {
             let cfg = EngineConfig::compile(&self.settings, info);
@@ -440,7 +444,7 @@ mod tests {
         s
     }
 
-    fn thread(settings: Settings) -> (EngineThread, Receiver<Vec<OutputCommand>>) {
+    fn thread(settings: Settings) -> (EngineThread, Receiver<CommandBatch>) {
         let (out_tx, out_rx) = unbounded();
         let (agent_tx, _agent_rx) = unbounded();
         let t = EngineThread::new(
@@ -502,7 +506,7 @@ mod tests {
         (now, x)
     }
 
-    fn buttons(rx: &Receiver<Vec<OutputCommand>>) -> Vec<bool> {
+    fn buttons(rx: &Receiver<CommandBatch>) -> Vec<bool> {
         rx.try_iter()
             .flatten()
             .filter_map(|c| match c {
@@ -515,7 +519,7 @@ mod tests {
             .collect()
     }
 
-    fn moves(rx: &Receiver<Vec<OutputCommand>>) -> usize {
+    fn moves(rx: &Receiver<CommandBatch>) -> usize {
         rx.try_iter()
             .flatten()
             .filter(|c| matches!(c, OutputCommand::Move { .. }))

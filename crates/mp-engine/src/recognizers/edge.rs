@@ -17,7 +17,7 @@ use mp_core::Vec2;
 
 use super::{Proposal, Recognizer, RecognizerId};
 use crate::config::EngineConfig;
-use crate::event::{GestureEvent, GestureKind, Phase};
+use crate::event::{EventBuf, GestureEvent, GestureKind, Phase};
 use crate::tracker::TouchState;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -78,11 +78,11 @@ impl EdgeSwipeRecognizer {
             return Proposal::Possible;
         }
         self.state = EdgeState::Done;
-        Proposal::Begin(vec![GestureEvent {
+        Proposal::Begin(EventBuf::one(GestureEvent {
             t: s.t,
             phase: Phase::Discrete,
             kind: GestureKind::EdgeSwipeFromRight,
-        }])
+        }))
     }
 }
 
@@ -255,11 +255,11 @@ mod tests {
         assert_eq!(emitted(&out), 1);
         assert_eq!(
             out[1],
-            Proposal::Begin(vec![GestureEvent {
+            Proposal::Begin(EventBuf::one(GestureEvent {
                 t: Micros::from_ms(8),
                 phase: Phase::Discrete,
                 kind: GestureKind::EdgeSwipeFromRight,
-            }])
+            }))
         );
     }
 
@@ -379,11 +379,11 @@ mod tests {
         s.centroid = centroid_of(&s.contacts);
         assert_eq!(
             r.update(&s, &c),
-            Proposal::Begin(vec![GestureEvent {
+            Proposal::Begin(EventBuf::one(GestureEvent {
                 t: Micros::from_ms(8),
                 phase: Phase::Discrete,
                 kind: GestureKind::EdgeSwipeFromRight,
-            }])
+            }))
         );
     }
 

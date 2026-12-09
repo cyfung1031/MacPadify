@@ -15,7 +15,7 @@ use mp_core::Micros;
 
 use super::{Proposal, Recognizer, RecognizerId};
 use crate::config::EngineConfig;
-use crate::event::{GestureEvent, GestureKind, Phase};
+use crate::event::{EventBuf, GestureEvent, GestureKind, Phase};
 use crate::tracker::TouchState;
 
 /// Most contacts a tap may use; more is never a tap.
@@ -53,11 +53,11 @@ impl TapRecognizer {
     }
 
     fn discrete(t: Micros, kind: GestureKind) -> Proposal {
-        Proposal::Begin(vec![GestureEvent {
+        Proposal::Begin(EventBuf::one(GestureEvent {
             t,
             phase: Phase::Discrete,
             kind,
-        }])
+        }))
     }
 
     /// Start a new attempt at this frame.

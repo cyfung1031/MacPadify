@@ -8,7 +8,9 @@ pub mod testkit;
 pub mod tracker;
 
 pub use config::EngineConfig;
-pub use event::{ClickKind, GestureEvent, GestureKind, Phase, RotateDir};
+pub use event::{
+    ClickKind, EventBuf, GestureEvent, GestureKind, Phase, RotateDir, MAX_EVENTS_PER_CALL,
+};
 
 use std::borrow::Cow;
 
@@ -50,6 +52,8 @@ impl Engine {
         self.cfg = cfg;
     }
 
+    /// Feeds one frame. Events are appended to `out`, which the caller owns and reuses: `clear()` it
+    /// between calls. Once it has grown to its working size, this allocates nothing.
     pub fn on_frame(&mut self, frame: &Frame, out: &mut Vec<GestureEvent>) {
         let t = self.advance(frame.t);
         let frame = if t == frame.t {
@@ -61,6 +65,8 @@ impl Engine {
         self.arbiter.update(state, &self.cfg, out);
     }
 
+    /// Delivers a deadline (release delay, tap timeout, momentum). Events are appended to `out`, as
+    /// for `on_frame`.
     pub fn on_tick(&mut self, now: Micros, out: &mut Vec<GestureEvent>) {
         let now = self.advance(now);
         self.arbiter.tick(now, &self.cfg, out);

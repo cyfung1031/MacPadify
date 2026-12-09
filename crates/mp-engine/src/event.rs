@@ -1,5 +1,8 @@
 //! Engine output. Consumed by `mp-actions` and tee'd to the UI (gesture log / sandbox).
 
+use std::ops::Deref;
+
+use arrayvec::ArrayVec;
 use mp_core::geom::Direction;
 use mp_core::{Micros, Vec2};
 use serde::{Deserialize, Serialize};
@@ -84,4 +87,165 @@ pub struct GestureEvent {
     pub t: Micros,
     pub phase: Phase,
     pub kind: GestureKind,
+}
+
+/// Most events one recognizer call may hand back (in a `Proposal`, or from `cancel`). Every
+/// recognizer emits at most one event per call today. The second slot is headroom for a call that
+/// must report a catch-up event as well, and it keeps the proposal inline, so the per-frame path
+/// never allocates (ARCHITECTURE.md §11).
+pub const MAX_EVENTS_PER_CALL: usize = 2;
+
+/// Events returned by one recognizer call. Inline and fixed-capacity.
+///
+/// Overflow policy: `push` cannot exceed `MAX_EVENTS_PER_CALL` in any shipped recognizer. If it
+/// ever did, debug builds assert, and release builds log an error and drop a `Change` (the
+/// incoming one, else the oldest buffered one): a `Change` only carries motion, while `Begin`,
+/// `End`, `Cancel` and `Discrete` change state downstream (a pressed button, device ownership),
+/// so losing one would leave that state stuck (review PERF-03). Only a buffer of boundary events
+/// with a boundary event incoming loses its oldest event.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct EventBuf(ArrayVec<GestureEvent, MAX_EVENTS_PER_CALL>);
+
+impl EventBuf {
+    /// An empty buffer.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// A buffer holding exactly `ev`.
+    pub fn one(ev: GestureEvent) -> Self {
+        let mut b = Self::new();
+        b.push(ev);
+        b
+    }
+
+    /// Appends `ev`. See the type docs for the overflow policy.
+    pub fn push(&mut self, ev: GestureEvent) {
+        debug_assert!(
+            !self.0.is_full(),
+            "EventBuf overflow: more than {MAX_EVENTS_PER_CALL} events in one call"
+        );
+        self.push_lossy(ev);
+    }
+
+    /// `push` without the debug assertion: applies the overflow policy.
+    fn push_lossy(&mut self, ev: GestureEvent) {
+        if !self.0.is_full() {
+            self.0.push(ev);
+            return;
+        }
+        // Static text: logging must not allocate on the frame path.
+        log::error!("gesture event buffer overflow; a Change event dropped");
+        if ev.phase == Phase::Change {
+            return;
+        }
+        let victim = self
+            .0
+            .iter()
+            .position(|e| e.phase == Phase::Change)
+            .unwrap_or(0);
+        self.0.remove(victim);
+        self.0.push(ev);
+    }
+}
+
+impl Deref for EventBuf {
+    type Target = [GestureEvent];
+    fn deref(&self) -> &[GestureEvent] {
+        &self.0
+    }
+}
+
+impl IntoIterator for EventBuf {
+    type Item = GestureEvent;
+    type IntoIter = arrayvec::IntoIter<GestureEvent, MAX_EVENTS_PER_CALL>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.into_iter()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ev(t_ms: u64) -> GestureEvent {
+        GestureEvent {
+            t: Micros::from_ms(t_ms),
+            phase: Phase::Change,
+            kind: GestureKind::Drag { delta: Vec2::ZERO },
+        }
+    }
+
+    #[test]
+    fn new_buffer_is_empty() {
+        assert!(EventBuf::new().is_empty());
+        assert!(EventBuf::default().is_empty());
+    }
+
+    #[test]
+    fn one_holds_exactly_that_event() {
+        let b = EventBuf::one(ev(1));
+        assert_eq!(&*b, &[ev(1)]);
+    }
+
+    #[test]
+    fn push_keeps_order_up_to_capacity() {
+        let mut b = EventBuf::new();
+        b.push(ev(1));
+        b.push(ev(2));
+        assert_eq!(&*b, &[ev(1), ev(2)]);
+        assert_eq!(b.into_iter().collect::<Vec<_>>(), vec![ev(1), ev(2)]);
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "EventBuf overflow")]
+    fn overflow_asserts_in_debug_builds() {
+        let mut b = EventBuf::new();
+        for t in 0..=MAX_EVENTS_PER_CALL as u64 {
+            b.push(ev(t));
+        }
+    }
+
+    fn at(t_ms: u64, phase: Phase) -> GestureEvent {
+        GestureEvent { phase, ..ev(t_ms) }
+    }
+
+    #[test]
+    fn overflow_never_drops_a_boundary_event_for_a_change() {
+        // Review PERF-03, the policy itself (both build profiles).
+        let full = |a: Phase, b: Phase| {
+            let mut buf = EventBuf::new();
+            buf.push_lossy(at(1, a));
+            buf.push_lossy(at(2, b));
+            buf
+        };
+        // Incoming Change is the one dropped.
+        let mut b = full(Phase::Begin, Phase::End);
+        b.push_lossy(at(3, Phase::Change));
+        assert_eq!(&*b, &[at(1, Phase::Begin), at(2, Phase::End)]);
+        // Incoming End evicts the buffered Change, not the Begin.
+        let mut b = full(Phase::Begin, Phase::Change);
+        b.push_lossy(at(3, Phase::End));
+        assert_eq!(&*b, &[at(1, Phase::Begin), at(3, Phase::End)]);
+        // Oldest Change goes first.
+        let mut b = full(Phase::Change, Phase::Change);
+        b.push_lossy(at(3, Phase::Cancel));
+        assert_eq!(&*b, &[at(2, Phase::Change), at(3, Phase::Cancel)]);
+        // Boundaries only: the oldest is dropped, the newest state kept.
+        let mut b = full(Phase::Begin, Phase::Discrete);
+        b.push_lossy(at(3, Phase::End));
+        assert_eq!(&*b, &[at(2, Phase::Discrete), at(3, Phase::End)]);
+    }
+
+    #[test]
+    #[cfg(not(debug_assertions))]
+    fn overflow_does_not_panic_in_release_builds() {
+        let mut b = EventBuf::new();
+        for t in 0..=MAX_EVENTS_PER_CALL as u64 {
+            b.push(ev(t));
+        }
+        let kept: Vec<u64> = b.into_iter().map(|e| e.t.0 / 1000).collect();
+        assert_eq!(kept, vec![0, 1], "the incoming Change is the one dropped");
+    }
 }

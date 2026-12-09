@@ -1,6 +1,7 @@
 //! What the output thread executes. Produced by `mp-actions`, consumed by
 //! `mp_platform::OutputSink`. Lives in mp-core so the platform layer needs no config types.
 
+use arrayvec::ArrayVec;
 use serde::{Deserialize, Serialize};
 
 /// Logical mouse button (primary = left unless the OS swaps buttons; the sink resolves that).
@@ -49,3 +50,13 @@ pub enum OutputCommand {
     /// Release every button/modifier the sink currently holds (stuck-button guard).
     ReleaseAll,
 }
+
+/// Most commands one engine event can map to. The worst case is a drag Begin that switches
+/// buttons: the motion tail (at most `mp_actions::transfer::MAX_TAIL_CHUNKS` = 6 Moves, so a long
+/// smoothing tail is split instead of clamped), the old button up and the new one down: 8. A
+/// double click needs 4. `mp-actions` checks the bound at compile time.
+pub const MAX_COMMANDS_PER_EVENT: usize = 8;
+
+/// The commands for one engine event, held inline so the per-frame path never allocates.
+/// Sent as one unit to the output thread.
+pub type CommandBatch = ArrayVec<OutputCommand, MAX_COMMANDS_PER_EVENT>;

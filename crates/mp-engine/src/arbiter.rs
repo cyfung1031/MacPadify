@@ -3,7 +3,7 @@
 use mp_core::{Micros, Vec2};
 
 use crate::config::EngineConfig;
-use crate::event::{GestureEvent, GestureKind, Phase};
+use crate::event::{EventBuf, GestureEvent, GestureKind, Phase};
 use crate::recognizers::{self, Proposal, Recognizer};
 use crate::tracker::TouchState;
 
@@ -145,10 +145,8 @@ impl Arbiter {
                 self.release();
             }
             Proposal::Begin(_) => {
-                log::debug!(
-                    "{:?} proposed Begin while owning the touch; ignored",
-                    self.recognizers[i].id()
-                );
+                // Static text: this can repeat every frame if a recognizer misbehaves.
+                log::debug!("recognizer proposed Begin while owning the touch; ignored");
             }
         }
     }
@@ -191,7 +189,7 @@ impl Arbiter {
         cfg: &EngineConfig,
         out: &mut Vec<GestureEvent>,
     ) {
-        let mut winner: Option<(usize, Vec<GestureEvent>)> = None;
+        let mut winner: Option<(usize, EventBuf)> = None;
         for i in 0..self.recognizers.len() {
             let Some(proposal) = poll(self.recognizers[i].as_mut(), input, now, cfg) else {
                 continue;
@@ -416,9 +414,9 @@ mod tests {
         fn reset(&mut self) {
             self.log("reset");
         }
-        fn cancel(&mut self, _now: Micros) -> Vec<GestureEvent> {
+        fn cancel(&mut self, _now: Micros) -> EventBuf {
             self.log("cancel");
-            vec![ev(0, Phase::Cancel)]
+            EventBuf::one(ev(0, Phase::Cancel))
         }
     }
 
@@ -505,7 +503,10 @@ mod tests {
         let cfg = cfg();
         let (r, h) = Fake::boxed(RecognizerId::Scroll, 50, any_count);
         let (mut arb, _) = arbiter(vec![(r, h.clone())]);
-        script(&h, vec![Proposal::Begin(vec![ev(1, Phase::Begin)])]);
+        script(
+            &h,
+            vec![Proposal::Begin(EventBuf::one(ev(1, Phase::Begin)))],
+        );
         let mut out = Vec::new();
         arb.update(&touch(1, 2), &cfg, &mut out);
         assert_eq!(out, vec![ev(1, Phase::Begin)]);
@@ -521,8 +522,8 @@ mod tests {
         script(
             &ha,
             vec![
-                Proposal::Begin(vec![ev(1, Phase::Begin)]),
-                Proposal::Continue(vec![ev(2, Phase::Change)]),
+                Proposal::Begin(EventBuf::one(ev(1, Phase::Begin))),
+                Proposal::Continue(EventBuf::one(ev(2, Phase::Change))),
             ],
         );
         let mut out = Vec::new();
@@ -549,9 +550,18 @@ mod tests {
             (hi, hhi.clone()),
             (mid, hmid.clone()),
         ]);
-        script(&hlo, vec![Proposal::Begin(vec![ev(1, Phase::Begin)])]);
-        script(&hhi, vec![Proposal::Begin(vec![ev(2, Phase::Begin)])]);
-        script(&hmid, vec![Proposal::Begin(vec![ev(3, Phase::Begin)])]);
+        script(
+            &hlo,
+            vec![Proposal::Begin(EventBuf::one(ev(1, Phase::Begin)))],
+        );
+        script(
+            &hhi,
+            vec![Proposal::Begin(EventBuf::one(ev(2, Phase::Begin)))],
+        );
+        script(
+            &hmid,
+            vec![Proposal::Begin(EventBuf::one(ev(3, Phase::Begin)))],
+        );
         let mut out = Vec::new();
         arb.update(&touch(1, 2), &cfg, &mut out);
         assert_eq!(out, vec![ev(2, Phase::Begin)]);
@@ -568,8 +578,14 @@ mod tests {
         let (b, hb) = Fake::boxed(RecognizerId::Pinch, 60, any_count);
         // Listed in reverse id order so the tie-break is not just list order.
         let (mut arb, _) = arbiter(vec![(b, hb.clone()), (a, ha.clone())]);
-        script(&ha, vec![Proposal::Begin(vec![ev(1, Phase::Begin)])]);
-        script(&hb, vec![Proposal::Begin(vec![ev(2, Phase::Begin)])]);
+        script(
+            &ha,
+            vec![Proposal::Begin(EventBuf::one(ev(1, Phase::Begin)))],
+        );
+        script(
+            &hb,
+            vec![Proposal::Begin(EventBuf::one(ev(2, Phase::Begin)))],
+        );
         let mut out = Vec::new();
         arb.update(&touch(1, 3), &cfg, &mut out);
         assert_eq!(out, vec![ev(1, Phase::Begin)], "Swipe < Pinch");
@@ -601,7 +617,7 @@ mod tests {
         script(
             &ha,
             vec![
-                Proposal::Begin(vec![ev(1, Phase::Begin)]),
+                Proposal::Begin(EventBuf::one(ev(1, Phase::Begin))),
                 Proposal::Idle,
                 Proposal::Possible,
             ],
@@ -622,8 +638,8 @@ mod tests {
         script(
             &ha,
             vec![
-                Proposal::Begin(vec![ev(1, Phase::Begin)]),
-                Proposal::End(vec![ev(2, Phase::End)]),
+                Proposal::Begin(EventBuf::one(ev(1, Phase::Begin))),
+                Proposal::End(EventBuf::one(ev(2, Phase::End))),
             ],
         );
         let mut out = Vec::new();
@@ -642,7 +658,10 @@ mod tests {
         let (mut arb, _) = arbiter(vec![(a, ha.clone())]);
         script(
             &ha,
-            vec![Proposal::Begin(vec![ev(1, Phase::Begin)]), Proposal::Fail],
+            vec![
+                Proposal::Begin(EventBuf::one(ev(1, Phase::Begin))),
+                Proposal::Fail,
+            ],
         );
         let mut out = Vec::new();
         arb.update(&touch(1, 2), &cfg, &mut out);
@@ -673,17 +692,17 @@ mod tests {
         }
         fn update(&mut self, s: &TouchState, _cfg: &EngineConfig) -> Proposal {
             if s.t == Micros::from_ms(1) {
-                Proposal::Begin(vec![GestureEvent {
+                Proposal::Begin(EventBuf::one(GestureEvent {
                     t: s.t,
                     phase: Phase::Begin,
                     kind: GestureKind::Drag {
                         delta: Vec2::new(1.0, 1.0),
                     },
-                }])
+                }))
             } else if self.fails {
                 Proposal::Fail
             } else {
-                Proposal::Continue(Vec::new())
+                Proposal::Continue(EventBuf::new())
             }
         }
         fn tick(&mut self, _now: Micros, _cfg: &EngineConfig) -> Proposal {
@@ -693,8 +712,8 @@ mod tests {
             None
         }
         fn reset(&mut self) {}
-        fn cancel(&mut self, _now: Micros) -> Vec<GestureEvent> {
-            Vec::new()
+        fn cancel(&mut self, _now: Micros) -> EventBuf {
+            EventBuf::new()
         }
     }
 
@@ -744,8 +763,8 @@ mod tests {
         script(
             &ha,
             vec![
-                Proposal::Begin(vec![ev(1, Phase::Begin)]),
-                Proposal::Begin(vec![ev(2, Phase::Begin)]),
+                Proposal::Begin(EventBuf::one(ev(1, Phase::Begin))),
+                Proposal::Begin(EventBuf::one(ev(2, Phase::Begin))),
             ],
         );
         let mut out = Vec::new();
@@ -763,8 +782,8 @@ mod tests {
         script(
             &ha,
             vec![
-                Proposal::Continue(vec![ev(1, Phase::Change)]),
-                Proposal::End(vec![ev(2, Phase::End)]),
+                Proposal::Continue(EventBuf::one(ev(1, Phase::Change))),
+                Proposal::End(EventBuf::one(ev(2, Phase::End))),
             ],
         );
         let mut out = Vec::new();
@@ -779,7 +798,10 @@ mod tests {
         let cfg = cfg();
         let (a, ha) = Fake::boxed(RecognizerId::Scroll, 50, only_two);
         let (mut arb, _) = arbiter(vec![(a, ha.clone())]);
-        script(&ha, vec![Proposal::Begin(vec![ev(1, Phase::Begin)])]);
+        script(
+            &ha,
+            vec![Proposal::Begin(EventBuf::one(ev(1, Phase::Begin)))],
+        );
         let mut out = Vec::new();
         arb.update(&touch(1, 2), &cfg, &mut out);
         arb.update(&touch(2, 3), &cfg, &mut out);
@@ -796,8 +818,8 @@ mod tests {
         script(
             &ha,
             vec![
-                Proposal::Begin(vec![ev(1, Phase::Begin)]),
-                Proposal::End(vec![ev(2, Phase::End)]),
+                Proposal::Begin(EventBuf::one(ev(1, Phase::Begin))),
+                Proposal::End(EventBuf::one(ev(2, Phase::End))),
             ],
         );
         let mut out = Vec::new();
@@ -813,7 +835,7 @@ mod tests {
         cfg.cooldown = Micros::from_ms(350);
         let (a, ha) = Fake::boxed(RecognizerId::Swipe, 60, any_count);
         let (mut arb, _) = arbiter(vec![(a, ha.clone())]);
-        script(&ha, vec![Proposal::Begin(vec![discrete(10)])]);
+        script(&ha, vec![Proposal::Begin(EventBuf::one(discrete(10)))]);
         let mut out = Vec::new();
         arb.update(&touch(10, 4), &cfg, &mut out);
         assert_eq!(out, vec![discrete(10)]);
@@ -831,8 +853,8 @@ mod tests {
         script(
             &ha,
             vec![
-                Proposal::Begin(vec![discrete(10)]),
-                Proposal::Begin(vec![discrete(50)]),
+                Proposal::Begin(EventBuf::one(discrete(10))),
+                Proposal::Begin(EventBuf::one(discrete(50))),
             ],
         );
         let mut out = Vec::new();
@@ -858,9 +880,9 @@ mod tests {
         script(
             &ha,
             vec![
-                Proposal::Begin(vec![discrete(10)]),
+                Proposal::Begin(EventBuf::one(discrete(10))),
                 Proposal::Idle,
-                Proposal::Begin(vec![swipe(50, 3)]),
+                Proposal::Begin(EventBuf::one(swipe(50, 3))),
             ],
         );
         let mut out = Vec::new();
@@ -881,12 +903,12 @@ mod tests {
         script(
             &ha,
             vec![
-                Proposal::Begin(vec![tap(10, 3)]),
-                Proposal::Begin(vec![swipe(120, 3)]),
-                Proposal::Begin(vec![tap(150, 4)]),
-                Proposal::Begin(vec![swipe(210, 4)]),
+                Proposal::Begin(EventBuf::one(tap(10, 3))),
+                Proposal::Begin(EventBuf::one(swipe(120, 3))),
+                Proposal::Begin(EventBuf::one(tap(150, 4))),
+                Proposal::Begin(EventBuf::one(swipe(210, 4))),
                 Proposal::Idle,
-                Proposal::Begin(vec![swipe(600, 4)]),
+                Proposal::Begin(EventBuf::one(swipe(600, 4))),
             ],
         );
         let mut out = Vec::new();
@@ -916,10 +938,10 @@ mod tests {
             script(
                 &ha,
                 vec![
-                    Proposal::Begin(vec![discrete(10)]),
-                    Proposal::Begin(vec![discrete(500)]),
-                    Proposal::Begin(vec![tap(600, 4)]),
-                    Proposal::Begin(vec![discrete(700)]),
+                    Proposal::Begin(EventBuf::one(discrete(10))),
+                    Proposal::Begin(EventBuf::one(discrete(500))),
+                    Proposal::Begin(EventBuf::one(tap(600, 4))),
+                    Proposal::Begin(EventBuf::one(discrete(700))),
                 ],
             );
             let mut out = Vec::new();
@@ -941,9 +963,9 @@ mod tests {
         script(
             &ha,
             vec![
-                Proposal::Begin(vec![discrete(10)]),
+                Proposal::Begin(EventBuf::one(discrete(10))),
                 Proposal::Idle,
-                Proposal::Begin(vec![discrete(360)]),
+                Proposal::Begin(EventBuf::one(discrete(360))),
             ],
         );
         let mut out = Vec::new();
@@ -960,10 +982,13 @@ mod tests {
         let (a, ha) = Fake::boxed(RecognizerId::Swipe, 60, any_count);
         let (b, hb) = Fake::boxed(RecognizerId::Scroll, 50, any_count);
         let (mut arb, _) = arbiter(vec![(a, ha.clone()), (b, hb.clone())]);
-        script(&ha, vec![Proposal::Begin(vec![discrete(10)])]);
+        script(&ha, vec![Proposal::Begin(EventBuf::one(discrete(10)))]);
         script(
             &hb,
-            vec![Proposal::Idle, Proposal::Begin(vec![ev(20, Phase::Begin)])],
+            vec![
+                Proposal::Idle,
+                Proposal::Begin(EventBuf::one(ev(20, Phase::Begin))),
+            ],
         );
         let mut out = Vec::new();
         arb.update(&touch(10, 4), &cfg, &mut out);
@@ -983,13 +1008,16 @@ mod tests {
         script(
             &hhi,
             vec![
-                Proposal::Begin(vec![discrete(10)]),
-                Proposal::Begin(vec![discrete(50)]),
+                Proposal::Begin(EventBuf::one(discrete(10))),
+                Proposal::Begin(EventBuf::one(discrete(50))),
             ],
         );
         script(
             &hlo,
-            vec![Proposal::Idle, Proposal::Begin(vec![ev(50, Phase::Begin)])],
+            vec![
+                Proposal::Idle,
+                Proposal::Begin(EventBuf::one(ev(50, Phase::Begin))),
+            ],
         );
         let mut out = Vec::new();
         arb.update(&touch(10, 4), &cfg, &mut out);
@@ -1007,9 +1035,9 @@ mod tests {
         script(
             &ha,
             vec![
-                Proposal::Begin(vec![discrete(10)]),
+                Proposal::Begin(EventBuf::one(discrete(10))),
                 Proposal::Idle,
-                Proposal::Begin(vec![discrete(10)]),
+                Proposal::Begin(EventBuf::one(discrete(10))),
             ],
         );
         let mut out = Vec::new();
@@ -1043,7 +1071,10 @@ mod tests {
         let (a, ha) = Fake::boxed(RecognizerId::Tap, 40, any_count);
         let (mut arb, _) = arbiter(vec![(a, ha.clone())]);
         set_deadline(&ha, Some(Micros::from_ms(100)));
-        script(&ha, vec![Proposal::Begin(vec![ev(100, Phase::Begin)])]);
+        script(
+            &ha,
+            vec![Proposal::Begin(EventBuf::one(ev(100, Phase::Begin)))],
+        );
         let mut out = Vec::new();
         arb.tick(Micros::from_ms(100), &cfg, &mut out);
         assert_eq!(out, vec![ev(100, Phase::Begin)]);
@@ -1065,7 +1096,10 @@ mod tests {
                 dir: crate::event::RotateDir::Clockwise,
             },
         };
-        script(&ha, vec![Proposal::Idle, Proposal::Begin(vec![thumb])]);
+        script(
+            &ha,
+            vec![Proposal::Idle, Proposal::Begin(EventBuf::one(thumb))],
+        );
         let mut out = Vec::new();
         arb.update(&touch(90, 2), &cfg, &mut out);
         set_deadline(&ha, Some(Micros::from_ms(100)));
@@ -1082,8 +1116,8 @@ mod tests {
         script(
             &ha,
             vec![
-                Proposal::Begin(vec![ev(1, Phase::Begin)]),
-                Proposal::End(vec![ev(50, Phase::End)]),
+                Proposal::Begin(EventBuf::one(ev(1, Phase::Begin))),
+                Proposal::End(EventBuf::one(ev(50, Phase::End))),
             ],
         );
         let mut out = Vec::new();
@@ -1103,7 +1137,7 @@ mod tests {
         cfg.cooldown = Micros::from_ms(350);
         let (a, ha) = Fake::boxed(RecognizerId::Swipe, 60, any_count);
         let (mut arb, _) = arbiter(vec![(a, ha.clone())]);
-        script(&ha, vec![Proposal::Begin(vec![discrete(0)])]);
+        script(&ha, vec![Proposal::Begin(EventBuf::one(discrete(0)))]);
         let mut out = Vec::new();
         arb.update(&touch(0, 3), &cfg, &mut out);
         assert_eq!(arb.next_deadline(), Some(Micros::from_ms(350)));
@@ -1124,7 +1158,7 @@ mod tests {
         set_deadline(&ha, Some(Micros::from_ms(200)));
         set_deadline(&hb, Some(Micros::from_ms(120)));
         assert_eq!(arb.next_deadline(), Some(Micros::from_ms(120)));
-        script(&ha, vec![Proposal::Begin(vec![discrete(0)])]);
+        script(&ha, vec![Proposal::Begin(EventBuf::one(discrete(0)))]);
         let mut out = Vec::new();
         arb.update(&touch(0, 3), &cfg, &mut out);
         assert_eq!(arb.next_deadline(), Some(Micros::from_ms(120)));
@@ -1139,7 +1173,10 @@ mod tests {
         let (a, ha) = Fake::boxed(RecognizerId::ThreeFingerDrag, 75, any_count);
         let (b, hb) = Fake::boxed(RecognizerId::Tap, 40, any_count);
         let (mut arb, _) = arbiter(vec![(a, ha.clone()), (b, hb.clone())]);
-        script(&ha, vec![Proposal::Begin(vec![ev(1, Phase::Begin)])]);
+        script(
+            &ha,
+            vec![Proposal::Begin(EventBuf::one(ev(1, Phase::Begin)))],
+        );
         let mut out = Vec::new();
         arb.update(&touch(1, 3), &cfg, &mut out);
         arb.cooldown = Some((3, Micros::from_ms(400)));
@@ -1170,8 +1207,8 @@ mod tests {
         script(
             &ha,
             vec![
-                Proposal::Begin(vec![ev(1, Phase::Begin)]),
-                Proposal::Begin(vec![ev(9, Phase::Begin)]),
+                Proposal::Begin(EventBuf::one(ev(1, Phase::Begin))),
+                Proposal::Begin(EventBuf::one(ev(9, Phase::Begin))),
             ],
         );
         let mut out = Vec::new();
@@ -1195,9 +1232,18 @@ mod tests {
         let (b, hb) = Fake::boxed(RecognizerId::Scroll, 45, any_count);
         let (c, hc) = Fake::boxed(RecognizerId::Pinch, 45, any_count);
         let (mut arb, _) = arbiter(vec![(c, hc.clone()), (b, hb.clone()), (a, ha.clone())]);
-        script(&ha, vec![Proposal::Begin(vec![ev(1, Phase::Begin)])]);
-        script(&hb, vec![Proposal::Begin(vec![ev(2, Phase::Begin)])]);
-        script(&hc, vec![Proposal::Begin(vec![ev(3, Phase::Begin)])]);
+        script(
+            &ha,
+            vec![Proposal::Begin(EventBuf::one(ev(1, Phase::Begin)))],
+        );
+        script(
+            &hb,
+            vec![Proposal::Begin(EventBuf::one(ev(2, Phase::Begin)))],
+        );
+        script(
+            &hc,
+            vec![Proposal::Begin(EventBuf::one(ev(3, Phase::Begin)))],
+        );
         let mut out = Vec::new();
         arb.update(&touch(1, 2), &cfg, &mut out);
         assert_eq!(
@@ -1231,8 +1277,8 @@ mod tests {
         script(
             &ha,
             vec![
-                Proposal::Begin(vec![swipe(10, 2)]),
-                Proposal::Begin(vec![swipe(100, 2)]),
+                Proposal::Begin(EventBuf::one(swipe(10, 2))),
+                Proposal::Begin(EventBuf::one(swipe(100, 2))),
             ],
         );
         let mut out = Vec::new();
@@ -1259,7 +1305,7 @@ mod tests {
         cfg.cooldown = Micros::from_ms(350);
         let (a, ha) = Fake::boxed(RecognizerId::Swipe, 60, any_count);
         let (mut arb, _) = arbiter(vec![(a, ha.clone())]);
-        script(&ha, vec![Proposal::Begin(vec![discrete(0)])]);
+        script(&ha, vec![Proposal::Begin(EventBuf::one(discrete(0)))]);
         let s = TouchState {
             t: Micros(u64::MAX - 1),
             count: 4,
@@ -1275,7 +1321,10 @@ mod tests {
         let cfg = cfg();
         let (a, ha) = Fake::boxed(RecognizerId::ThreeFingerDrag, 75, any_count);
         let (mut arb, _) = arbiter(vec![(a, ha.clone())]);
-        script(&ha, vec![Proposal::Begin(vec![ev(1, Phase::Begin)])]);
+        script(
+            &ha,
+            vec![Proposal::Begin(EventBuf::one(ev(1, Phase::Begin)))],
+        );
         let mut out = Vec::new();
         arb.update(&touch(1, 3), &cfg, &mut out);
         arb.cooldown = Some((3, Micros::from_ms(400)));
