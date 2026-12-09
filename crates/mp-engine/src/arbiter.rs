@@ -73,7 +73,7 @@ impl Arbiter {
                 self.feed_owner(i, Input::Touch(s), s.t, cfg, out);
                 if let Some(i) = self.owner {
                     if !self.recognizers[i].accepts_count(s.count) {
-                        out.extend(self.recognizers[i].cancel(s.t));
+                        self.terminate_owner(i, s.t, out);
                         self.release();
                     }
                 }
@@ -105,9 +105,10 @@ impl Arbiter {
     }
 
     pub fn cancel_owner(&mut self, now: Micros, out: &mut Vec<GestureEvent>) {
-        if let Some(i) = self.owner.take() {
-            out.extend(self.recognizers[i].cancel(now));
+        if let Some(i) = self.owner {
+            self.terminate_owner(i, now, out);
         }
+        self.owner = None;
         self.owner_kind = None;
         for r in &mut self.recognizers {
             r.reset();
@@ -140,23 +141,7 @@ impl Arbiter {
                 self.release();
             }
             Proposal::Fail => {
-                // An owner has emitted a `Begin`; a silent failure would leave whatever it
-                // pressed held. Its `cancel` gets the chance to clean up; if it emits nothing,
-                // the arbiter terminates the gesture itself.
-                let before = out.len();
-                out.extend(self.recognizers[i].cancel(now));
-                let terminated = out[before..]
-                    .iter()
-                    .any(|e| matches!(e.phase, Phase::End | Phase::Cancel));
-                if !terminated {
-                    if let Some(kind) = self.owner_kind {
-                        out.push(GestureEvent {
-                            t: now,
-                            phase: Phase::Cancel,
-                            kind: at_rest(kind),
-                        });
-                    }
-                }
+                self.terminate_owner(i, now, out);
                 self.release();
             }
             Proposal::Begin(_) => {
@@ -169,6 +154,27 @@ impl Arbiter {
     }
 
     /// Give up ownership without emitting anything and reset every recognizer.
+    /// Ends the owner's gesture on every path that takes ownership away (Fail, a finger count it
+    /// does not accept, reset). An owner has emitted a `Begin`, so downstream holds state for it
+    /// (a pressed button, the agent's device ownership). Its `cancel` gets the chance to clean
+    /// up; if that emits no `End`/`Cancel`, the arbiter emits a Cancel of the Begin's kind.
+    fn terminate_owner(&mut self, i: usize, now: Micros, out: &mut Vec<GestureEvent>) {
+        let before = out.len();
+        out.extend(self.recognizers[i].cancel(now));
+        let terminated = out[before..]
+            .iter()
+            .any(|e| matches!(e.phase, Phase::End | Phase::Cancel));
+        if !terminated {
+            if let Some(kind) = self.owner_kind {
+                out.push(GestureEvent {
+                    t: now,
+                    phase: Phase::Cancel,
+                    kind: at_rest(kind),
+                });
+            }
+        }
+    }
+
     fn release(&mut self) {
         self.owner = None;
         self.owner_kind = None;
@@ -649,45 +655,53 @@ mod tests {
         assert!(c[cancel..].contains(&"reset"), "reset after cancel");
     }
 
-    #[test]
-    fn owner_fail_with_silent_cancel_gets_a_synthesized_cancel() {
-        struct Silent;
-        impl Recognizer for Silent {
-            fn id(&self) -> RecognizerId {
-                RecognizerId::ThreeFingerDrag
-            }
-            fn priority(&self) -> u8 {
-                75
-            }
-            fn accepts_count(&self, _n: u8) -> bool {
-                true
-            }
-            fn update(&mut self, s: &TouchState, _cfg: &EngineConfig) -> Proposal {
-                if s.t == Micros::from_ms(1) {
-                    Proposal::Begin(vec![GestureEvent {
-                        t: s.t,
-                        phase: Phase::Begin,
-                        kind: GestureKind::Drag {
-                            delta: Vec2::new(1.0, 1.0),
-                        },
-                    }])
-                } else {
-                    Proposal::Fail
-                }
-            }
-            fn tick(&mut self, _now: Micros, _cfg: &EngineConfig) -> Proposal {
-                Proposal::Idle
-            }
-            fn next_deadline(&self) -> Option<Micros> {
-                None
-            }
-            fn reset(&mut self) {}
-            fn cancel(&mut self, _now: Micros) -> Vec<GestureEvent> {
-                Vec::new()
+    /// A three-finger owner whose `cancel` emits nothing. It begins at 1 ms; afterwards it fails
+    /// when `fails`, otherwise it continues silently.
+    struct Silent {
+        fails: bool,
+    }
+
+    impl Recognizer for Silent {
+        fn id(&self) -> RecognizerId {
+            RecognizerId::ThreeFingerDrag
+        }
+        fn priority(&self) -> u8 {
+            75
+        }
+        fn accepts_count(&self, n: u8) -> bool {
+            n == 3
+        }
+        fn update(&mut self, s: &TouchState, _cfg: &EngineConfig) -> Proposal {
+            if s.t == Micros::from_ms(1) {
+                Proposal::Begin(vec![GestureEvent {
+                    t: s.t,
+                    phase: Phase::Begin,
+                    kind: GestureKind::Drag {
+                        delta: Vec2::new(1.0, 1.0),
+                    },
+                }])
+            } else if self.fails {
+                Proposal::Fail
+            } else {
+                Proposal::Continue(Vec::new())
             }
         }
+        fn tick(&mut self, _now: Micros, _cfg: &EngineConfig) -> Proposal {
+            Proposal::Idle
+        }
+        fn next_deadline(&self) -> Option<Micros> {
+            None
+        }
+        fn reset(&mut self) {}
+        fn cancel(&mut self, _now: Micros) -> Vec<GestureEvent> {
+            Vec::new()
+        }
+    }
+
+    #[test]
+    fn owner_fail_with_silent_cancel_gets_a_synthesized_cancel() {
         let cfg = cfg();
-        let mut arb = Arbiter::with_recognizers(vec![Box::new(Silent)]);
+        let mut arb = Arbiter::with_recognizers(vec![Box::new(Silent { fails: true })]);
         let mut out = Vec::new();
         arb.update(&touch(1, 3), &cfg, &mut out);
         arb.update(&touch(2, 3), &cfg, &mut out);
@@ -697,6 +711,28 @@ mod tests {
             ev(2, Phase::Cancel),
             "Drag at rest, at the fail time"
         );
+        assert_eq!(arb.owner, None);
+    }
+
+    #[test]
+    fn owner_losing_its_count_or_reset_with_silent_cancel_gets_a_synthesized_cancel() {
+        // Every path that takes ownership away terminates the gesture, so nothing downstream
+        // (a held button, the agent's device ownership) is left waiting for an End.
+        let cfg = cfg();
+        let mut arb = Arbiter::with_recognizers(vec![Box::new(Silent { fails: false })]);
+        let mut out = Vec::new();
+        arb.update(&touch(1, 3), &cfg, &mut out);
+        arb.update(&touch(2, 2), &cfg, &mut out);
+        assert_eq!(out.len(), 2, "{out:?}");
+        assert_eq!(out[1], ev(2, Phase::Cancel));
+        assert_eq!(arb.owner, None);
+
+        let mut arb = Arbiter::with_recognizers(vec![Box::new(Silent { fails: false })]);
+        let mut out = Vec::new();
+        arb.update(&touch(1, 3), &cfg, &mut out);
+        arb.cancel_owner(Micros::from_ms(2), &mut out);
+        assert_eq!(out.len(), 2, "{out:?}");
+        assert_eq!(out[1], ev(2, Phase::Cancel));
         assert_eq!(arb.owner, None);
     }
 
