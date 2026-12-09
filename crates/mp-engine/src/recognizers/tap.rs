@@ -16,7 +16,7 @@ use mp_core::Micros;
 use super::{Proposal, Recognizer, RecognizerId};
 use crate::config::EngineConfig;
 use crate::event::{EventBuf, GestureEvent, GestureKind, Phase};
-use crate::tracker::TouchState;
+use crate::tracker::{ContactClass, TouchState};
 
 /// Most contacts a tap may use; more is never a tap.
 const MAX_TAP_FINGERS: u8 = 4;
@@ -80,13 +80,15 @@ impl TapRecognizer {
             return Proposal::Idle;
         };
 
-        // Disqualifiers. Travel is checked on every contact, including ones lifting this frame:
-        // a contact is only present in `contacts` on its lift frame.
+        // Disqualifiers. Travel is checked on every finger, including ones lifting this frame:
+        // a contact is only present in `contacts` on its lift frame. A thumb is not part of the
+        // tap (review DISC-03): a resting thumb shifting under the hand does not cancel it.
         let too_long = s.t.saturating_sub(since) > cfg.tap_max_duration;
         // Positive form: a non-finite travel or limit (NaN, ±inf) counts as moved.
         let moved = s
             .contacts
             .iter()
+            .filter(|c| c.class != ContactClass::Thumb)
             .any(|c| !(c.total_travel_mm.is_finite() && c.total_travel_mm < cfg.tap_max_travel_mm));
         if s.button || s.count > MAX_TAP_FINGERS || too_long || moved {
             self.state = TapState::Failed;
@@ -144,6 +146,11 @@ impl Recognizer for TapRecognizer {
     fn update(&mut self, s: &TouchState, cfg: &EngineConfig) -> Proposal {
         // A window that closed before this frame (late tick) ends the pending tap.
         if matches!(self.state, TapState::Pending { deadline } if s.t >= deadline) {
+            self.state = TapState::Idle;
+        }
+        // A hand landing around a resting thumb starts a new touch (review SEM-02): the time the
+        // thumb spent alone, or an attempt it already failed, is not part of this tap.
+        if s.new_touch && matches!(self.state, TapState::Touching { .. } | TapState::Failed) {
             self.state = TapState::Idle;
         }
         match self.state {
@@ -270,6 +277,7 @@ mod tests {
             centroid_delta: Vec2::ZERO,
             spread_mm: 0.0,
             button: false,
+            ..TouchState::default()
         }
     }
 

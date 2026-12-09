@@ -83,11 +83,20 @@ Classification
   jump is not counted as motion.
 - `Thumb`: latched per contact lifetime, never re-decided per frame (no flicker). The state is
   `Open` (counts as a finger), `Thumb{promotable}`, or `Finger` (promoted, permanent).
-  - Resting thumb, decided only while the contact is unsettled (it lands, within
-    `finger_settle`). It is the lowest touching contact, inside `thumb_zone_mm` of the bottom
-    edge, with ≥2 other fingers touching, and `THUMB_MIN_GAP_MM` (10 mm) below the lowest of
-    them. Four fingers that land level, or a thumb with one other finger, are fingers. A thumb
-    that settles before the others land stays a finger.
+  - Resting thumb: the lowest touching contact, inside `thumb_zone_mm` of the bottom edge, with
+    ≥2 other fingers touching, and `THUMB_MIN_GAP_MM` (10 mm) below the lowest of them. It is
+    decided either while the contact is unsettled (it lands with the hand, within
+    `finger_settle`), or when the hand lands around it (review SEM-02): every other finger is
+    still unsettled and the contact has stayed within the promotion threshold of where it landed.
+    So a thumb that rests first and then has three fingers land above it is a resting thumb, but
+    a settled contact that has already moved is a finger. Four fingers that land level, or a
+    thumb with one other finger, are fingers.
+  - Lifetime: the decision holds while the contact stays down, including while it is alone on
+    the pad: a resting thumb left behind is not a finger, so the touch it rested in ends when
+    the fingers lift (finger count zero). On the frame another contact joins a contact that was
+    alone, that contact goes back to `Open` and is judged again, so a thumb (resting, promoted
+    or pinch) from the previous gesture does not carry its role into the next one. One finger
+    joining is not a hand to rest under: the old thumb is then a finger.
   - Promotion, one decision per lifetime. Once its net displacement from the landing point
     exceeds the promotion threshold and the other fingers have also moved at least that far, the
     contact becomes a `Finger` for the rest of its lifetime if it moved with them (positive dot
@@ -98,9 +107,14 @@ Classification
       `EngineConfig::drag_start_mm` is the only input, so the tracker stays allocation-free.
   - Pinch thumb, any time while `Open`: the lowest contact in the zone with ≥3 touching
     contacts, moving against the others at ≥0.02 mm/ms on both. It is `Thumb{promotable: false}`.
-  - Invariant: the promotion threshold is at most half of `drag_start_mm`, so a four-finger swipe
-    promotes its fourth contact before a three-finger drag can arm. It holds for every
-    `drag_start_mm` in the configurable range 0.5..=10.0 (a test steps through that range).
+  - The promotion threshold is at most half of `drag_start_mm` for every value in the
+    configurable range 0.5..=10.0. That alone does not stop a three-finger drag from beginning
+    before promotion when the fingers move unevenly (review SEM-01: one finger leads by 2 mm
+    while the low contact trails). So while a resting thumb is still promotable, the drag also
+    waits for joint motion (§4.1).
+  - `TouchState.thumb_promoted` is set on the frame a resting thumb is promoted, and
+    `thumb_pending` while a promotable resting thumb is touching. Recognizers use these flags
+    instead of inferring a promotion from a count change (review SEM-04).
   - A thumb is not a finger. It is excluded from `count`, the origin, arming, the finger centroid
   and `ids_changed` (§3 TouchState), so a three-finger gesture with a thumb on the pad reads as
   three fingers. The thumb stays in `contacts` with `class = Thumb` for thumb gestures.
@@ -119,7 +133,13 @@ TouchState (what recognizers see):
 - `touching()`: the touching contacts in `contacts`, thumbs included.
 - `fingers()`: the touching contacts that are not thumbs. Finger-count recognizers use this.
 - `count`: `fingers().count()`. `ids_changed`: the finger set changed. `session_max_count`: the
-  largest finger count since a touch began from zero fingers (kept through the release frame).
+  largest finger count since a touch began (kept through the release frame). A touch begins from
+  zero fingers, or when a hand lands around a contact that was the only finger and is latched as
+  a resting thumb on that frame, with no finger carried over: the thumb's earlier one-finger
+  session does not count toward the new touch's origin.
+- `new_touch`: a touch began on this frame (the same rule). Recognizers that time a touch from
+  its first finger (Tap) restart on it, and the arbiter ends the previous touch session.
+- `thumb_pending`, `thumb_promoted`: see §3 Thumb.
 - `centroid`, `spread_mm`, `centroid_delta`: over fingers. `centroid_delta` is the mean
   displacement of fingers present on both frames, so landing or lifting fingers do not move it.
 - `button`, `t`, `dt`.
@@ -178,20 +198,28 @@ Decisions (recognizer `drag.rs`):
   and whose count later drops below 3, can never start a drag. Re-placing fingers does not re-arm it.
   Only all-lift returns to `Idle`. Otherwise a three-finger touch that loses one finger before the
   start would re-arm when a finger returns.
-- **Travel** (`Idle` → `Dragging`): the longest per-finger *net* displacement from each finger's anchor.
-  Anchors are the positions when the arming window opened (or when the finger ids last changed, with travel
-  reset to zero). The opening frame is the anchor, so its own motion is not counted. Non-finite positions are
-  ignored. Net displacement does not depend on frame rate. Zero-mean sensor noise stays bounded and cannot
-  start a drag. Travel can fall when fingers drift back.
-- **Arming window**: travel must reach `drag_start_mm` while the window is open. A window lasts `ARM_WINDOW`
-  (1 s) from the frame that opens it. When it expires, the next frame re-anchors at the current positions
-  and opens a new window, so travel from the old window does not carry over. A frame whose time is before
-  the window start (a clock that stepped back) also re-anchors. Creep slower than 2 mm/s gains less than
-  2 mm per window and never starts a drag. A deliberate start does (2 mm in ~300 ms). At the default 2 mm,
-  a start must average faster than 2 mm/s. The 1 s value is MacPadify's choice: neither libinput's nor
-  Apple's public docs state a timing. It is listed for hardware calibration in `references/macos-trackpad.md`
-  §3. The reference's per-frame summing with a per-frame floor was rejected: it never started a slow drag,
+- **Travel** (`Idle` → `Dragging`): the longest per-finger *net* displacement, over the fingers, from any
+  position in the rolling arming history to the current position. Non-finite positions are ignored. Net
+  displacement does not depend on frame rate. Zero-mean sensor noise stays bounded and cannot start a
+  drag. Travel can fall when fingers drift back.
+- **Rolling arming window** (review SEM-03): travel must reach `drag_start_mm` within the last
+  `ARM_WINDOW` (1 s). The recognizer keeps a fixed ring of `ARM_SAMPLES` (9) finger positions, one
+  per `ARM_SAMPLE_STEP` (125 ms), and drops samples older than the window, so it does not allocate.
+  The same motion arms the same way whenever it starts: there is no window boundary for it to
+  straddle. A sample exactly one window old no longer counts. A change of finger ids, a jump, or a
+  clock that stepped back starts a new history at the current positions with zero travel. Creep
+  slower than `drag_start_mm` per second never starts a drag (at the default 2 mm, 2 mm/s; the floor
+  scales with the setting). A deliberate start does (2 mm in ~300 ms). Sampling every 125 ms can
+  undercount by at most one step of motion, so a start just above the floor may take up to one step
+  longer. The 1 s value is MacPadify's choice: neither libinput's nor Apple's public docs state a
+  timing. It is listed for hardware calibration in `references/macos-trackpad.md` §3. The
+  reference's per-frame summing with a per-frame floor was rejected: it never started a slow drag,
   and its result depended on the sample rate.
+- **Pending thumb** (review SEM-01): while a resting thumb may still be promoted (§3), travel alone does
+  not begin the drag. Every finger must also have moved at least the promotion threshold along the
+  fingers' mean direction, and the thumb must have followed less than half of the mean motion. One
+  finger leading alone is not a three-finger hand moving, and a thumb trailing the hand by a little
+  is still moving with it: the tracker promotes it, and the touch becomes a four-finger swipe.
 - **Four or more fingers while dragging** go to `Releasing` (origin ≠ 3). `accepts_count` is true while
   the drag owns the touch, so the arbiter does not cut the owner off on a 4th finger. The Releasing
   grace then applies, and the origin keeps the drag from resuming.
@@ -213,12 +241,16 @@ Motion = longest per-finger displacement among settled, common ids (reference
 When drag style = three_finger, 3-finger swipes are disabled by config resolution, so `Swipe`
 only listens to 4 fingers. Taps with 3 fingers still go to `Tap` (look up), because Tap fails
 as soon as travel exceeds `tap_max_travel_mm`, which is below `start_distance_mm`.
+Tap travel counts fingers only (review DISC-03): a resting thumb that shifts while three fingers
+tap does not spoil the tap, the same way it does not count toward the finger count.
 
 A resting thumb that is promoted to a finger mid-gesture (§3) changes the finger count by one,
-with every finger already settled. `Swipe` then re-anchors at the new count, on the frame of the
+with every finger already settled, and sets `thumb_promoted` on that frame. `Swipe` then re-anchors at the new count, on the frame of the
 promotion if it is tracking, or one frame later if it is still waiting, so a four-finger swipe
-whose fourth contact started low is still a four-finger swipe. A finger that lands mid-swipe is
-unsettled and still cancels it, and so does a settled finger lifting.
+whose fourth contact started low is still a four-finger swipe. Only that flag permits the
+re-anchor: any other count change cancels the swipe, including a settled contact joining without a
+promotion (a palm turning into a finger, review SEM-04). A finger that lands mid-swipe is unsettled
+and still cancels it, and so does a settled finger lifting.
 
 ## 5. Arbiter (`mp-engine/src/arbiter.rs`)
 
@@ -232,9 +264,10 @@ unsettled and still cancels it, and so does a settled finger lifting.
   e.g. `Tap { fingers }`, not the frame it fired on). Swipes (`Swipe`, `PageSwipe`,
   `EdgeSwipeFromRight`) of that count are dropped during the window; taps, other counts and
   continuous gestures are unaffected.
-- Touch session: one touch (first finger down to finger count 0) fires at most one discrete
-  gesture from touch frames. Recognizers are reset after a discrete win, so the arbiter marks the
-  session spent and drops further discrete begins until every finger lifts. The cooldown is a
+- Touch session: one touch (first finger down to finger count 0, or to `TouchState::new_touch`
+  when a hand lands around a resting thumb) fires at most one discrete gesture from touch
+  frames. Recognizers are reset after a discrete win, so the arbiter marks the session spent and
+  drops further discrete begins until every finger lifts or a new touch begins. The cooldown is a
   separate debounce between sessions. Tick-driven discretes (a tap resolved after its window)
   belong to an earlier touch and neither spend nor are blocked by the current session.
 - The owner is cancelled (its `cancel` events are emitted, then everything is reset) when the

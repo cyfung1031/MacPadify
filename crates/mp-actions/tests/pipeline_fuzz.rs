@@ -539,7 +539,10 @@ impl Pipeline {
                 self.label,
                 self.events
             );
-            if !frame.touching().any(may_count) {
+            // A touch ends when its fingers lift. A contact left alone may be a resting thumb,
+            // which is not a finger, so the next hand landing around it is a new touch
+            // (GESTURE_ENGINE.md §3). No discrete gesture needs fewer than two fingers.
+            if frame.touching().filter(|c| may_count(c)).count() <= 1 {
                 self.touch_discretes = 0;
             }
             self.map_events();

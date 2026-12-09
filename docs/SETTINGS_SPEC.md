@@ -88,7 +88,7 @@ Columns
 | `dragging.release_delay_ms` | 0‥2000 | 500 | Grace period to lift and re-place fingers without dropping (reference: `ReleaseDelay`). 0 = drop immediately. |
 | `dragging.cursor_speed` | 0.0‥1.0 | 0.5 | Drag motion gain. |
 | `dragging.cursor_acceleration` | 0.0‥1.0 | 0.5 | Uses the reference's sigmoid curve (see `GESTURE_ENGINE.md` §6). |
-| `dragging.start_distance_mm` | 0.5‥10 | 2.0 | Movement before the drag button goes down (reference `StartThreshold`, now mm). Must be reached within a 1 s window that opens when the three fingers settle and reopens each second while they rest (`GESTURE_ENGINE.md` §4.1, `ARM_WINDOW`). |
+| `dragging.start_distance_mm` | 0.5‥10 | 2.0 | Movement before the drag button goes down (reference `StartThreshold`, now mm). Must be reached within any rolling 1 s span, so creep slower than this distance per second never starts a drag (`GESTURE_ENGINE.md` §4.1, `ARM_WINDOW`). |
 | `dragging.continue_with_two_fingers` | bool | true | Keep dragging if one of the three fingers lifts (reference behaviour). |
 | `dragging.max_jump_mm` | 0 (off)‥30 | 0 | Discard per-frame jumps above this (reference `MaxFingerMoveDistance`). |
 | `dragging.smoothing_frames` | 1‥10 | 1 | Averaging window (reference `CursorAveraging`). |
@@ -148,7 +148,7 @@ swipe_min_distance_mm 3‥50, swipe_direction_ratio 1‥5, edge_zone_mm 1‥20, 
 | `advanced.pinch_min_scale` | 0.12 | |Δscale| that commits a pinch |
 | `advanced.rotate_min_deg` | 20 | |
 | `advanced.palm_rejection` | normal | off \| normal \| strict — uses HID confidence bit + size + thumb zone |
-| `advanced.thumb_zone_mm` | 15 | Bottom band where the lowest contact may latch as a resting thumb (landing, ≥10 mm below ≥2 other fingers; GESTURE_ENGINE §3). Thumbs are not counted as fingers |
+| `advanced.thumb_zone_mm` | 15 | Bottom band where the lowest contact may latch as a resting thumb (landing with the hand or resting before it lands, ≥10 mm below ≥2 other fingers; GESTURE_ENGINE §3). Thumbs are not counted as fingers |
 | `advanced.gesture_cooldown_ms` | 350 | After a discrete gesture fires, ignore same-finger-count swipes |
 
 ## 9. Conflict resolution and clamping (implemented in `mp-config::validate::normalize`)

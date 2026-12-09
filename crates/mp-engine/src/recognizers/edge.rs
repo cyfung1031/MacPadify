@@ -198,6 +198,7 @@ mod tests {
             centroid_delta: Vec2::ZERO,
             spread_mm: 0.0,
             button: false,
+            ..TouchState::default()
         }
     }
 

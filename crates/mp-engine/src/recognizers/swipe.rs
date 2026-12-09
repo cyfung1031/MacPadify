@@ -64,15 +64,12 @@ impl SwipeRecognizer {
             return self.fail();
         }
         if s.ids_changed {
-            // A resting thumb promoted to a finger: exactly one more finger, and every finger
-            // already settled. A landing finger is unsettled, so it still cancels. Re-anchor on
-            // the larger count (the thumb moved with the others, so the gesture is that many).
-            let joined_settled =
-                s.count == fingers.saturating_add(1) && s.fingers().all(|c| c.settled);
-            if joined_settled
-                && cfg.swipe_fingers.contains(&s.count)
-                && s.count <= MAX_SWIPE_FINGERS
-            {
+            // A resting thumb promoted to a finger (the tracker says so, review SEM-04): exactly
+            // one more finger. Any other change of the finger set, a landing finger or a palm
+            // turning into a finger, cancels. Re-anchor on the larger count (the thumb moved
+            // with the others, so the gesture is that many).
+            let promoted = s.thumb_promoted && s.count == fingers.saturating_add(1);
+            if promoted && cfg.swipe_fingers.contains(&s.count) && s.count <= MAX_SWIPE_FINGERS {
                 self.state = SwipeState::Tracking {
                     fingers: s.count,
                     anchor: s.centroid,
@@ -154,9 +151,9 @@ impl Recognizer for SwipeRecognizer {
                 }
                 let listened = cfg.swipe_fingers.contains(&s.count);
                 if listened && s.fingers().all(|c| c.settled) {
-                    if s.ids_changed && rose {
-                        // A settled finger joined: a resting thumb promoted to a finger. Anchor on
-                        // the next frame, once the set has held still for one report.
+                    if s.ids_changed && rose && s.thumb_promoted {
+                        // A resting thumb was promoted to a finger. Anchor on the next frame,
+                        // once the set has held still for one report.
                         return Proposal::Possible;
                     }
                     let anchor = s.centroid;
@@ -237,6 +234,7 @@ mod tests {
             centroid_delta: Vec2::ZERO,
             spread_mm: 0.0,
             button: false,
+            ..TouchState::default()
         }
     }
 
@@ -294,6 +292,7 @@ mod tests {
         // The fourth contact is promoted: it was settled, so it joins without a landing.
         let mut promoted = at(8, 4, Vec2::ZERO, true);
         promoted.ids_changed = true;
+        promoted.thumb_promoted = true;
         assert!(matches!(r.update(&promoted, &c), Proposal::Possible));
         let mut out = Vec::new();
         for (i, d) in line(Vec2::new(-20.0, 0.0), 4).iter().enumerate() {
@@ -321,6 +320,18 @@ mod tests {
     }
 
     #[test]
+    fn settled_contact_joining_without_a_promotion_cancels_the_swipe() {
+        // Review SEM-04: a settled contact can join the fingers for other reasons (a palm turning
+        // into a finger). Only a promotion the tracker reports re-anchors.
+        let c = cfg();
+        let mut r = SwipeRecognizer::new();
+        r.update(&at(0, 3, Vec2::ZERO, true), &c);
+        let mut joined = at(8, 4, Vec2::ZERO, true);
+        joined.ids_changed = true;
+        assert!(matches!(r.update(&joined, &c), Proposal::Fail));
+    }
+
+    #[test]
     fn promotion_before_anchoring_defers_one_frame_then_swipes_at_four() {
         let mut c = cfg();
         c.swipe_fingers = vec![4];
@@ -328,6 +339,7 @@ mod tests {
         r.update(&at(0, 3, Vec2::ZERO, true), &c);
         let mut promoted = at(8, 4, Vec2::ZERO, true);
         promoted.ids_changed = true;
+        promoted.thumb_promoted = true;
         assert!(matches!(r.update(&promoted, &c), Proposal::Possible));
         let mut out = Vec::new();
         for (i, d) in line(Vec2::new(-20.0, 0.0), 4).iter().enumerate() {
@@ -362,6 +374,7 @@ mod tests {
         r.update(&at(0, 3, Vec2::ZERO, true), &c);
         let mut promoted = at(8, 4, Vec2::ZERO, true);
         promoted.ids_changed = true;
+        promoted.thumb_promoted = true;
         assert!(matches!(r.update(&promoted, &c), Proposal::Fail));
     }
 

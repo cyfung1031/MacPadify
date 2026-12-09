@@ -64,9 +64,13 @@ impl Arbiter {
     ///   cooldown.
     /// - One touch session (first finger down to last finger up) yields at most one discrete
     ///   gesture from touch frames: after one fires, discrete begins are dropped until the
-    ///   finger count returns to zero. A new touch can fire again (subject to the cooldown).
+    ///   finger count returns to zero, or a new touch begins around a resting thumb
+    ///   (`TouchState::new_touch`). A new touch can fire again (subject to the cooldown).
     pub fn update(&mut self, s: &TouchState, cfg: &EngineConfig, out: &mut Vec<GestureEvent>) {
         self.count = s.count;
+        if s.new_touch {
+            self.spent = false;
+        }
         self.expire_cooldown(s.t);
         match self.owner {
             Some(i) => {

@@ -258,6 +258,16 @@ impl Pipeline {
         self.hand.clear();
     }
 
+    /// Lifts the last `n` contacts placed; the others stay down.
+    fn lift_last(&mut self, n: usize) {
+        let keep = self.hand.len() - n;
+        for c in &mut self.hand[keep..] {
+            c.tip = false;
+        }
+        self.report_hand();
+        self.hand.truncate(keep);
+    }
+
     /// Lets `ms` pass with no report.
     fn idle(&mut self, ms: u64) {
         self.now = self.now + Micros::from_ms(ms);
@@ -881,7 +891,11 @@ fn four_finger_swipe_with_a_lower_fourth_finger_is_promoted_before_a_drag_arms()
 
     assert_single_swipe(&p, 4, Direction::Left);
     assert_eq!(p.commands(), vec![chord(&[VK_CTRL, VK_WIN, VK_RIGHT])]);
-    assert!(p.button_commands().is_empty(), "no drag button press");
+    assert!(
+        p.button_commands().is_empty(),
+        "no drag button press: {:?}",
+        p.events
+    );
 }
 
 /// The same touch with `dragging.start_distance_mm` at its 0.5 mm minimum. A three-finger drag
@@ -903,7 +917,11 @@ fn four_finger_swipe_with_a_lower_fourth_finger_beats_a_minimum_drag_start() {
 
     assert_single_swipe(&p, 4, Direction::Left);
     assert_eq!(p.commands(), vec![chord(&[VK_CTRL, VK_WIN, VK_RIGHT])]);
-    assert!(p.button_commands().is_empty(), "no drag button press");
+    assert!(
+        p.button_commands().is_empty(),
+        "no drag button press: {:?}",
+        p.events
+    );
 }
 
 /// A three-finger tap with a resting thumb still counts as a three-finger tap.
@@ -1206,4 +1224,137 @@ fn actions_do_not_depend_on_the_report_rate() {
             "{what}: two drags of 24 mm less {armed_mm} mm arming"
         );
     }
+}
+
+// ───────────────────── resting thumb, review SEM-01 / SEM-02 ─────────────────────
+
+/// The thumb rests on the pad first and settles; then three fingers land above it and drag. The
+/// thumb is latched as resting when the hand lands, so this is a three-finger drag.
+#[test]
+fn thumb_resting_before_the_fingers_land_still_allows_a_three_finger_drag() {
+    let mut p = Pipeline::new(linear_drag());
+    p.place(&[THUMB_AT]);
+    p.hold(200);
+    p.place(&[(200, 300), (300, 300), (400, 300)]);
+    p.hold(100);
+    // The thumb is the first contact in the hand; the fingers are the last three.
+    for _ in 0..100 {
+        for c in p.hand.iter_mut().skip(1) {
+            c.x += 3;
+        }
+        p.report_hand();
+    }
+    let t_lift = p.now;
+    p.lift_all();
+    p.advance_to(t_lift + RELEASE_DELAY);
+
+    assert!(
+        p.events
+            .iter()
+            .all(|e| matches!(e.kind, GestureKind::Drag { .. })),
+        "only drag events: {:?}",
+        p.events
+    );
+    assert_eq!(p.button_commands().len(), 2, "one press, one release");
+}
+
+/// Four contacts with the lowest latched as a resting thumb. One upper finger slides 2.1 mm while
+/// the other two stay and the low contact barely moves: not a three-finger drag (no joint motion
+/// yet). Then all four move together: a four-finger swipe, and the drag button is never pressed.
+/// Checked at the smallest, default and largest drag start distances.
+#[test]
+fn one_finger_leading_a_four_finger_swipe_never_presses_the_drag_button() {
+    for start in [0.5_f32, 2.0, 10.0] {
+        let mut s = Settings::default();
+        s.dragging.start_distance_mm = start;
+        let mut p = Pipeline::new(s);
+        p.place(&[(400, 320), (500, 320), (600, 320)]);
+        p.hold(60);
+        p.place(&[(700, 600)]);
+        p.hold(60);
+        // Finger 0 leads by 2.1 mm (21 raw units over 7 reports); the low contact drifts 0.2 mm.
+        for k in 0..7 {
+            p.hand[0].x -= 3;
+            if k < 2 {
+                p.hand[3].x -= 1;
+            }
+            p.report_hand();
+        }
+        assert!(
+            p.button_commands().is_empty(),
+            "start {start}: no drag from one finger"
+        );
+        // The rest of the hand follows: everyone slides left together.
+        p.slide(-240, 0, 80);
+        p.lift_all();
+        p.idle(600);
+
+        assert!(
+            p.button_commands().is_empty(),
+            "start {start}: no drag button press: {:?}",
+            p.events
+        );
+        assert_eq!(
+            p.commands(),
+            vec![chord(&[VK_CTRL, VK_WIN, VK_RIGHT])],
+            "start {start}"
+        );
+    }
+}
+
+/// Review DISC-03: a resting thumb that shifts by more than the tap travel limit while three
+/// fingers tap does not spoil the tap; only the fingers' travel counts.
+#[test]
+fn three_finger_tap_with_a_shifting_thumb_still_sends_the_tap_three_chord() {
+    let mut s = Settings::default();
+    s.point_click.look_up = LookUp::Off;
+    s.bindings.tap_three = Action::Keys {
+        chord: KeyChord::new("Win+Tab"),
+    };
+    let mut p = Pipeline::new(s);
+    p.place(&[(200, 300), (300, 300), (400, 300)]);
+    p.hold(40);
+    p.place(&[THUMB_AT]);
+    p.hold(20);
+    // The thumb rolls 4 mm while the fingers stay put.
+    for _ in 0..4 {
+        p.hand[3].x += 10;
+        p.report_hand();
+    }
+    p.lift_all();
+    p.idle(10);
+
+    assert_eq!(p.events.len(), 1, "{:?}", p.events);
+    assert_eq!(p.events[0].kind, GestureKind::Tap { fingers: 3 });
+    assert_eq!(p.commands(), vec![chord(&[VK_WIN, VK_TAB])]);
+}
+
+/// Review SEM-02, thumb kept from the previous touch: the thumb rests through two separate
+/// three-finger taps. Each hand that lands around it is a new touch, so both taps count.
+#[test]
+fn two_taps_around_a_thumb_that_stays_down_both_count() {
+    let mut s = Settings::default();
+    s.point_click.look_up = LookUp::Off;
+    s.bindings.tap_three = Action::Keys {
+        chord: KeyChord::new("Win+Tab"),
+    };
+    let mut p = Pipeline::new(s);
+    p.place(&[THUMB_AT]);
+    p.hold(200);
+    for _ in 0..2 {
+        p.place(&[(200, 300), (300, 300), (400, 300)]);
+        p.hold(40);
+        p.lift_last(3);
+        p.hold(400);
+    }
+    p.lift_all();
+    p.idle(10);
+
+    let taps: Vec<_> = p
+        .events
+        .iter()
+        .filter(|e| e.kind == GestureKind::Tap { fingers: 3 })
+        .collect();
+    assert_eq!(taps.len(), 2, "{:?}", p.events);
+    assert_eq!(p.commands(), vec![chord(&[VK_WIN, VK_TAB]); 2]);
 }
