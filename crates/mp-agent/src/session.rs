@@ -30,6 +30,11 @@ impl Session {
         self.established
     }
 
+    /// A valid `Hello` was received: the connection may read state, including broadcasts.
+    pub fn established(&self) -> bool {
+        self.established
+    }
+
     /// Whether `msg` may be processed now. `Hello` itself is always processed.
     pub fn admit(&self, msg: &UiToAgent) -> Gate {
         match msg {

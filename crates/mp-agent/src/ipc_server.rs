@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use crossbeam_channel::{bounded, Sender};
-use mp_ipc::{read_message, write_message, AgentToUi, DecodeErrorPolicy, ReadAction, UiToAgent};
+use mp_ipc::{read_loop, write_message, AgentToUi, UiToAgent, Watchdog, HANDSHAKE_DEADLINE};
 use mp_platform::ipc::{endpoint_name, Listener};
 
 use crate::app::CLIENT_QUEUE;
@@ -43,6 +43,25 @@ pub fn spawn(agent: Sender<AgentMsg>) -> std::io::Result<()> {
                         continue;
                     }
                 };
+                let shutter = match reader.try_clone_box() {
+                    Ok(s) => s,
+                    Err(e) => {
+                        log::warn!("ipc clone failed: {e}");
+                        continue;
+                    }
+                };
+                // A client that does not complete the handshake in time is cut off, so a silent
+                // connection cannot hold one of the MAX_CLIENTS slots (review IPC-04).
+                let watchdog = match Watchdog::arm(HANDSHAKE_DEADLINE, move || {
+                    log::warn!("ipc client {client}: no Hello within the deadline; disconnecting");
+                    let _ = shutter.shutdown();
+                }) {
+                    Ok(w) => w,
+                    Err(e) => {
+                        log::warn!("ipc watchdog failed: {e}");
+                        continue;
+                    }
+                };
                 let (tx, rx) = bounded::<AgentToUi>(CLIENT_QUEUE);
                 if agent
                     .send(AgentMsg::ClientConnected { client, tx })
@@ -52,6 +71,8 @@ pub fn spawn(agent: Sender<AgentMsg>) -> std::io::Result<()> {
                 }
                 live.fetch_add(1, Ordering::AcqRel);
                 let live = live.clone();
+                // Writer: ends when the agent drops the client (ClientGone, or it stopped reading)
+                // or a write fails. Either way the stream is shut down, so the reader ends too.
                 std::thread::spawn(move || {
                     for msg in rx {
                         if let Err(e) = write_message(&mut writer, &msg) {
@@ -59,30 +80,22 @@ pub fn spawn(agent: Sender<AgentMsg>) -> std::io::Result<()> {
                             break;
                         }
                     }
+                    let _ = writer.shutdown();
                 });
                 let agent = agent.clone();
                 std::thread::spawn(move || {
-                    let mut decode_errors = DecodeErrorPolicy::default();
-                    loop {
-                        match read_message::<UiToAgent>(&mut reader) {
-                            Ok(Some(msg)) => {
-                                if agent.send(AgentMsg::Ui { client, msg }).is_err() {
-                                    break;
-                                }
-                            }
-                            Ok(None) => break,
-                            Err(e) => match decode_errors.on_error(&e) {
-                                ReadAction::Continue(Some(n)) => log::warn!(
-                                    "ipc client {client} sent an invalid message ({e}); occurrence {n} of its kind"
-                                ),
-                                ReadAction::Continue(None) => {}
-                                ReadAction::Stop => {
-                                    log::warn!("ipc client {client} stream failed: {e}");
-                                    break;
-                                }
-                            },
-                        }
-                    }
+                    let reason = read_loop::<UiToAgent>(
+                        &mut reader,
+                        |msg| agent.send(AgentMsg::Ui { client, msg }).is_ok(),
+                        || watchdog.disarm(),
+                        |e, n| {
+                            log::warn!(
+                                "ipc client {client} sent an invalid message ({e}); occurrence {n} of its kind"
+                            )
+                        },
+                    );
+                    log::debug!("ipc client {client} disconnected: {reason:?}");
+                    let _ = reader.shutdown();
                     live.fetch_sub(1, Ordering::AcqRel);
                     let _ = agent.send(AgentMsg::ClientGone { client });
                 });
