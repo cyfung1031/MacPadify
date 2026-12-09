@@ -493,22 +493,11 @@ impl Pipeline {
                 self.feed_frames();
             }
             Step::AssemblerTick(t) => {
-                if std::env::var("FZDBG").is_ok() && self.label.contains("2d39 (default") {
-                    eprintln!("ATICK {} dl={:?}", t.0, self.asm.next_deadline());
-                }
                 self.asm.on_tick(*t, &mut self.frames);
                 self.feed_frames();
             }
             Step::EngineTick(t) => {
-                if std::env::var("FZDBG").is_ok() && self.label.contains("2d39 (default") {
-                    eprintln!("ETICK {} dl={:?}", t.0, self.engine.next_deadline());
-                }
                 self.engine.on_tick(*t, &mut self.events);
-                if std::env::var("FZDBG").is_ok() && self.label.contains("2d39 (default") {
-                    for e in &self.events {
-                        eprintln!("  TEV {:?}", e);
-                    }
-                }
                 self.map_events();
             }
             Step::Reset(t) => {
@@ -538,19 +527,7 @@ impl Pipeline {
             }
             self.last_frame_t = Some(frame.t);
             self.cov.frames += 1;
-            if std::env::var("FZDBG").is_ok() && self.label.contains("2d39 (default") {
-                eprintln!(
-                    "FRAME t={} touching={}",
-                    frame.t.0,
-                    frame.touching().count()
-                );
-            }
             self.engine.on_frame(&frame, &mut self.events);
-            if std::env::var("FZDBG").is_ok() && self.label.contains("2d39 (default") {
-                for e in &self.events {
-                    eprintln!("  EV {:?}", e);
-                }
-            }
             self.touch_discretes += self
                 .events
                 .iter()
