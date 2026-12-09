@@ -40,9 +40,54 @@ pub struct AxisInfo {
 }
 
 impl AxisInfo {
+    /// Ordered logical bounds `(lo, hi)`, widened to `i64` so no `i32` pair overflows. A reversed
+    /// range (`min > max`) is read over its ordered span.
+    fn ordered_bounds(&self) -> (i64, i64) {
+        let (a, b) = (i64::from(self.logical_min), i64::from(self.logical_max));
+        (a.min(b), a.max(b))
+    }
+
+    /// Logical units across the axis, at least 1. A degenerate range (`min == max`) counts as
+    /// one unit, so every conversion stays defined.
+    pub fn logical_span(&self) -> i64 {
+        let (lo, hi) = self.ordered_bounds();
+        (hi - lo).max(1)
+    }
+
+    /// Position of `raw` along the axis, in millimetres from the logical-minimum end.
+    ///
+    /// Total for every input: `raw` is clamped to the logical range, arithmetic is 64-bit, a
+    /// degenerate logical range maps everything to 0, and a physical extent that is not a finite
+    /// positive number (no size known) maps to 0 mm. The result is always finite and within
+    /// `0..=extent_mm`.
     pub fn to_mm(&self, raw: i32) -> f32 {
-        let span = (self.logical_max - self.logical_min).max(1) as f32;
-        (raw - self.logical_min) as f32 / span * self.extent_mm
+        let (lo, hi) = self.ordered_bounds();
+        let offset = i64::from(raw).clamp(lo, hi) - lo;
+        self.fraction_to_mm(offset as f64 / self.logical_span() as f64)
+    }
+
+    /// Length of `raw` logical units along the axis, in millimetres (contact width or height: a
+    /// size, so there is no origin offset). Clamped to `0..=span`; a degenerate range gives 0;
+    /// total like [`Self::to_mm`].
+    pub fn size_to_mm(&self, raw: i32) -> f32 {
+        let (lo, hi) = self.ordered_bounds();
+        if hi == lo {
+            // No range to measure against: a size on a degenerate axis is unknown, not full.
+            return 0.0;
+        }
+        let span = self.logical_span();
+        let units = i64::from(raw).clamp(0, span);
+        self.fraction_to_mm(units as f64 / span as f64)
+    }
+
+    /// `fraction` (0..=1 of the axis) as millimetres. Non-positive or non-finite extents give 0.
+    fn fraction_to_mm(&self, fraction: f64) -> f32 {
+        let extent = f64::from(self.extent_mm);
+        if extent.is_finite() && extent > 0.0 {
+            (fraction * extent) as f32
+        } else {
+            0.0
+        }
     }
 }
 
@@ -93,6 +138,131 @@ impl DeviceInfo {
             reports_confidence: true,
             reports_contact_size: false,
             has_button: true,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn axis(lo: i32, hi: i32, extent_mm: f32) -> AxisInfo {
+        AxisInfo {
+            logical_min: lo,
+            logical_max: hi,
+            extent_mm,
+        }
+    }
+
+    #[test]
+    fn to_mm_maps_the_ends_and_middle_of_a_normal_range() {
+        let a = axis(0, 1000, 100.0);
+        assert_eq!(a.to_mm(0), 0.0);
+        assert_eq!(a.to_mm(500), 50.0);
+        assert_eq!(a.to_mm(1000), 100.0);
+    }
+
+    #[test]
+    fn to_mm_does_not_overflow_on_the_full_i32_range() {
+        // `max - min` and `raw - min` overflow i32 here; the conversion must still be exact.
+        let a = axis(i32::MIN, i32::MAX, 100.0);
+        assert_eq!(a.logical_span(), 4_294_967_295);
+        assert_eq!(a.to_mm(i32::MIN), 0.0);
+        assert!((a.to_mm(0) - 50.0).abs() < 1e-3);
+        assert!((a.to_mm(i32::MAX) - 100.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn to_mm_with_a_negative_minimum_does_not_overflow() {
+        // `max - min` = i32::MAX + 1 overflows i32.
+        let a = axis(-1, i32::MAX, 10.0);
+        assert!((a.to_mm(i32::MAX) - 10.0).abs() < 1e-3);
+        assert_eq!(a.to_mm(-1), 0.0);
+    }
+
+    #[test]
+    fn to_mm_clamps_raw_values_outside_the_logical_range() {
+        let a = axis(0, 1000, 100.0);
+        assert_eq!(a.to_mm(-5), 0.0);
+        assert_eq!(a.to_mm(i32::MIN), 0.0);
+        assert_eq!(a.to_mm(1001), 100.0);
+        assert_eq!(a.to_mm(i32::MAX), 100.0);
+    }
+
+    #[test]
+    fn to_mm_on_a_degenerate_range_is_zero_and_finite() {
+        for raw in [i32::MIN, -1, 0, 7, i32::MAX] {
+            assert_eq!(axis(5, 5, 100.0).to_mm(raw), 0.0, "raw {raw}");
+        }
+        assert_eq!(axis(i32::MAX, i32::MAX, 100.0).logical_span(), 1);
+    }
+
+    #[test]
+    fn reversed_range_converts_over_its_ordered_span() {
+        // Measured from the ordered minimum (0), as the assembler always has.
+        let a = axis(1000, 0, 100.0);
+        assert_eq!(a.logical_span(), 1000);
+        assert_eq!(a.to_mm(250), 25.0);
+        assert_eq!(a.to_mm(1000), 100.0);
+    }
+
+    #[test]
+    fn zero_or_negative_physical_extent_gives_zero_mm() {
+        assert_eq!(axis(0, 1000, 0.0).to_mm(500), 0.0);
+        assert_eq!(axis(0, 1000, -65.0).to_mm(500), 0.0);
+        assert_eq!(axis(0, 1000, 0.0).size_to_mm(500), 0.0);
+    }
+
+    #[test]
+    fn non_finite_physical_extent_gives_zero_mm_never_nan() {
+        for extent in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let a = axis(0, 1000, extent);
+            assert_eq!(a.to_mm(500), 0.0, "extent {extent}");
+            assert_eq!(a.size_to_mm(500), 0.0, "extent {extent}");
+        }
+    }
+
+    #[test]
+    fn largest_finite_extent_stays_finite() {
+        let a = axis(i32::MIN, i32::MAX, f32::MAX);
+        for raw in [i32::MIN, 0, i32::MAX] {
+            assert!(a.to_mm(raw).is_finite(), "raw {raw}");
+        }
+        assert_eq!(a.to_mm(i32::MAX), f32::MAX);
+    }
+
+    #[test]
+    fn size_to_mm_is_clamped_to_zero_and_the_span() {
+        let a = axis(0, 1000, 100.0);
+        assert_eq!(a.size_to_mm(500), 50.0);
+        assert_eq!(
+            a.size_to_mm(-500),
+            0.0,
+            "a size has no origin: negative is 0"
+        );
+        assert_eq!(a.size_to_mm(i32::MIN), 0.0);
+        assert_eq!(a.size_to_mm(i32::MAX), 100.0);
+    }
+
+    #[test]
+    fn size_on_reversed_extreme_and_invalid_axes_stays_in_range() {
+        let a = axis(i32::MAX, i32::MIN, 100.0);
+        assert_eq!(a.size_to_mm(0), 0.0);
+        assert_eq!(
+            a.size_to_mm(i32::MAX),
+            100.0 * (i32::MAX as f64 / u32::MAX as f64) as f32
+        );
+        for extent in [f32::NAN, f32::INFINITY, -5.0, 0.0] {
+            let a = axis(0, 1000, extent);
+            assert_eq!(a.size_to_mm(500), 0.0, "extent {extent}");
+        }
+    }
+
+    #[test]
+    fn size_on_a_degenerate_axis_is_zero() {
+        let a = axis(5, 5, 100.0);
+        for raw in [0, 1, 5, 6, i32::MAX] {
+            assert_eq!(a.size_to_mm(raw), 0.0, "raw {raw}");
         }
     }
 }

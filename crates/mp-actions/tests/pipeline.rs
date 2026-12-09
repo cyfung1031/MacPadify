@@ -16,7 +16,7 @@ use mp_actions::{ActionMapper, MapContext};
 use mp_config::{Action, DragStyle, KeyChord, LookUp, PageSwipe, Settings};
 use mp_core::{
     Button, DeviceId, DeviceInfo, Direction, Frame, FrameAssembler, KeyStroke, Micros,
-    OutputCommand, RawContact, RawContacts, RawReport, Vec2, VirtualKey, MM_PER_INCH,
+    OutputCommand, RawContact, RawContacts, RawReport, Vec2, VirtualKey, LIFT_SILENCE, MM_PER_INCH,
 };
 use mp_engine::{Engine, EngineConfig, GestureEvent, GestureKind, Phase};
 
@@ -79,6 +79,14 @@ struct Pipeline {
     events: Vec<GestureEvent>,
     /// Every output command with the time of the event that produced it.
     out: Vec<(Micros, OutputCommand)>,
+    /// Report period (`REPORT_MS` unless a metamorphic test changes it).
+    period: Micros,
+    /// Sends each hand as a hybrid frame: two contacts in the first report (announcing the full
+    /// count), then one contact per continuation report, all at the same host time.
+    hybrid: bool,
+    /// Fires assembler deadlines from `advance_to`. Off: the silence expiry happens only inside
+    /// the next `push` (implicit expiry); engine deadlines still fire.
+    tick_assembler: bool,
 }
 
 enum Due {
@@ -89,10 +97,9 @@ enum Due {
 impl Pipeline {
     fn new(settings: Settings) -> Self {
         let device = DeviceInfo::mock();
-        let silence = Micros::from_ms(u64::from(settings.advanced.finger_settle_ms));
         let cfg = EngineConfig::compile(&settings, &device);
         Pipeline {
-            asm: FrameAssembler::new(device, silence),
+            asm: FrameAssembler::new(device, LIFT_SILENCE),
             engine: Engine::new(cfg),
             mapper: ActionMapper::new(Arc::new(settings)),
             ctx: MapContext {
@@ -106,6 +113,9 @@ impl Pipeline {
             pending: Vec::new(),
             events: Vec::new(),
             out: Vec::new(),
+            period: Micros::from_ms(REPORT_MS),
+            hybrid: false,
+            tick_assembler: true,
         }
     }
 
@@ -130,7 +140,10 @@ impl Pipeline {
     /// Deadlines the engine does not clear would spin here, so the loop is bounded.
     fn advance_to(&mut self, t: Micros) {
         for _ in 0..10_000 {
-            let asm_due = self.asm.next_deadline().filter(|d| *d <= t);
+            let asm_due = self
+                .asm
+                .next_deadline()
+                .filter(|d| self.tick_assembler && *d <= t);
             let eng_due = self.engine.next_deadline().filter(|d| *d <= t);
             let due = match (asm_due, eng_due) {
                 (None, None) => return,
@@ -155,21 +168,30 @@ impl Pipeline {
     /// Sends the current hand as one parallel report at `now`, then advances the clock one period.
     fn report_hand(&mut self) {
         self.advance_to(self.now);
-        let mut contacts = RawContacts::new();
-        for c in &self.hand {
-            contacts.push(*c);
-        }
-        let report = RawReport {
-            device: DeviceId(1),
-            t: self.now,
-            scan_time: None,
-            contact_count: Some(contacts.len() as u32),
-            contacts,
-            button: false,
+        let parts: Vec<&[RawContact]> = if self.hybrid && self.hand.len() > 2 {
+            std::iter::once(&self.hand[..2])
+                .chain(self.hand[2..].chunks(1))
+                .collect()
+        } else {
+            vec![&self.hand[..]]
         };
-        self.asm.push(&report, &mut self.frames);
+        for (i, part) in parts.iter().enumerate() {
+            let mut contacts = RawContacts::new();
+            for c in *part {
+                contacts.push(*c);
+            }
+            let report = RawReport {
+                device: DeviceId(1),
+                t: self.now,
+                scan_time: None,
+                contact_count: Some(if i == 0 { self.hand.len() as u32 } else { 0 }),
+                contacts,
+                button: false,
+            };
+            self.asm.push(&report, &mut self.frames);
+        }
         self.feed_frames();
-        self.now = self.now + Micros::from_ms(REPORT_MS);
+        self.now = self.now + self.period;
     }
 
     /// Puts fingers down at the given raw positions and reports them.
@@ -189,9 +211,9 @@ impl Pipeline {
         self.report_hand();
     }
 
-    /// Keeps the hand still for `ms` (`ms / 8` reports, at least one).
+    /// Keeps the hand still for `ms` (`ms / period` reports, at least one).
     fn hold(&mut self, ms: u64) {
-        for _ in 0..(ms / REPORT_MS).max(1) {
+        for _ in 0..(Micros::from_ms(ms).0 / self.period.0).max(1) {
             self.report_hand();
         }
     }
@@ -409,6 +431,25 @@ fn three_finger_drag_releases_when_device_goes_silent_mid_drag() {
     );
     assert_eq!(p.moved_px(), (px_for_mm(27.9), 0));
     assert_eq!(p.button_commands().len(), 2);
+}
+
+/// Review HARD-02: the lift silence is a device-liveness constant, not the user's settle
+/// quarantine. With the slowest settle (200 ms) a silent device still lifts after 40 ms.
+#[test]
+fn lift_silence_does_not_follow_finger_settle() {
+    let mut s = linear_drag();
+    s.advanced.finger_settle_ms = 200;
+    let mut p = Pipeline::new(s);
+    p.place(&[(200, 300), (300, 300), (400, 300)]);
+    p.hold(250);
+    p.slide(300, 0, 100);
+    let t_last = p.now.saturating_sub(Micros::from_ms(REPORT_MS));
+    p.advance_to(t_last + Micros::from_ms(540));
+    assert_eq!(
+        p.button_commands().last().copied(),
+        Some((t_last + Micros::from_ms(540), false)),
+        "release at last report + 40 ms lift silence + 500 ms release delay, settle 200 ms"
+    );
 }
 
 /// Three-finger drag with three-finger swipe absent (the default): a three-finger motion with
@@ -654,6 +695,60 @@ fn two_finger_swipe_from_the_right_edge_opens_notification_center() {
     assert_eq!(p.commands(), vec![chord(&[VK_WIN, VK_N])]);
 }
 
+// ─────────────────────── one touch, one discrete gesture ───────────────────────
+
+/// Review ENG-01 / DISC-01: four fingers slide 13 mm (a swipe), stay down past the cooldown,
+/// then slide 13 mm more before lifting. One physical touch switches the desktop once, with the
+/// default cooldown and with none. A second, separate touch switches again.
+#[test]
+fn long_swipe_on_one_touch_fires_once_across_the_cooldown() {
+    for cooldown_ms in [350, 0] {
+        let mut s = Settings::default();
+        s.advanced.gesture_cooldown_ms = cooldown_ms;
+        let mut p = Pipeline::new(s);
+        let at = [(400, 300), (500, 300), (600, 300), (700, 300)];
+        p.place(&at);
+        p.hold(60);
+        p.slide(-130, 0, 26);
+        p.hold(400);
+        p.slide(-130, 0, 26);
+        p.lift_all();
+        p.idle(600);
+        assert_single_swipe(&p, 4, Direction::Left);
+        assert_eq!(
+            p.commands(),
+            vec![chord(&[VK_CTRL, VK_WIN, VK_RIGHT])],
+            "cooldown {cooldown_ms}"
+        );
+
+        // A new touch is a new gesture.
+        p.place(&at);
+        p.hold(60);
+        p.slide(-130, 0, 26);
+        p.lift_all();
+        p.idle(600);
+        assert_eq!(p.events.len(), 2, "cooldown {cooldown_ms}: {:?}", p.events);
+    }
+}
+
+/// The same for the right-edge swipe: it cannot re-anchor on its original edge start.
+#[test]
+fn edge_swipe_on_one_touch_fires_once() {
+    let mut s = Settings::default();
+    s.advanced.gesture_cooldown_ms = 0;
+    let mut p = Pipeline::new(s);
+    p.place(&[(960, 300), (970, 500)]);
+    p.hold(60);
+    p.slide(-140, 0, 28);
+    p.hold(400);
+    p.slide(-140, 0, 28);
+    p.lift_all();
+    p.idle(600);
+    assert_eq!(p.events.len(), 1, "{:?}", p.events);
+    assert_eq!(p.events[0].kind, GestureKind::EdgeSwipeFromRight);
+    assert_eq!(p.commands(), vec![chord(&[VK_WIN, VK_N])]);
+}
+
 // ───────────────────────────────── rest ─────────────────────────────────
 
 /// Three fingers resting on the pad with ±0.2 mm sensor jitter for 3 s. Net travel never reaches
@@ -680,4 +775,213 @@ fn three_finger_rest_with_jitter_never_starts_a_drag() {
         p.events
     );
     assert!(p.out.is_empty(), "a rest sends nothing: {:?}", p.out);
+}
+
+// ─────────────────────── metamorphic comparisons (review HARD-03) ───────────────────────
+//
+// The same physical touch must give the same actions however the device delivers it: hybrid or
+// parallel reports, silence expiry by timer or found on the next report, and any report rate.
+// Each scenario also states the exact number of actions it must produce.
+
+#[derive(Clone, Copy)]
+struct Variant {
+    period_ms: u64,
+    hybrid: bool,
+    tick_assembler: bool,
+}
+
+const PARALLEL: Variant = Variant {
+    period_ms: REPORT_MS,
+    hybrid: false,
+    tick_assembler: true,
+};
+
+impl Pipeline {
+    fn with_variant(settings: Settings, v: Variant) -> Self {
+        let mut p = Pipeline::new(settings);
+        p.period = Micros::from_ms(v.period_ms);
+        p.hybrid = v.hybrid;
+        p.tick_assembler = v.tick_assembler;
+        p
+    }
+
+    /// Moves every finger by (`dx`, `dy`) raw units over `ms` at the current report period.
+    fn slide_over(&mut self, dx: i32, dy: i32, ms: u64) {
+        let steps = (Micros::from_ms(ms).0 / self.period.0) as i32;
+        self.slide(dx, dy, steps);
+    }
+
+    /// Engine events and output commands are stamped with non-decreasing times.
+    fn assert_clocks_monotonic(&self, what: &str) {
+        for w in self.events.windows(2) {
+            assert!(w[0].t <= w[1].t, "{what}: event time went back: {w:?}");
+        }
+        for w in self.out.windows(2) {
+            assert!(w[0].0 <= w[1].0, "{what}: output time went back: {w:?}");
+        }
+    }
+
+    /// Every command except `Move`, in order, and the summed motion.
+    fn actions(&self) -> (Vec<OutputCommand>, (i32, i32)) {
+        let discrete = self
+            .commands()
+            .into_iter()
+            .filter(|c| !matches!(c, OutputCommand::Move { .. }))
+            .collect();
+        (discrete, self.moved_px())
+    }
+}
+
+/// Three-finger drag, lift, release delay; then the device goes silent mid-drag on a second
+/// touch, which a new touch follows after the release.
+fn drag_scenario(v: Variant) -> Pipeline {
+    let mut p = Pipeline::with_variant(linear_drag(), v);
+    p.place(&[(200, 300), (300, 300), (400, 300)]);
+    p.hold(96);
+    p.slide_over(240, 0, 120);
+    p.lift_all();
+    p.idle(600);
+    p.place(&[(200, 500), (300, 500), (400, 500)]);
+    p.hold(96);
+    p.slide_over(240, 0, 120);
+    // Silent: no lift report. The next touch comes after the silence and the release delay.
+    p.hand.clear();
+    p.idle(600);
+    p.place(&[(500, 500)]);
+    p.lift_all();
+    p.idle(600);
+    p
+}
+
+/// Four-finger swipe left, then a three-finger tap with Look Up off.
+fn swipe_and_tap_scenario(v: Variant) -> Pipeline {
+    let mut s = Settings::default();
+    s.point_click.look_up = LookUp::Off;
+    s.bindings.tap_three = Action::Keys {
+        chord: KeyChord::new("Win+Tab"),
+    };
+    let mut p = Pipeline::with_variant(s, v);
+    p.place(&[(200, 400), (300, 400), (400, 400), (500, 400)]);
+    p.hold(48);
+    p.slide_over(-240, 0, 120);
+    p.lift_all();
+    p.idle(600);
+    p.place(&[(300, 400), (400, 400), (500, 400)]);
+    p.hold(48);
+    p.lift_all();
+    p.idle(600);
+    p
+}
+
+fn assert_drag_actions(p: &Pipeline, what: &str) {
+    p.assert_clocks_monotonic(what);
+    let buttons: Vec<bool> = p.button_commands().iter().map(|&(_, d)| d).collect();
+    assert_eq!(
+        buttons,
+        vec![true, false, true, false],
+        "{what}: exactly two drags"
+    );
+    assert_eq!(
+        p.commands()
+            .iter()
+            .filter(|c| matches!(c, OutputCommand::Keys(_)))
+            .count(),
+        0
+    );
+}
+
+fn assert_swipe_and_tap_actions(p: &Pipeline, what: &str) {
+    p.assert_clocks_monotonic(what);
+    let keys: Vec<OutputCommand> = p
+        .commands()
+        .into_iter()
+        .filter(|c| matches!(c, OutputCommand::Keys(_)))
+        .collect();
+    assert_eq!(
+        keys.len(),
+        2,
+        "{what}: one swipe chord and one tap chord: {keys:?}"
+    );
+    assert_eq!(keys[0], chord(&[VK_CTRL, VK_WIN, VK_RIGHT]), "{what}");
+    assert_eq!(keys[1], chord(&[VK_WIN, VK_TAB]), "{what}");
+    assert!(p.button_commands().is_empty(), "{what}");
+}
+
+#[test]
+fn hybrid_reports_give_the_same_actions_at_the_same_times_as_parallel() {
+    let hybrid = Variant {
+        hybrid: true,
+        ..PARALLEL
+    };
+    for (scenario, check) in [
+        (
+            drag_scenario as fn(Variant) -> Pipeline,
+            assert_drag_actions as fn(&Pipeline, &str),
+        ),
+        (swipe_and_tap_scenario, assert_swipe_and_tap_actions),
+    ] {
+        let a = scenario(PARALLEL);
+        let b = scenario(hybrid);
+        check(&a, "parallel");
+        check(&b, "hybrid");
+        assert_eq!(a.out, b.out, "hybrid vs parallel output");
+        assert_eq!(a.events, b.events, "hybrid vs parallel events");
+    }
+}
+
+#[test]
+fn silence_found_on_the_next_report_matches_silence_fired_by_timer() {
+    let implicit = Variant {
+        tick_assembler: false,
+        ..PARALLEL
+    };
+    for (scenario, check) in [
+        (
+            drag_scenario as fn(Variant) -> Pipeline,
+            assert_drag_actions as fn(&Pipeline, &str),
+        ),
+        (swipe_and_tap_scenario, assert_swipe_and_tap_actions),
+    ] {
+        let a = scenario(PARALLEL);
+        let b = scenario(implicit);
+        check(&a, "timer");
+        check(&b, "implicit");
+        assert_eq!(a.actions(), b.actions(), "timer vs implicit expiry");
+    }
+}
+
+#[test]
+fn actions_do_not_depend_on_the_report_rate() {
+    let base_swipe = swipe_and_tap_scenario(PARALLEL);
+    let base_drag = drag_scenario(PARALLEL);
+    for period_ms in [4, 8, 12] {
+        let v = Variant {
+            period_ms,
+            ..PARALLEL
+        };
+        let what = format!("{period_ms} ms");
+        let swipe = swipe_and_tap_scenario(v);
+        assert_swipe_and_tap_actions(&swipe, &what);
+        assert_eq!(
+            swipe.actions(),
+            base_swipe.actions(),
+            "{what}: swipe and tap"
+        );
+
+        let drag = drag_scenario(v);
+        assert_drag_actions(&drag, &what);
+        let (discrete, motion) = drag.actions();
+        assert_eq!(discrete, base_drag.actions().0, "{what}: drag buttons");
+        // Each drag slides 24 mm in equal steps. Travel up to the report that reaches the 2 mm
+        // start distance arms the drag and is not sent, so the cursor gets 24 mm minus the
+        // first whole number of steps covering 2 mm: rate-dependent by design, but exact.
+        let steps = 120 / period_ms;
+        let step_mm = 24.0 / steps as f32;
+        let armed_mm = (2.0 / step_mm).ceil() * step_mm;
+        assert_eq!(
+            motion,
+            (2 * px_for_mm(24.0 - armed_mm), 0),
+            "{what}: two drags of 24 mm less {armed_mm} mm arming"
+        );
+    }
 }

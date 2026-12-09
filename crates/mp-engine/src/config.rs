@@ -55,6 +55,38 @@ pub struct EngineConfig {
     pub drag_max_jump_mm: f32,
 }
 
+/// Finger counts that have at least one custom swipe binding (`swipe_<dir>_three|four`) that
+/// is not `None`, globally or in any app rule.
+fn custom_swipe_fingers(s: &Settings) -> impl Iterator<Item = u8> {
+    use mp_config::Action;
+    let b = &s.bindings;
+    let global = |actions: [&Action; 4]| actions.iter().any(|a| **a != Action::None);
+    let three = global([
+        &b.swipe_up_three,
+        &b.swipe_down_three,
+        &b.swipe_left_three,
+        &b.swipe_right_three,
+    ]);
+    let four = global([
+        &b.swipe_up_four,
+        &b.swipe_down_four,
+        &b.swipe_left_four,
+        &b.swipe_right_four,
+    ]);
+    let per_app = |suffix: &str| {
+        s.app_rules.iter().any(|r| {
+            r.bindings.iter().any(|(key, action)| {
+                key.starts_with("swipe_") && key.ends_with(suffix) && *action != Action::None
+            })
+        })
+    };
+    let three = three || per_app("_three");
+    let four = four || per_app("_four");
+    [(three, 3u8), (four, 4u8)]
+        .into_iter()
+        .filter_map(|(on, n)| on.then_some(n))
+}
+
 impl EngineConfig {
     pub fn compile(s: &Settings, device: &DeviceInfo) -> EngineConfig {
         let a = &s.advanced;
@@ -70,6 +102,10 @@ impl EngineConfig {
         ) {
             swipe_fingers.push(3);
         }
+        // Custom direction bindings (global or in any app rule) make their finger count
+        // eligible too, so a custom swipe is reachable with every named swipe off. The mapper
+        // resolves the binding for the foreground app; the recognizer only decides the count.
+        swipe_fingers.extend(custom_swipe_fingers(s));
         swipe_fingers.sort_unstable();
         swipe_fingers.dedup();
 
@@ -149,5 +185,42 @@ mod tests {
             "Windows owns pointer and scroll by default"
         );
         assert!(c.edge_swipe && c.thumb_pinch);
+    }
+
+    #[test]
+    fn custom_swipe_bindings_make_their_count_eligible() {
+        // Review DISC-02: every named swipe off, one custom four-finger binding.
+        use mp_config::{Action, AppRule, FingerChoice, PageSwipe};
+        let mut s = Settings::default();
+        s.gestures.swipe_between_desktops = FingerChoice::Off;
+        s.gestures.mission_control = FingerChoice::Off;
+        s.gestures.app_expose = FingerChoice::Off;
+        s.gestures.swipe_between_pages = PageSwipe::Off;
+        let c = EngineConfig::compile(&s, &DeviceInfo::mock());
+        assert!(c.swipe_fingers.is_empty());
+
+        let mut global = s.clone();
+        global.bindings.swipe_left_four = Action::None;
+        global.bindings.swipe_up_four = Action::system(mp_config::SystemAction::NextDesktop);
+        let c = EngineConfig::compile(&global, &DeviceInfo::mock());
+        assert_eq!(c.swipe_fingers, vec![4]);
+
+        let mut per_app = s.clone();
+        per_app.app_rules.push(AppRule {
+            process: "x.exe".into(),
+            disable_all: false,
+            bindings: [(
+                "swipe_down_three".to_string(),
+                Action::system(mp_config::SystemAction::NextDesktop),
+            )]
+            .into_iter()
+            .collect(),
+        });
+        let c = EngineConfig::compile(&per_app, &DeviceInfo::mock());
+        assert_eq!(
+            c.swipe_fingers,
+            vec![3],
+            "app-only custom binding is reachable"
+        );
     }
 }

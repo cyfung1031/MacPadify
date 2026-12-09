@@ -1,7 +1,7 @@
 //! Hybrid/parallel report stitching + unit conversion. Spec: docs/GESTURE_ENGINE.md §2.
 //! Background: references/windows-precision-touchpad.md §3, references/threefingerdragonwindows.md §3.
 
-use crate::device::{AxisInfo, DeviceInfo};
+use crate::device::DeviceInfo;
 use crate::frame::{
     Contact, ContactPhase, Contacts, Frame, RawContact, RawContacts, RawReport, MAX_CONTACTS,
 };
@@ -12,6 +12,29 @@ use crate::time::Micros;
 const SCAN_UNIT_US: u64 = 100;
 /// A 16-bit scan-time step of at least half the range is read as "went backwards" (out of order).
 const SCAN_HALF_RANGE: u32 = 0x8000;
+/// Furthest a scan-time frame time may run ahead of the host arrival time of its report. Device
+/// time may lag host time (reports buffered and delivered in a burst) but never legitimately
+/// leads it by more than clock skew; a larger lead means a corrupt scan jump, and the clock is
+/// rebased on host time so frame times stay in the host deadline domain.
+const MAX_SCAN_LEAD: Micros = Micros(50_000);
+
+/// Silence after which a device's contacts are all lifted (lift detection for devices that do
+/// not report tip switch 0, and for lost reports). A device-liveness policy, deliberately not
+/// tied to the user's `advanced.finger_settle_ms` gesture setting: changing how long a new
+/// finger is quarantined must not change when a still finger is considered gone. 40 ms is four
+/// report intervals at the usual ~10 ms cadence (references/windows-precision-touchpad.md §5,
+/// VERIFY on hardware), the reference's value. Later: derive per device from measured cadence.
+pub const LIFT_SILENCE: Micros = Micros::from_ms(40);
+
+/// Shortest device-clock gap that the scan-time clock reads as backwards: 0x8000 units, 3.2768 s.
+/// The scan base is only trusted across gaps shorter than the silence timeout, so a silence at or
+/// above this value would let a 16-bit wrap be misread. [`LIFT_SILENCE`] is far below it.
+pub const SCAN_CLOCK_HALF_RANGE: Micros = Micros(SCAN_HALF_RANGE as u64 * SCAN_UNIT_US);
+
+const _: () = assert!(
+    LIFT_SILENCE.0 < SCAN_CLOCK_HALF_RANGE.0,
+    "the lift silence must stay below the scan-clock half range"
+);
 
 /// Device-clock reference: scan time of the last accepted report and the frame time it maps to.
 #[derive(Debug, Clone, Copy)]
@@ -28,11 +51,18 @@ struct ScanRef {
 ///   continue it until N unique contact ids have arrived.
 /// - A contact with tip switch 0 is emitted once as `Up` and then forgotten.
 /// - A contact that was touching but is missing from a complete frame is emitted as `Up`.
-/// - Silence of `silence` (or more) lifts every remaining contact (`on_tick` or the next report).
-/// - Frame times come from Scan Time where the device reports it, and never go backwards.
+/// - Silence of `silence` (or more) lifts every remaining contact (`on_tick` or the next report)
+///   and releases the physical button.
+/// - Frame times come from Scan Time where the device reports it, and never go backwards. Scan
+///   time never runs more than 50 ms ahead of host time (a corrupt scan jump is rebased).
+///
+/// Every emitted [`Frame`] is a complete snapshot: it lists every contact still touching. A
+/// contact that was touching in the previous frame of the device and is absent from the next one
+/// has lifted, even when the frame had no room to carry its `Up` (see [`Frame`]).
+/// A change of the physical button alone also emits a frame, even with no contacts.
 pub struct FrameAssembler {
     device: DeviceInfo,
-    /// Gap after which all contacts are considered lifted (`advanced.finger_settle_ms`).
+    /// Gap after which all contacts are considered lifted ([`LIFT_SILENCE`] in production).
     silence: Micros,
     /// Contacts of a partial hybrid frame that is not complete yet (unique ids, device units).
     pending: RawContacts,
@@ -43,6 +73,8 @@ pub struct FrameAssembler {
     /// Touching contacts of the last emitted frame, in millimetres.
     last: Contacts,
     last_button: bool,
+    /// Button state of the last emitted frame: a change emits a frame even without contacts.
+    emitted_button: bool,
     /// Host time of the last accepted report.
     last_t: Micros,
     /// Time of the last emitted frame. Frame times never decrease.
@@ -52,8 +84,8 @@ pub struct FrameAssembler {
 }
 
 impl FrameAssembler {
-    /// `silence`: gap after which all contacts are considered lifted
-    /// (settings `advanced.finger_settle_ms`; fallback for devices without tip switch).
+    /// `silence`: gap after which all contacts are considered lifted ([`LIFT_SILENCE`] in
+    /// production; fallback for devices without tip switch).
     /// Must exceed the gap between the parts of one hybrid frame, or those parts are dropped.
     pub fn new(device: DeviceInfo, silence: Micros) -> Self {
         FrameAssembler {
@@ -65,6 +97,7 @@ impl FrameAssembler {
             pending_button: false,
             last: Contacts::new(),
             last_button: false,
+            emitted_button: false,
             last_t: Micros::ZERO,
             frame_t: Micros::ZERO,
             scan: None,
@@ -103,6 +136,19 @@ impl FrameAssembler {
             log::debug!("report for another device ignored");
             return;
         }
+        // Silence since the last accepted report: the previous contact set is over. Same instant
+        // as `on_tick` would lift it, so the outcome never depends on tick timing. Runs before the
+        // report is classified: a continuation arriving after the deadline belongs to a frame
+        // that has already expired and is dropped, exactly as if `on_tick` had run first.
+        // An idle device's scan base is dropped too: its counter kept running while nothing was
+        // reported, so after a long gap the old base would misread the delta (or wrap).
+        if report.t.saturating_sub(self.last_t) >= self.silence {
+            if self.is_active() {
+                self.expire(self.deadline(), out);
+            } else {
+                self.scan = None;
+            }
+        }
         let announced = match report.contact_count {
             Some(n) if n > MAX_CONTACTS as u32 => {
                 self.reject_count(n);
@@ -114,12 +160,6 @@ impl FrameAssembler {
             }
             other => other,
         };
-
-        // Silence since the last accepted report: the previous contact set is over. Same instant
-        // as `on_tick` would lift it, so the outcome never depends on tick timing.
-        if report.t.saturating_sub(self.last_t) >= self.silence {
-            self.expire(self.deadline(), out);
-        }
         let t = self.report_time(report);
         match (announced, self.pending_target) {
             (Some(0), Some(_)) => self.continue_pending(report, out),
@@ -179,12 +219,14 @@ impl FrameAssembler {
         self.pending_target = None;
         self.last.clear();
         self.last_button = false;
+        self.emitted_button = false;
         self.last_t = Micros::ZERO;
         self.scan = None;
     }
 
+    /// Contacts touching, a partial frame pending, or the button held: silence must end it.
     fn is_active(&self) -> bool {
-        !self.last.is_empty() || self.pending_target.is_some()
+        !self.last.is_empty() || self.pending_target.is_some() || self.emitted_button
     }
 
     fn reject_count(&mut self, n: u32) {
@@ -200,13 +242,20 @@ impl FrameAssembler {
     }
 
     /// Frame time of an accepted report. Scan Time gives device-clock deltas (16-bit wrap
-    /// handled); the first value after inactivity is only a base. Without scan time, host time.
+    /// handled); the first value after inactivity is only a base. Without scan time, host time,
+    /// and the scan base is dropped so a later scan value starts a fresh base instead of being
+    /// read against a stale one. A scan time more than `MAX_SCAN_LEAD` ahead of host time is a
+    /// corrupt jump: the clock is rebased on host time.
     fn report_time(&mut self, report: &RawReport) -> Micros {
         match (report.scan_time, self.scan) {
             (Some(s), Some(base)) => {
                 let delta = u32::from(s.wrapping_sub(base.scan));
                 if delta < SCAN_HALF_RANGE {
-                    let t = Micros(base.t.0.saturating_add(u64::from(delta) * SCAN_UNIT_US));
+                    let mut t = Micros(base.t.0.saturating_add(u64::from(delta) * SCAN_UNIT_US));
+                    if t.saturating_sub(report.t) > MAX_SCAN_LEAD {
+                        log::debug!("scan time ran ahead of host time, clock rebased");
+                        t = report.t;
+                    }
                     self.scan = Some(ScanRef { scan: s, t });
                     t
                 } else {
@@ -221,7 +270,10 @@ impl FrameAssembler {
                 });
                 report.t
             }
-            (None, _) => report.t,
+            (None, _) => {
+                self.scan = None;
+                report.t
+            }
         }
     }
 
@@ -275,14 +327,15 @@ impl FrameAssembler {
         self.commit(built, t, button, out);
     }
 
-    /// Silence timeout at `at` (the deadline): lifts everything still touching and drops the
-    /// partial frame. Ends the scan-time clock, so the next report starts a new base.
+    /// Silence timeout at `at` (the deadline): lifts everything still touching, releases the
+    /// physical button and drops the partial frame. A silent device cannot hold the button
+    /// forever. Ends the scan-time clock, so the next report starts a new base.
     fn expire(&mut self, at: Micros, out: &mut Vec<Frame>) {
         self.pending = RawContacts::new();
         self.pending_target = None;
         self.scan = None;
-        let button = self.last_button;
-        self.commit(Contacts::new(), at, button, out);
+        self.last_button = false;
+        self.commit(Contacts::new(), at, false, out);
     }
 
     /// Converts raw contacts to phased millimetre contacts against `last`.
@@ -305,14 +358,14 @@ impl FrameAssembler {
     fn contact(&self, rc: &RawContact, phase: ContactPhase) -> Contact {
         let size = match (rc.width, rc.height) {
             (Some(w), Some(h)) => Some(Vec2::new(
-                size_to_mm(&self.device.x, w),
-                size_to_mm(&self.device.y, h),
+                self.device.x.size_to_mm(w),
+                self.device.y.size_to_mm(h),
             )),
             _ => None,
         };
         Contact {
             id: rc.id,
-            pos: Vec2::new(to_mm(&self.device.x, rc.x), to_mm(&self.device.y, rc.y)),
+            pos: Vec2::new(self.device.x.to_mm(rc.x), self.device.y.to_mm(rc.y)),
             phase,
             confidence: rc.confidence,
             size,
@@ -320,8 +373,12 @@ impl FrameAssembler {
     }
 
     /// Emits one frame at `t`. Every contact of the previous frame that is not in `built` is
-    /// lifted (`Up`): appended to `built` when it fits, else emitted as a frame of its own
-    /// just before. Then `last` becomes the touching part of `built`.
+    /// lifted (`Up`) and appended to `built` while there is room. Lifts that do not fit are left
+    /// implicit: the frame is still a complete snapshot of the touching contacts, and consumers
+    /// treat a previously touching contact absent from it as lifted. (A separate lift-only frame
+    /// would be an incomplete snapshot that makes the surviving contacts look lifted.)
+    /// Then `last` becomes the touching part of `built`. A frame is emitted when it has contacts
+    /// or the button changed.
     fn commit(&mut self, mut built: Contacts, t: Micros, button: bool, out: &mut Vec<Frame>) {
         let t = t.max(self.frame_t);
         self.frame_t = t;
@@ -335,13 +392,13 @@ impl FrameAssembler {
                 });
             }
         }
-        if !lifted.is_empty() {
-            if built.len() + lifted.len() <= MAX_CONTACTS {
-                for c in lifted {
-                    let _ = built.try_push(c);
-                }
-            } else {
-                out.push(self.frame(t, lifted, button));
+        let implicit = lifted.len().saturating_sub(MAX_CONTACTS - built.len());
+        if implicit > 0 {
+            log::debug!("frame full: {implicit} lifts left implicit (absent from the snapshot)");
+        }
+        for c in lifted {
+            if built.try_push(c).is_err() {
+                break;
             }
         }
 
@@ -349,7 +406,8 @@ impl FrameAssembler {
         for c in built.iter().filter(|c| c.phase != ContactPhase::Up) {
             let _ = self.last.try_push(*c);
         }
-        if !built.is_empty() {
+        if !built.is_empty() || button != self.emitted_button || implicit > 0 {
+            self.emitted_button = button;
             out.push(self.frame(t, built, button));
         }
     }
@@ -379,37 +437,6 @@ fn dedup_into(dst: &mut RawContacts, src: &[RawContact], limit: usize) {
         if dst.try_push(*rc).is_err() {
             break;
         }
-    }
-}
-
-/// Raw position → millimetres along `axis`. Out-of-range input is clamped to the logical range;
-/// a non-finite result (bad physical extent) becomes 0. Computed in i64 so no input overflows.
-fn to_mm(axis: &AxisInfo, raw: i32) -> f32 {
-    let (lo, hi) = (
-        axis.logical_min.min(axis.logical_max),
-        axis.logical_min.max(axis.logical_max),
-    );
-    let span = (i64::from(hi) - i64::from(lo)).max(1) as f32;
-    let v = (i64::from(raw.clamp(lo, hi)) - i64::from(lo)) as f32 / span * axis.extent_mm;
-    finite_or_zero(v)
-}
-
-/// Contact width/height (a size, so no origin offset) → millimetres along `axis`.
-fn size_to_mm(axis: &AxisInfo, raw: i32) -> f32 {
-    let (lo, hi) = (
-        axis.logical_min.min(axis.logical_max),
-        axis.logical_min.max(axis.logical_max),
-    );
-    let span = (i64::from(hi) - i64::from(lo)).max(1);
-    let v = i64::from(raw.max(0)).min(span) as f32 / span as f32 * axis.extent_mm;
-    finite_or_zero(v)
-}
-
-fn finite_or_zero(v: f32) -> f32 {
-    if v.is_finite() {
-        v
-    } else {
-        0.0
     }
 }
 
@@ -453,7 +480,31 @@ mod tests {
     static GLOBAL: counting::Counting = counting::Counting;
 
     fn asm() -> FrameAssembler {
-        FrameAssembler::new(DeviceInfo::mock(), Micros::from_ms(40))
+        FrameAssembler::new(DeviceInfo::mock(), LIFT_SILENCE)
+    }
+
+    #[test]
+    fn report_gaps_around_the_lift_silence() {
+        // Review HARD-02: a gap one millisecond short of the silence keeps the contact; the
+        // silence itself lifts it, by timer or found on the next report.
+        let s = LIFT_SILENCE.0;
+        for (gap, lifted) in [(s - 1_000, false), (s, true), (s + 1_000, true)] {
+            let mut a = asm();
+            feed(&mut a, &report(0, Some(1), &[rc(0, 1, 1)]));
+            let out = feed(&mut a, &report(gap, Some(1), &[rc(0, 1, 1)]));
+            let ups = out
+                .iter()
+                .flat_map(|f| f.contacts.iter())
+                .filter(|c| c.phase == ContactPhase::Up)
+                .count();
+            let fresh = out.last().map(|f| f.contacts[0].phase);
+            if lifted {
+                assert_eq!(fresh, Some(ContactPhase::Down), "gap {gap} µs: a new touch");
+            } else {
+                assert_eq!(ups, 0, "gap {gap} µs");
+                assert_eq!(fresh, Some(ContactPhase::Move), "gap {gap} µs: same touch");
+            }
+        }
     }
 
     fn rc(id: u32, x: i32, y: i32) -> RawContact {
@@ -627,21 +678,45 @@ mod tests {
     }
 
     #[test]
-    fn lifted_contact_missing_from_frame_gets_its_own_frame_when_full() {
+    fn full_frame_leaves_lifts_implicit_and_stays_a_complete_snapshot() {
         let mut a = asm();
         let first: Vec<RawContact> = (0..10).map(|i| rc(i, 1, 1)).collect();
         feed(&mut a, &report(0, Some(10), &first));
-        // 10 new ids and 10 lifted ids cannot share one frame: the lifts lead it.
+        // 10 new ids and 10 lifted ids cannot share one frame. A lift-only frame first would be
+        // an incomplete snapshot; instead the one frame lists the touching contacts and the
+        // lifts are implied by absence.
         let second: Vec<RawContact> = (10..20).map(|i| rc(i, 1, 1)).collect();
         let out = feed(&mut a, &report(10, Some(10), &second));
-        assert_eq!(out.len(), 2);
-        assert_eq!(out[0].contacts.len(), 10);
-        assert!(out[0].contacts.iter().all(|c| c.phase == ContactPhase::Up));
-        assert_eq!(out[0].t, out[1].t);
-        assert!(out[1]
+        assert_eq!(out.len(), 1);
+        assert_eq!(ids(&out[0]), (10..20).collect::<Vec<_>>());
+        assert!(out[0]
             .contacts
             .iter()
             .all(|c| c.phase == ContactPhase::Down));
+    }
+
+    #[test]
+    fn survivors_of_a_full_membership_change_are_never_shown_lifted() {
+        // Review CORE-01: previous 0..10, next 0..5 + 10..15 (10 built + 5 lifts > capacity).
+        let mut a = asm();
+        let first: Vec<RawContact> = (0..10).map(|i| rc(i, 1, 1)).collect();
+        feed(&mut a, &report(0, Some(10), &first));
+        let second: Vec<RawContact> = (0..5).chain(10..15).map(|i| rc(i, 2, 2)).collect();
+        let out = feed(&mut a, &report(10, Some(10), &second));
+        assert_eq!(out.len(), 1, "one complete snapshot, no lift-only frame");
+        let f = &out[0];
+        assert_eq!(f.contacts.len(), 10);
+        for c in &f.contacts {
+            let want = if c.id < 5 {
+                ContactPhase::Move
+            } else {
+                ContactPhase::Down
+            };
+            assert_eq!(c.phase, want, "id {}", c.id);
+        }
+        // 5..10 are absent: lifted by omission. They are forgotten, so they come back as Down.
+        let out = feed(&mut a, &report(20, Some(1), &[rc(5, 1, 1)]));
+        assert!(shape(&out[0]).contains(&(5, ContactPhase::Down)));
     }
 
     #[test]
@@ -1081,6 +1156,26 @@ mod tests {
     }
 
     #[test]
+    fn scan_wrap_is_decoded_across_the_longest_gap_a_200_ms_silence_keeps() {
+        // 200 ms is the `finger_settle_ms` maximum. A 199 ms gap keeps the scan base, so the
+        // 16-bit wrap inside it (65 000 → 1 454 is 1 990 units) is decoded, not read as backwards.
+        let mut a = FrameAssembler::new(DeviceInfo::mock(), Micros::from_ms(200));
+        feed(&mut a, &scanned(0, 65_000, Some(1), &[rc(0, 1, 1)]));
+        let out = feed(&mut a, &scanned(199_000, 1_454, Some(1), &[rc(0, 1, 1)]));
+        assert_eq!(out[0].t, Micros(199_000));
+    }
+
+    #[test]
+    fn gap_equal_to_the_200_ms_silence_resets_the_scan_base() {
+        // Exactly the silence is a silence: the base is dropped and the report takes host time.
+        // Decoding the same 16-bit step as a scan delta would give 199 ms instead.
+        let mut a = FrameAssembler::new(DeviceInfo::mock(), Micros::from_ms(200));
+        feed(&mut a, &scanned(0, 65_000, Some(1), &[rc(0, 1, 1)]));
+        let out = feed(&mut a, &scanned(200_000, 1_454, Some(1), &[rc(0, 1, 1)]));
+        assert_eq!(out.last().unwrap().t, Micros::from_ms(200));
+    }
+
+    #[test]
     fn frame_times_never_decrease_when_host_time_goes_backwards() {
         let mut a = asm();
         feed(&mut a, &report(10, Some(1), &[rc(0, 1, 1)]));
@@ -1290,9 +1385,127 @@ mod tests {
         a.push(&pressed_again, &mut out);
         a.on_tick(Micros::from_ms(100), &mut out);
         assert!(
-            out.last().unwrap().button,
-            "lift frame keeps the last known button state"
+            !out.last().unwrap().button,
+            "silence releases the button with the contacts"
         );
+        assert_eq!(a.next_deadline(), None);
+    }
+
+    #[test]
+    fn button_transitions_without_contacts_emit_frames() {
+        // Review CORE-03.
+        let mut a = asm();
+        let empty = |t: u64, button: bool| RawReport {
+            button,
+            ..report(t, Some(0), &[])
+        };
+        assert!(
+            feed(&mut a, &empty(0, false)).is_empty(),
+            "no change, nothing"
+        );
+        let out = feed(&mut a, &empty(10, true));
+        assert_eq!(out.len(), 1);
+        assert!(out[0].button && out[0].contacts.is_empty());
+        assert!(feed(&mut a, &empty(20, true)).is_empty(), "held, no change");
+        let out = feed(&mut a, &empty(30, false));
+        assert_eq!(out.len(), 1);
+        assert!(!out[0].button);
+        // Pressed, then silence: released once at the deadline.
+        feed(&mut a, &empty(40, true));
+        let deadline = a
+            .next_deadline()
+            .expect("held button keeps the device active");
+        let mut out = Vec::new();
+        a.on_tick(deadline, &mut out);
+        assert_eq!(out.len(), 1);
+        assert!(!out[0].button);
+        assert_eq!(a.next_deadline(), None);
+    }
+
+    #[test]
+    fn late_continuation_is_dropped_whether_or_not_tick_ran_first() {
+        // Review CORE-02: report-only and tick-then-report give the same output.
+        let run = |tick_first: bool| {
+            let mut a = asm();
+            let mut out = Vec::new();
+            a.push(&report(0, Some(1), &[rc(0, 1, 1)]), &mut out);
+            a.push(&report(1_000, Some(3), &[rc(1, 2, 2)]), &mut out);
+            let late = a.next_deadline().unwrap();
+            if tick_first {
+                a.on_tick(late, &mut out);
+            }
+            a.push(&report(late.0, Some(0), &[rc(2, 3, 3)]), &mut out);
+            a.push(&report(late.0 + 1_000, Some(1), &[rc(7, 4, 4)]), &mut out);
+            out
+        };
+        let (pushed, ticked) = (run(false), run(true));
+        assert_eq!(pushed, ticked);
+        let lifts: Vec<_> = pushed
+            .iter()
+            .flat_map(|f| f.contacts.iter())
+            .filter(|c| c.phase == ContactPhase::Up)
+            .map(|c| c.id)
+            .collect();
+        assert_eq!(lifts, vec![0], "old contact lifted once");
+        assert!(
+            pushed.iter().all(|f| f.contacts.iter().all(|c| c.id != 2)),
+            "stale continuation discarded"
+        );
+        assert_eq!(ids(pushed.last().unwrap()), vec![7]);
+    }
+
+    #[test]
+    fn corrupt_scan_jump_cannot_run_ahead_of_host_time() {
+        // Review CORE-04.
+        let mut a = asm();
+        feed(&mut a, &scanned(0, 0, Some(1), &[rc(0, 1, 1)]));
+        // 30_000 units = 3 s of device time 8 ms after the base.
+        let out = feed(&mut a, &scanned(8_000, 30_000, Some(1), &[rc(0, 2, 2)]));
+        assert_eq!(out[0].t, Micros(8_000), "rebased on host time");
+        let out = feed(&mut a, &scanned(16_000, 30_080, Some(1), &[rc(0, 3, 3)]));
+        assert_eq!(
+            out[0].t,
+            Micros(16_000),
+            "8 ms of scan time after the new base"
+        );
+    }
+
+    #[test]
+    fn scan_base_is_dropped_after_a_long_idle_gap_following_an_explicit_lift() {
+        // Found in pre-merge review: lift by empty report (device inactive, no silence expiry),
+        // then a new touch seconds later. Both gaps that read as "backwards" (4 s) and that
+        // wrap (7 s) must start a fresh base on host time.
+        for gap_ms in [4_000u64, 7_000] {
+            let mut a = asm();
+            feed(&mut a, &scanned(0, 0, Some(1), &[rc(0, 1, 1)]));
+            feed(&mut a, &scanned(8_000, 80, Some(0), &[]));
+            let t0 = 8_000 + gap_ms * 1000;
+            let s0 = (80 + gap_ms * 10) as u16; // wraps at 65536 for 7 s
+            let mut times = Vec::new();
+            for k in 0..3u64 {
+                let out = feed(
+                    &mut a,
+                    &scanned(
+                        t0 + k * 8_000,
+                        s0.wrapping_add((k * 80) as u16),
+                        Some(1),
+                        &[rc(1, 2, 2)],
+                    ),
+                );
+                times.push(out[0].t.0);
+            }
+            assert_eq!(times, vec![t0, t0 + 8_000, t0 + 16_000], "gap {gap_ms} ms");
+        }
+    }
+
+    #[test]
+    fn scan_time_disappearing_drops_the_base() {
+        let mut a = asm();
+        feed(&mut a, &scanned(0, 0, Some(1), &[rc(0, 1, 1)]));
+        feed(&mut a, &report(8_000, Some(1), &[rc(0, 2, 2)]));
+        // Back with a value unrelated to the old base: a new base, not 3 s of delta.
+        let out = feed(&mut a, &scanned(16_000, 30_000, Some(1), &[rc(0, 3, 3)]));
+        assert_eq!(out[0].t, Micros(16_000));
     }
 
     /// Reports covering complete, hybrid, truncated, flushed, and silence-expired paths.

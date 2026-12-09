@@ -16,6 +16,9 @@
 //!   `smoothing_frames` window counts frames (reference `CursorAveraging`), so suppressing still frames
 //!   would hold pending motion until the next move. Frames dropped by the jump filter, id changes or
 //!   non-finite deltas emit nothing.
+//! - Arming ignores discontinuities: a frame in which any finger moved more than `drag_max_jump_mm`
+//!   (when non-zero) re-anchors with zero travel instead of counting toward `drag_start_mm`.
+//! - A release ends stamped at its deadline, whether a tick or a later frame observes it.
 //! - Deadlines are `TouchState::t` plus the delay, saturating. Timestamps are never subtracted, so
 //!   equal or backwards times cannot underflow. Deadlines use the latest frame time.
 //! - Re-placing three fingers during `Releasing` resumes only with `count == 3`. Two fingers do
@@ -121,13 +124,22 @@ impl ThreeFingerDragRecognizer {
             self.state = DragState::Idle;
             return Proposal::Possible;
         }
+        // A one-frame step larger than `drag_max_jump_mm` is a sensor discontinuity, not motion:
+        // it re-anchors instead of counting as arming travel, so it cannot press the button.
+        let jumped = cfg.drag_max_jump_mm > 0.0
+            && s.touching().any(|c| {
+                let d = (c.pos - c.prev_pos).length();
+                !d.is_finite() || d > cfg.drag_max_jump_mm
+            });
         // Keep the anchors while the same ids stay down; otherwise anchor at the current positions
         // with zero travel, so a reassigned id cannot show up as a jump.
         let (anchors, travel) = match self.state {
-            DragState::Arming { anchors, .. } if !s.ids_changed => match net_travel(&anchors, s) {
-                Some(t) => (anchors, t),
-                None => (anchors_now(s), 0.0),
-            },
+            DragState::Arming { anchors, .. } if !s.ids_changed && !jumped => {
+                match net_travel(&anchors, s) {
+                    Some(t) => (anchors, t),
+                    None => (anchors_now(s), 0.0),
+                }
+            }
             _ => (anchors_now(s), 0.0),
         };
         if travel >= cfg.drag_start_mm {
@@ -141,11 +153,12 @@ impl ThreeFingerDragRecognizer {
         Proposal::Possible
     }
 
-    /// `Releasing`: resume on three fingers, end at the deadline, otherwise wait.
+    /// `Releasing`: resume on three fingers, end at the deadline, otherwise wait. A late frame
+    /// ends the drag stamped at the deadline, the instant it actually ended.
     fn releasing_step(&mut self, s: &TouchState, cfg: &EngineConfig, deadline: Micros) -> Proposal {
         if s.t >= deadline {
             self.state = DragState::Idle;
-            return Proposal::End(EventBuf::one(Self::event(s.t, Phase::End, Vec2::ZERO)));
+            return Proposal::End(EventBuf::one(Self::event(deadline, Phase::End, Vec2::ZERO)));
         }
         if s.session_max_count == 3 && s.count == 3 {
             return self.drag_step(s, cfg);
@@ -230,9 +243,10 @@ impl Recognizer for ThreeFingerDragRecognizer {
 
     fn tick(&mut self, now: Micros, _cfg: &EngineConfig) -> Proposal {
         match self.state {
+            // Stamped at the deadline, not `now`: output does not depend on tick latency.
             DragState::Releasing { deadline } if now >= deadline => {
                 self.state = DragState::Idle;
-                Proposal::End(EventBuf::one(Self::event(now, Phase::End, Vec2::ZERO)))
+                Proposal::End(EventBuf::one(Self::event(deadline, Phase::End, Vec2::ZERO)))
             }
             _ => Proposal::Idle,
         }
@@ -1116,7 +1130,11 @@ mod tests {
         match p {
             Proposal::End(e) => {
                 assert_eq!(e[0].phase, Phase::End);
-                assert_eq!(e[0].t, at(1600));
+                assert_eq!(
+                    e[0].t,
+                    at(1500),
+                    "stamped at the deadline, not the late frame"
+                );
             }
             other => panic!("expected End, got {other:?}"),
         }
@@ -1300,5 +1318,61 @@ mod tests {
         let p = r.update(&touch(at(40), four, 4, false), &cfg);
         assert_eq!(p, Proposal::Continue(EventBuf::new()));
         assert!(matches!(r.state(), DragState::Releasing { .. }));
+    }
+
+    #[test]
+    fn one_frame_jump_while_arming_re_anchors_and_does_not_press() {
+        // Review DRAG-01: start 2 mm, max jump 5 mm, one finger leaps 20 mm in one report.
+        let mut cfg = cfg();
+        cfg.drag_start_mm = 2.0;
+        cfg.drag_max_jump_mm = 5.0;
+        let mut r = ThreeFingerDragRecognizer::new();
+        let p = r.update(&touch(at(100), three(Vec2::ZERO), 3, false), &cfg);
+        assert_eq!(p, Proposal::Possible);
+        let leap = Vec2::new(20.0, 0.0);
+        let mut jumped = three(Vec2::ZERO);
+        jumped[1] = finger_at(1, spot(1) + leap, leap, true);
+        assert_eq!(
+            r.update(&touch(at(108), jumped.clone(), 3, false), &cfg),
+            Proposal::Possible
+        );
+        assert_eq!(travel_of(&r), Some(0.0), "the jump re-anchored");
+        // Resting after the jump: still no drag.
+        let mut rest = jumped;
+        rest[1].prev_pos = rest[1].pos;
+        assert_eq!(
+            r.update(&touch(at(116), rest, 3, false), &cfg),
+            Proposal::Possible
+        );
+        // Genuine sustained motion from there still arms.
+        let mut began = false;
+        for k in 1..=4u64 {
+            let step = Vec2::new(1.0, 0.0);
+            let off = step.scale(k as f32);
+            let mut moving = three_at(off, step);
+            moving[1] = finger_at(1, spot(1) + leap + off, step, true);
+            if let Proposal::Begin(_) = r.update(&touch(at(116 + 8 * k), moving, 3, false), &cfg) {
+                began = true;
+                break;
+            }
+        }
+        assert!(began, "real motion after a jump arms the drag");
+    }
+
+    #[test]
+    fn release_tick_is_stamped_at_the_deadline() {
+        let cfg = cfg();
+        let mut r = dragging(&cfg);
+        let one = vec![
+            finger(0, Vec2::ZERO, true),
+            lift(finger(1, Vec2::ZERO, true)),
+            lift(finger(2, Vec2::ZERO, true)),
+        ];
+        r.update(&touch(at(1000), one, 3, false), &cfg);
+        let deadline = r.next_deadline().unwrap();
+        match r.tick(Micros(deadline.0 + 37_000), &cfg) {
+            Proposal::End(e) => assert_eq!(e[0].t, deadline),
+            other => panic!("expected End, got {other:?}"),
+        }
     }
 }

@@ -59,7 +59,7 @@ export component DraggingPane inherits ScrollView {
             Row {
                 title: "Finger settle time (ms)";
                 key: "advanced.finger_settle_ms";
-                Number { minimum: 0; maximum: 200; value <=> Bridge.finger-settle-ms; }
+                Number { minimum: 20; maximum: 200; value <=> Bridge.finger-settle-ms; }
             }
         }
     }

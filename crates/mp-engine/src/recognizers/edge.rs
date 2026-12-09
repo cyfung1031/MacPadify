@@ -50,9 +50,14 @@ impl EdgeSwipeRecognizer {
 
     /// True when a contact that went down at `start` lies inside the right-edge zone.
     fn in_zone(start: Vec2, cfg: &EngineConfig) -> bool {
-        // A corrupt start is never in the zone. The finiteness check is needed: for start.x = +inf,
-        // `pad - start.x` is -inf, which would satisfy `<=`.
-        start.x.is_finite() && cfg.pad_size_mm.x - start.x <= cfg.edge_zone_mm
+        // A corrupt start is never in the zone: it must be a finite point on the pad. Without the
+        // range check a finite x beyond the right edge (negative distance) would qualify, and for
+        // start.x = +inf, `pad - start.x` is -inf, which would satisfy `<=`.
+        let pad = cfg.pad_size_mm.x;
+        pad.is_finite()
+            && start.x.is_finite()
+            && (0.0..=pad).contains(&start.x)
+            && pad - start.x <= cfg.edge_zone_mm
     }
 
     fn track(&mut self, s: &TouchState, cfg: &EngineConfig, anchor: Vec2) -> Proposal {
@@ -649,6 +654,18 @@ mod tests {
             Vec2::new(f32::NEG_INFINITY, 0.0),
             &cfg()
         ));
+    }
+
+    #[test]
+    fn finite_start_off_the_pad_is_outside_the_zone() {
+        // Review DISC-04: beyond the right edge the distance is negative, which used to pass.
+        let c = cfg();
+        assert!(!EdgeSwipeRecognizer::in_zone(Vec2::new(100.5, 0.0), &c));
+        assert!(!EdgeSwipeRecognizer::in_zone(Vec2::new(1.0e9, 0.0), &c));
+        assert!(!EdgeSwipeRecognizer::in_zone(Vec2::new(-1.0, 0.0), &c));
+        let mut bad = c.clone();
+        bad.pad_size_mm.x = f32::NAN;
+        assert!(!EdgeSwipeRecognizer::in_zone(Vec2::new(97.0, 0.0), &bad));
     }
 
     #[test]
