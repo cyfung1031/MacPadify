@@ -9,6 +9,9 @@
 //!   current user + SYSTEM only, and a *medium* integrity label so a normal settings window
 //!   can still connect when the agent runs elevated ("Work with administrator apps").
 //! - Client: `std::fs::OpenOptions` on the pipe path; `ERROR_PIPE_BUSY` ⇒ `WaitNamedPipeW(2 s)`.
+//! - `Stream::shutdown` must unblock a synchronous read on another handle of the same pipe
+//!   (`CancelSynchronousIo` on the reading thread, or `DisconnectNamedPipe` on the server end
+//!   and `CloseHandle` on the client). The handshake deadline depends on it (review IPC-04).
 
 use std::io;
 

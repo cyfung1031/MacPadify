@@ -13,10 +13,25 @@ const PALM_SIZE_MM: f32 = 15.0;
 const SANE_POS_MM: f32 = 1000.0;
 /// Speed below which a contact is not "moving" for the thumb-pinch test, mm/ms.
 const PINCH_MIN_SPEED: f32 = 0.02;
-/// With this many non-palm contacts, a lowest contact in the thumb zone is a thumb even when still.
-const RESTING_THUMB_MIN_COUNT: u8 = 4;
-/// With this many non-palm contacts, a lowest contact in the thumb zone moving against the
-/// others is a thumb (pinch with a thumb).
+/// A resting thumb must have at least this many other touching fingers when it lands.
+const RESTING_THUMB_MIN_OTHERS: usize = 2;
+/// A resting thumb must sit at least this far (mm, vertically) below the lowest other finger
+/// when it lands. Fingers that land level, even inside the thumb zone, stay fingers. The
+/// references do not give a figure (macos-trackpad.md and libinput-three-finger-drag.md have no
+/// thumb-gap rule), so 10 mm is a judgement call. It is one named constant to tune on hardware.
+const THUMB_MIN_GAP_MM: f32 = 10.0;
+/// Net displacement from the landing point at which a latched resting thumb is promoted to a
+/// finger, if it moves with the other fingers. Net, not path length, so jitter never promotes.
+/// This is the ceiling. The effective threshold is `promote_threshold_mm`, which is lower when
+/// `drag_start_mm` is small.
+const THUMB_PROMOTE_MM: f32 = 1.0;
+/// Invariant: the promotion threshold is at most this fraction of `drag_start_mm`, so promotion
+/// happens before a three-finger drag can arm. A four-finger swipe whose fourth contact started
+/// low is then a four-finger swipe, not a drag. `drag_start_mm` ranges over 0.5..=10.0
+/// (mp-config `validate.rs`), so the threshold ranges over 0.25..=1.0 mm. Tested across that range.
+const PROMOTE_DRAG_START_FRACTION: f32 = 0.5;
+/// With this many touching non-palm contacts, a lowest contact in the thumb zone moving against
+/// the others is a thumb (pinch with a thumb).
 const PINCH_THUMB_MIN_COUNT: u8 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,35 +63,59 @@ pub struct TrackedContact {
 pub struct TouchState {
     pub t: Micros,
     pub dt: Micros,
-    /// Non-palm contacts: touching ones, plus those that lifted on this frame.
+    /// Non-palm contacts: touching ones (thumbs included), plus those that lifted on this frame.
     pub contacts: Vec<TrackedContact>,
-    /// Number of non-palm contacts touching (excludes `lifted`).
+    /// Touching fingers: `fingers()`, the touching non-palm contacts that are not thumbs. A
+    /// resting or pinch thumb is not a finger, so a three-finger drag with a thumb on the pad
+    /// reads as three.
     pub count: u8,
-    /// True when the set of touching non-palm ids differs from the previous frame.
+    /// True when the set of touching fingers differs from the previous frame.
     pub ids_changed: bool,
     /// Largest finger count of the current touch session. Kept after the last finger lifts
     /// (so the release frame still reports the gesture's count) and restarted when a new
     /// touch begins from zero fingers (reference "originalFingersCount").
     pub session_max_count: u8,
-    /// Mean position of touching non-palm contacts, mm.
+    /// Mean position of the fingers, mm.
     pub centroid: Vec2,
-    /// Mean displacement since last frame of the touching non-palm contacts that were also
-    /// touching last frame. Zero when there are none; landing or lifting fingers do not move it.
+    /// Mean displacement since last frame of the fingers that were also touching last frame.
+    /// Zero when there are none; landing or lifting fingers do not move it.
     pub centroid_delta: Vec2,
-    /// Mean distance of touching non-palm contacts to the centroid, mm.
+    /// Mean distance of the fingers to the centroid, mm.
     pub spread_mm: f32,
     pub button: bool,
+    /// A latched resting thumb that may still be promoted is touching. Its role is not settled:
+    /// if it moves with the fingers it becomes one. Recognizers that would commit on the finger
+    /// count without it (three-finger drag) must first see the hand move jointly while it stays
+    /// put (review SEM-01).
+    pub thumb_pending: bool,
+    /// A resting thumb was promoted to a finger on this frame (review SEM-04). The only reason a
+    /// settled contact joins the fingers; recognizers re-anchor on it instead of cancelling.
+    pub thumb_promoted: bool,
+    /// A new touch began on this frame: fingers arrived from zero, or a hand landed around a
+    /// contact that was the only finger and is now latched as a resting thumb.
+    /// `session_max_count` restarts on the same frame. Recognizers that time a touch from its
+    /// first finger restart on it.
+    pub new_touch: bool,
 }
 
 impl TouchState {
+    /// Every touching non-palm contact, thumbs included.
     pub fn touching(&self) -> impl Iterator<Item = &TrackedContact> {
         self.contacts.iter().filter(|c| !c.lifted)
     }
 
-    /// Longest per-finger displacement since last frame among settled contacts
+    /// The touching contacts that are fingers: not palms (already excluded) and not thumbs.
+    /// `count`, `centroid`, `spread_mm` and `ids_changed` describe exactly this set. Finger-count
+    /// recognizers must use it instead of `touching()`. A thumb stays visible as a
+    /// `ContactClass::Thumb` contact for recognizers that use it, such as `ThumbPinch`.
+    pub fn fingers(&self) -> impl Iterator<Item = &TrackedContact> {
+        self.touching().filter(|c| c.class != ContactClass::Thumb)
+    }
+
+    /// Longest per-finger displacement since last frame among settled fingers
     /// (reference `DistanceManager.GetLongestDist2D`).
     pub fn longest_settled_delta(&self) -> Vec2 {
-        self.touching()
+        self.fingers()
             .filter(|c| c.settled)
             .map(|c| c.pos - c.prev_pos)
             .fold(Vec2::ZERO, |best, d| {
@@ -89,6 +128,19 @@ impl TouchState {
     }
 }
 
+/// Thumb decision for one contact lifetime. Each transition happens at most once, so the class
+/// never flips back and forth from frame to frame (GESTURE_ENGINE.md §3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Thumbness {
+    /// No decision yet. The contact counts as a finger.
+    Open,
+    /// Latched thumb. `promotable` resting thumbs may still become fingers once they move
+    /// with the other fingers. A pinch thumb moving against them is never promoted.
+    Thumb { promotable: bool },
+    /// Promoted to a finger. Permanent for this lifetime.
+    Finger,
+}
+
 /// Tracker-internal bookkeeping around a `TrackedContact`. Palms stay in the tracker so
 /// that their lift and re-confidence are seen, but they never reach `TouchState`.
 #[derive(Debug, Clone, Copy)]
@@ -96,8 +148,15 @@ struct Slot {
     c: TrackedContact,
     /// Reported in the current frame. Slots still unset after pass 1 vanished without a lift.
     seen: bool,
-    /// Counted as a touching finger at the end of the previous frame.
-    was_counted: bool,
+    /// Touching (non-palm, not lifted) at the end of the previous frame.
+    was_touching: bool,
+    /// Touching finger at the end of the previous frame.
+    was_finger: bool,
+    /// Thumb latch. Reset whenever the contact starts a new lifetime, and when a hand joins
+    /// the contact while it was alone (`alone`).
+    thumb: Thumbness,
+    /// The only touching contact at the end of the previous frame.
+    alone: bool,
 }
 
 /// Folds frames into per-contact state. Scratch space is reserved in `new`, so `update`
@@ -139,9 +198,12 @@ impl ContactTracker {
     ///   reported size exceeds 15 mm. Palms are tracked but not counted.
     /// - A palm that turns into a finger starts a new lifetime at its current position, so the
     ///   jump is not treated as motion and the settle quarantine applies again.
-    /// - Thumb: the lowest non-palm contact inside `thumb_zone_mm` of the bottom edge is a
-    ///   thumb when there are at least four non-palm contacts, or at least three and it moves
-    ///   against the mean motion of the others.
+    /// - Thumb: latched per contact lifetime, never re-decided per frame. A lowest contact in
+    ///   `thumb_zone_mm` of the bottom edge becomes a resting thumb if it lands (within
+    ///   `finger_settle`) with two or more other fingers and `THUMB_MIN_GAP_MM` below them. It
+    ///   is promoted to a finger for good once it moves `promote_threshold_mm` with the others
+    ///   (at most `THUMB_PROMOTE_MM`, and at most half of `drag_start_mm`). A pinch thumb,
+    ///   moving against the others, is never promoted.
     /// - A contact that is reported with `Phase::Up`, or that vanishes without one, lifts. It
     ///   stays in `contacts` (flagged `lifted`) for one frame.
     /// - Duplicate ids within a frame: the first wins. Non-finite or out-of-range positions hold
@@ -185,7 +247,10 @@ impl ContactTracker {
                     let s = &mut self.slots[i];
                     s.seen = true;
                     s.c.class = class;
-                    let reanchor = !palm && !s.was_counted;
+                    let reanchor = !palm && !s.was_touching;
+                    if reanchor {
+                        s.thumb = Thumbness::Open;
+                    }
                     let p = pos.unwrap_or(s.c.pos);
                     fold(&mut s.c, reanchor, p, t, dt_ms);
                     if lifting {
@@ -211,7 +276,10 @@ impl ContactTracker {
                             lifted: false,
                         },
                         seen: true,
-                        was_counted: false,
+                        was_touching: false,
+                        was_finger: false,
+                        alone: false,
+                        thumb: Thumbness::Open,
                     });
                 }
             }
@@ -226,9 +294,21 @@ impl ContactTracker {
         }
 
         // Pass 3: thumb classification from this frame's velocities.
-        classify_thumb(&mut self.slots, cfg);
+        let latched_before = self
+            .slots
+            .iter()
+            .filter(|s| matches!(s.thumb, Thumbness::Thumb { .. }) && s.was_finger)
+            .count();
+        let promoted = classify_thumb(&mut self.slots, cfg);
+        let relatched = self
+            .slots
+            .iter()
+            .filter(|s| matches!(s.thumb, Thumbness::Thumb { .. }) && s.was_finger)
+            .count()
+            > latched_before;
 
-        // Pass 4: snapshot.
+        // Pass 4: snapshot. Palms stay out. Thumbs stay in `contacts` but are not fingers, so
+        // the finger fields below skip them.
         let Self {
             slots, snapshot, ..
         } = self;
@@ -240,22 +320,23 @@ impl ContactTracker {
         let mut common = 0usize;
         let mut delta_sum = Vec2::ZERO;
         for s in slots.iter_mut() {
-            let counted = is_counted(&s.c);
             if s.c.class != ContactClass::Palm {
                 snapshot.contacts.push(s.c);
             }
-            if counted != s.was_counted {
+            let finger = is_finger(&s.c);
+            if finger != s.was_finger {
                 changed = true;
             }
-            if counted {
+            if finger {
                 count += 1;
                 sum += s.c.pos;
-                if s.was_counted {
+                if s.was_finger {
                     common += 1;
                     delta_sum += s.c.pos - s.c.prev_pos;
                 }
             }
-            s.was_counted = counted;
+            s.was_finger = finger;
+            s.was_touching = is_touching(&s.c);
         }
 
         let count_u8 = u8::try_from(count).unwrap_or(u8::MAX);
@@ -264,19 +345,26 @@ impl ContactTracker {
         snapshot.button = frame.button;
         snapshot.count = count_u8;
         snapshot.ids_changed = changed;
+        snapshot.thumb_promoted = promoted;
+        snapshot.thumb_pending = thumb_pending(slots);
         snapshot.centroid = Vec2::ZERO;
         snapshot.centroid_delta = Vec2::ZERO;
         snapshot.spread_mm = 0.0;
+        snapshot.new_touch = false;
         if count > 0 {
             let n = count as f32;
             snapshot.centroid = sum.scale(1.0 / n);
             snapshot.spread_mm = slots
                 .iter()
-                .filter(|s| is_counted(&s.c))
+                .filter(|s| is_finger(&s.c))
                 .map(|s| s.c.pos.dist(snapshot.centroid))
                 .sum::<f32>()
                 / n;
-            snapshot.session_max_count = if prev_count == 0 {
+            // A new touch: from zero fingers, or a hand landing around a contact that was the
+            // only finger and has just been latched as a resting thumb (no finger carried over).
+            let fresh = prev_count == 0 || (common == 0 && relatched);
+            snapshot.new_touch = fresh;
+            snapshot.session_max_count = if fresh {
                 count_u8
             } else {
                 snapshot.session_max_count.max(count_u8)
@@ -300,9 +388,14 @@ impl ContactTracker {
     }
 }
 
-/// A touching contact that counts toward finger totals.
-fn is_counted(c: &TrackedContact) -> bool {
+/// A touching non-palm contact: a finger or a thumb.
+fn is_touching(c: &TrackedContact) -> bool {
     !c.lifted && c.class != ContactClass::Palm
+}
+
+/// A touching contact that counts toward finger totals: touching and not a thumb.
+fn is_finger(c: &TrackedContact) -> bool {
+    is_touching(c) && c.class == ContactClass::Finger
 }
 
 /// Folds one observation into a contact. `reanchor` starts a new lifetime at `pos`.
@@ -326,12 +419,68 @@ fn fold(c: &mut TrackedContact, reanchor: bool, pos: Vec2, t: Micros, dt_ms: f32
     }
 }
 
-fn classify_thumb(slots: &mut [Slot], cfg: &EngineConfig) {
+/// Touching non-thumb contacts other than one candidate: their count, the sum of their
+/// displacement since landing, and the largest (lowest on the pad) y among them.
+struct OtherFingers {
+    n: usize,
+    disp_sum: Vec2,
+    max_y: f32,
+    /// None of them has settled: they are landing now.
+    all_unsettled: bool,
+}
+
+fn other_fingers(slots: &[Slot], skip: usize) -> OtherFingers {
+    let mut o = OtherFingers {
+        n: 0,
+        disp_sum: Vec2::ZERO,
+        max_y: f32::NEG_INFINITY,
+        all_unsettled: true,
+    };
+    for (j, s) in slots.iter().enumerate() {
+        let fingerlike = !matches!(s.thumb, Thumbness::Thumb { .. });
+        if j == skip || !is_touching(&s.c) || !fingerlike {
+            continue;
+        }
+        o.n += 1;
+        o.disp_sum += s.c.pos - s.c.start_pos;
+        o.max_y = o.max_y.max(s.c.pos.y);
+        o.all_unsettled &= !s.c.settled;
+    }
+    o
+}
+
+/// True when `pos` is inside the band of `thumb_zone_mm` above the bottom edge.
+fn in_thumb_zone(cfg: &EngineConfig, pos: Vec2) -> bool {
+    // Distance from the bottom edge (y grows downward).
+    cfg.pad_size_mm.y - pos.y <= cfg.thumb_zone_mm
+}
+
+/// Promotion threshold for a resting thumb, mm of net displacement. The lower of
+/// `THUMB_PROMOTE_MM` and `PROMOTE_DRAG_START_FRACTION * drag_start_mm`. Every value is below
+/// `drag_start_mm`. That alone does not stop a drag from beginning before promotion when the
+/// fingers move unevenly (review SEM-01), so the drag recognizer also waits, while a thumb is
+/// pending, until every finger has moved this far and the thumb has stayed behind. A non-finite `drag_start_mm` falls back to `THUMB_PROMOTE_MM` (`f32::min` ignores NaN).
+pub(crate) fn promote_threshold_mm(cfg: &EngineConfig) -> f32 {
+    THUMB_PROMOTE_MM.min(PROMOTE_DRAG_START_FRACTION * cfg.drag_start_mm)
+}
+
+/// Latches or promotes thumbs for this frame. Each contact lifetime is decided at most once per
+/// transition (see `Thumbness`), so the class is stable from frame to frame.
+///
+/// - Landing: an unsettled lowest contact in the thumb zone becomes a resting thumb when at
+///   least `RESTING_THUMB_MIN_OTHERS` other fingers touch and it sits `THUMB_MIN_GAP_MM` below
+///   the lowest of them.
+/// - Pinch: an open lowest contact in the zone that moves against the others at pinch speed is
+///   a thumb that is never promoted (`PINCH_THUMB_MIN_COUNT` touching contacts).
+/// - Promotion: a resting thumb whose net displacement from landing exceeds
+///   `promote_threshold_mm` becomes a finger when the other fingers have moved with it. Moving
+///   against them keeps it a pinch thumb. Jitter never promotes.
+fn classify_thumb(slots: &mut [Slot], cfg: &EngineConfig) -> bool {
     let mut count = 0usize;
     let mut lowest: Option<usize> = None;
     let mut velocity_sum = Vec2::ZERO;
     for (i, s) in slots.iter().enumerate() {
-        if !is_counted(&s.c) {
+        if !is_touching(&s.c) {
             continue;
         }
         count += 1;
@@ -341,29 +490,88 @@ fn classify_thumb(slots: &mut [Slot], cfg: &EngineConfig) {
             _ => lowest = Some(i),
         }
     }
-    let Some(i) = lowest else { return };
-    let Ok(count) = u8::try_from(count) else {
-        return;
-    };
-    if count < PINCH_THUMB_MIN_COUNT {
-        return;
+    let promote_mm = promote_threshold_mm(cfg);
+    if count > 1 {
+        // A contact that was alone on the pad starts the next touch undecided: a thumb that
+        // rested (or was promoted, or pinched) in the last gesture is judged again on the frame
+        // a hand joins it. While it is alone its class stays, so a resting thumb left behind
+        // is not a finger and the touch it rested in ends when the fingers lift.
+        for s in slots.iter_mut() {
+            if s.alone && is_touching(&s.c) {
+                s.thumb = Thumbness::Open;
+            }
+        }
     }
-    let cand = slots[i].c;
-    // Distance from the bottom edge (y grows downward).
-    if cfg.pad_size_mm.y - cand.pos.y > cfg.thumb_zone_mm {
-        return;
+    if let (Some(i), Ok(count)) = (lowest, u8::try_from(count)) {
+        if slots[i].thumb == Thumbness::Open && in_thumb_zone(cfg, slots[i].c.pos) {
+            let cand = slots[i].c;
+            let others = other_fingers(slots, i);
+            // Landing together with the hand, or already resting when the hand lands (thumb
+            // first, review SEM-02): a still contact that was there before every other finger.
+            let resting = !cand.settled
+                || (others.all_unsettled && (cand.pos - cand.start_pos).length() <= promote_mm);
+            if resting
+                && others.n >= RESTING_THUMB_MIN_OTHERS
+                && cand.pos.y - others.max_y >= THUMB_MIN_GAP_MM
+            {
+                slots[i].thumb = Thumbness::Thumb { promotable: true };
+            } else if count >= PINCH_THUMB_MIN_COUNT {
+                let others_v = (velocity_sum - cand.velocity).scale(1.0 / f32::from(count - 1));
+                let moving_against = cand.velocity.length() >= PINCH_MIN_SPEED
+                    && others_v.length() >= PINCH_MIN_SPEED
+                    && dot(cand.velocity, others_v) < 0.0;
+                if moving_against {
+                    slots[i].thumb = Thumbness::Thumb { promotable: false };
+                }
+            }
+        }
     }
-    let thumb = if count >= RESTING_THUMB_MIN_COUNT {
-        true
-    } else {
-        let others = (velocity_sum - cand.velocity).scale(1.0 / f32::from(count - 1));
-        cand.velocity.length() >= PINCH_MIN_SPEED
-            && others.length() >= PINCH_MIN_SPEED
-            && dot(cand.velocity, others) < 0.0
-    };
-    if thumb {
-        slots[i].c.class = ContactClass::Thumb;
+
+    let mut promoted = false;
+    for i in 0..slots.len() {
+        let s = slots[i];
+        if s.thumb != (Thumbness::Thumb { promotable: true }) || !is_touching(&s.c) {
+            continue;
+        }
+        let disp = s.c.pos - s.c.start_pos;
+        if disp.length() <= promote_mm {
+            continue;
+        }
+        let others = other_fingers(slots, i);
+        if others.n == 0 {
+            continue;
+        }
+        let others_disp = others.disp_sum.scale(1.0 / others.n as f32);
+        if others_disp.length() < promote_mm {
+            // The fingers have not moved enough to show which way the hand is going.
+            continue;
+        }
+        slots[i].thumb = if dot(disp, others_disp) > 0.0 {
+            promoted = true;
+            Thumbness::Finger
+        } else {
+            Thumbness::Thumb { promotable: false }
+        };
     }
+
+    for s in slots.iter_mut() {
+        s.alone = count == 1 && is_touching(&s.c);
+        if s.c.class != ContactClass::Palm {
+            s.c.class = if matches!(s.thumb, Thumbness::Thumb { .. }) {
+                ContactClass::Thumb
+            } else {
+                ContactClass::Finger
+            };
+        }
+    }
+    promoted
+}
+
+/// A promotable resting thumb is touching.
+fn thumb_pending(slots: &[Slot]) -> bool {
+    slots
+        .iter()
+        .any(|s| s.thumb == (Thumbness::Thumb { promotable: true }) && is_touching(&s.c))
 }
 
 fn dot(a: Vec2, b: Vec2) -> f32 {
@@ -728,11 +936,99 @@ mod tests {
             ),
             &cfg,
         );
-        assert_eq!(s.count, 4);
+        assert_eq!(s.count, 3, "the resting thumb is not a finger");
         assert_eq!(find(s, 4).class, ContactClass::Thumb);
         for id in 1..=3 {
             assert_eq!(find(s, id).class, ContactClass::Finger);
         }
+    }
+
+    #[test]
+    fn resting_thumb_is_excluded_from_fingers_but_still_touching() {
+        let cfg = cfg();
+        let mut tr = ContactTracker::new();
+        let s = tr.update(
+            &frame(
+                0,
+                &[
+                    down(1, 10.0, 20.0),
+                    down(2, 30.0, 30.0),
+                    down(3, 50.0, 40.0),
+                    down(4, 70.0, 60.0),
+                ],
+            ),
+            &cfg,
+        );
+        assert_eq!(s.count, 3);
+        assert_eq!(s.touching().count(), 4, "the thumb still touches the pad");
+        assert_eq!(s.fingers().count(), 3);
+        assert!(s.fingers().all(|c| c.class == ContactClass::Finger));
+        assert_eq!(find(s, 4).class, ContactClass::Thumb);
+    }
+
+    #[test]
+    fn thumb_landing_on_three_fingers_keeps_origin_and_finger_ids() {
+        let cfg = cfg();
+        let mut tr = ContactTracker::new();
+        let three = [
+            down(1, 10.0, 20.0),
+            down(2, 30.0, 30.0),
+            down(3, 50.0, 40.0),
+        ];
+        let s = tr.update(&frame(0, &three), &cfg);
+        assert_eq!(s.session_max_count, 3);
+        let s = tr.update(
+            &frame(
+                8,
+                &[
+                    mv(1, 10.0, 20.0),
+                    mv(2, 30.0, 30.0),
+                    mv(3, 50.0, 40.0),
+                    down(4, 70.0, 60.0),
+                ],
+            ),
+            &cfg,
+        );
+        assert_eq!(s.count, 3, "a thumb does not make a fourth finger");
+        assert_eq!(s.session_max_count, 3, "the origin stays three");
+        assert!(
+            !s.ids_changed,
+            "the thumb is not a finger membership change"
+        );
+    }
+
+    #[test]
+    fn thumb_does_not_move_the_finger_centroid_or_delta() {
+        let cfg = cfg();
+        let mut tr = ContactTracker::new();
+        tr.update(
+            &frame(
+                0,
+                &[
+                    down(1, 10.0, 20.0),
+                    down(2, 30.0, 30.0),
+                    down(3, 50.0, 40.0),
+                    down(4, 70.0, 60.0),
+                ],
+            ),
+            &cfg,
+        );
+        // Fingers rest; the thumb wobbles 1 mm per frame.
+        let s = tr.update(
+            &frame(
+                8,
+                &[
+                    mv(1, 10.0, 20.0),
+                    mv(2, 30.0, 30.0),
+                    mv(3, 50.0, 40.0),
+                    mv(4, 71.0, 60.0),
+                ],
+            ),
+            &cfg,
+        );
+        approx_v(s.centroid, Vec2::new(30.0, 30.0));
+        approx_v(s.centroid_delta, Vec2::ZERO);
+        assert!(!s.ids_changed);
     }
 
     #[test]
@@ -756,16 +1052,17 @@ mod tests {
     }
 
     #[test]
-    fn three_resting_contacts_do_not_make_a_thumb() {
+    fn three_contacts_level_at_the_bottom_are_fingers() {
         let cfg = cfg();
         let mut tr = ContactTracker::new();
+        // The lowest is 13 mm from the bottom edge (in the zone) but only 6 mm below the next.
         let s = tr.update(
             &frame(
                 0,
                 &[
                     down(1, 10.0, 20.0),
-                    down(2, 30.0, 30.0),
-                    down(3, 50.0, 60.0),
+                    down(2, 30.0, 46.0),
+                    down(3, 50.0, 52.0),
                 ],
             ),
             &cfg,
@@ -831,9 +1128,485 @@ mod tests {
     }
 
     #[test]
-    fn three_contacts_with_still_thumb_are_not_pinch_thumb() {
+    fn still_lowest_contact_with_two_fingers_is_a_resting_thumb() {
+        // The fingers move up; the lowest rests. It is a thumb, not a pinch, and it never moves.
         let s = run_three(Vec2::ZERO, Vec2::new(0.0, -0.5), 10);
+        assert_eq!(find(&s, 3).class, ContactClass::Thumb);
+        assert_eq!(find(&s, 1).class, ContactClass::Finger);
+        assert_eq!(find(&s, 2).class, ContactClass::Finger);
+        assert_eq!(s.count, 2);
+    }
+
+    /// Four contacts: three fingers at (10,20), (30,30), (50,40) and a lowest at `thumb`.
+    fn quad_downs(thumb: (f32, f32)) -> [Contact; 4] {
+        [
+            down(1, 10.0, 20.0),
+            down(2, 30.0, 30.0),
+            down(3, 50.0, 40.0),
+            down(4, thumb.0, thumb.1),
+        ]
+    }
+
+    #[test]
+    fn four_fingers_landing_level_inside_the_zone_are_all_fingers() {
+        let cfg = cfg();
+        let mut tr = ContactTracker::new();
+        // The lowest is 13 mm from the bottom (in the zone) but only 2 mm below the next one.
+        let s = tr.update(
+            &frame(
+                0,
+                &[
+                    down(1, 10.0, 30.0),
+                    down(2, 30.0, 40.0),
+                    down(3, 50.0, 50.0),
+                    down(4, 70.0, 52.0),
+                ],
+            ),
+            &cfg,
+        );
+        assert_eq!(s.count, 4, "a level fourth finger is a finger");
         assert!(s.contacts.iter().all(|c| c.class == ContactClass::Finger));
+    }
+
+    #[test]
+    fn gap_of_exactly_thumb_min_gap_is_a_thumb() {
+        let cfg = cfg();
+        let mut tr = ContactTracker::new();
+        // The lowest is exactly THUMB_MIN_GAP_MM (10 mm) below the lowest of the others.
+        let s = tr.update(&frame(0, &quad_downs((70.0, 60.0))), &cfg);
+        assert_eq!(find(s, 4).class, ContactClass::Thumb);
+        assert_eq!(s.count, 3);
+    }
+
+    #[test]
+    fn resting_thumb_needs_at_least_two_other_fingers() {
+        let cfg = cfg();
+        let mut tr = ContactTracker::new();
+        // One other finger, 40 mm above the lowest contact, which sits in the zone.
+        let s = tr.update(&frame(0, &[down(1, 10.0, 20.0), down(2, 70.0, 60.0)]), &cfg);
+        assert_eq!(s.count, 2);
+        assert!(s.contacts.iter().all(|c| c.class == ContactClass::Finger));
+    }
+
+    #[test]
+    fn thumb_resting_before_the_hand_lands_is_latched() {
+        // Review SEM-02: the thumb lands alone and settles (40 ms) before three fingers land
+        // above it. It is still, and every other finger is landing now: a resting thumb.
+        let cfg = cfg();
+        let mut tr = ContactTracker::new();
+        tr.update(&frame(0, &[down(4, 70.0, 60.0)]), &cfg);
+        tr.update(&frame(40, &[mv(4, 70.0, 60.0)]), &cfg);
+        let s = tr.update(
+            &frame(
+                48,
+                &[
+                    mv(4, 70.0, 60.0),
+                    down(1, 10.0, 20.0),
+                    down(2, 30.0, 30.0),
+                    down(3, 50.0, 40.0),
+                ],
+            ),
+            &cfg,
+        );
+        assert_eq!(find(s, 4).class, ContactClass::Thumb);
+        assert_eq!(s.count, 3);
+        assert_eq!(s.session_max_count, 3, "the hand starts a new touch");
+        assert!(s.thumb_pending);
+    }
+
+    #[test]
+    fn settled_contact_that_moved_is_not_latched_when_the_hand_lands() {
+        // A finger that has been moving (pointer) is not a resting thumb when others land.
+        let cfg = cfg();
+        let mut tr = ContactTracker::new();
+        tr.update(&frame(0, &[down(4, 70.0, 60.0)]), &cfg);
+        tr.update(&frame(40, &[mv(4, 75.0, 60.0)]), &cfg);
+        let s = tr.update(
+            &frame(
+                48,
+                &[
+                    mv(4, 75.0, 60.0),
+                    down(1, 10.0, 20.0),
+                    down(2, 30.0, 30.0),
+                    down(3, 50.0, 40.0),
+                ],
+            ),
+            &cfg,
+        );
+        assert_eq!(find(s, 4).class, ContactClass::Finger);
+        assert_eq!(s.count, 4);
+    }
+
+    #[test]
+    fn thumb_lands_before_two_fingers_then_a_third() {
+        // Staggered 2 + 1 after a resting thumb: latched when the first two land.
+        let cfg = cfg();
+        let mut tr = ContactTracker::new();
+        tr.update(&frame(0, &[down(4, 70.0, 60.0)]), &cfg);
+        tr.update(&frame(48, &[mv(4, 70.0, 60.0)]), &cfg);
+        tr.update(
+            &frame(
+                56,
+                &[mv(4, 70.0, 60.0), down(1, 10.0, 20.0), down(2, 30.0, 30.0)],
+            ),
+            &cfg,
+        );
+        let s = tr.update(
+            &frame(
+                64,
+                &[
+                    mv(4, 70.0, 60.0),
+                    mv(1, 10.0, 20.0),
+                    mv(2, 30.0, 30.0),
+                    down(3, 50.0, 40.0),
+                ],
+            ),
+            &cfg,
+        );
+        assert_eq!(find(s, 4).class, ContactClass::Thumb);
+        assert_eq!(s.count, 3);
+        assert_eq!(s.session_max_count, 3);
+    }
+
+    #[test]
+    fn thumb_left_from_the_previous_touch_is_judged_again() {
+        // A touch with a resting thumb; the fingers lift, the thumb stays; a new
+        // three-finger hand lands above it. The thumb is judged again as the hand joins it, and
+        // the new touch latches it as a resting thumb.
+        let cfg = cfg();
+        let mut tr = ContactTracker::new();
+        tr.update(&frame(0, &[down(4, 70.0, 60.0)]), &cfg);
+        tr.update(&frame(48, &[mv(4, 70.0, 60.0)]), &cfg);
+        tr.update(
+            &frame(
+                56,
+                &[
+                    mv(4, 70.0, 60.0),
+                    down(1, 10.0, 20.0),
+                    down(2, 30.0, 30.0),
+                    down(3, 50.0, 40.0),
+                ],
+            ),
+            &cfg,
+        );
+        // The hand lifts.
+        tr.update(&frame(200, &[mv(4, 70.0, 60.0)]), &cfg);
+        let s = tr.update(&frame(300, &[mv(4, 70.0, 60.0)]), &cfg);
+        assert_eq!(
+            s.count, 0,
+            "the thumb left behind is not a finger: the touch has ended"
+        );
+        assert_eq!(find(s, 4).class, ContactClass::Thumb);
+        let s = tr.update(
+            &frame(
+                308,
+                &[
+                    mv(4, 70.0, 60.0),
+                    down(5, 10.0, 20.0),
+                    down(6, 30.0, 30.0),
+                    down(7, 50.0, 40.0),
+                ],
+            ),
+            &cfg,
+        );
+        assert_eq!(find(s, 4).class, ContactClass::Thumb);
+        assert_eq!(s.count, 3);
+        assert_eq!(s.session_max_count, 3, "a new touch, not the old session");
+    }
+
+    #[test]
+    fn thumb_left_behind_is_a_finger_when_one_finger_joins_it() {
+        // The thumb from the last touch is judged again when a contact joins it. One finger is
+        // not a hand to rest under, so both are fingers: a two-finger touch.
+        let cfg = cfg();
+        let mut tr = ContactTracker::new();
+        tr.update(&frame(0, &[down(4, 70.0, 60.0)]), &cfg);
+        tr.update(&frame(48, &[mv(4, 70.0, 60.0)]), &cfg);
+        let hand = [
+            mv(4, 70.0, 60.0),
+            down(1, 10.0, 20.0),
+            down(2, 30.0, 30.0),
+            down(3, 50.0, 40.0),
+        ];
+        let s = tr.update(&frame(56, &hand), &cfg);
+        assert_eq!(find(s, 4).class, ContactClass::Thumb);
+        let s = tr.update(&frame(200, &[mv(4, 70.0, 60.0)]), &cfg);
+        assert_eq!(s.count, 0);
+        let s = tr.update(&frame(300, &[mv(4, 70.0, 60.0), down(8, 30.0, 30.0)]), &cfg);
+        assert_eq!(find(s, 4).class, ContactClass::Finger);
+        assert_eq!(s.count, 2);
+        assert_eq!(s.session_max_count, 2);
+    }
+
+    #[test]
+    fn resting_thumb_is_a_finger_once_it_moves_with_the_others() {
+        let cfg = cfg();
+        let mut tr = ContactTracker::new();
+        let mut x = [10.0_f32, 30.0, 50.0, 70.0];
+        let y = [20.0_f32, 30.0, 40.0, 60.0];
+        let contacts_at = |x: &[f32; 4], phase_down: bool| -> Vec<Contact> {
+            (0..4)
+                .map(|i| {
+                    let id = i as u32 + 1;
+                    if phase_down {
+                        down(id, x[i], y[i])
+                    } else {
+                        mv(id, x[i], y[i])
+                    }
+                })
+                .collect()
+        };
+        tr.update(&frame(0, &contacts_at(&x, true)), &cfg);
+        // All four slide right together at 0.5 mm per report. Until the thumb crosses
+        // THUMB_PROMOTE_MM it counts as a thumb.
+        let mut promoted_at = None;
+        for k in 1..=6u64 {
+            for v in &mut x {
+                *v += 0.5;
+            }
+            let s = tr.update(&frame(k * 8, &contacts_at(&x, false)), &cfg);
+            if promoted_at.is_none() {
+                if find(s, 4).class == ContactClass::Finger {
+                    promoted_at = Some(k);
+                    assert!(s.ids_changed, "promotion is a membership change");
+                    assert_eq!(s.count, 4);
+                } else {
+                    assert_eq!(s.count, 3, "still a resting thumb at report {k}");
+                    assert!(!s.ids_changed);
+                }
+            }
+        }
+        assert!(
+            promoted_at.is_some(),
+            "the swipe promotes the fourth contact"
+        );
+    }
+
+    #[test]
+    fn promoted_contact_is_never_demoted_back_to_thumb() {
+        let cfg = cfg();
+        let mut tr = ContactTracker::new();
+        let mut x = [10.0_f32, 30.0, 50.0, 70.0];
+        let y = [20.0_f32, 30.0, 40.0, 60.0];
+        let at = |x: &[f32; 4]| -> Vec<Contact> {
+            (0..4).map(|i| mv(i as u32 + 1, x[i], y[i])).collect()
+        };
+        tr.update(&frame(0, &quad_downs((70.0, 60.0))), &cfg);
+        for k in 1..=6u64 {
+            for v in &mut x {
+                *v += 0.5;
+            }
+            tr.update(&frame(k * 8, &at(&x)), &cfg);
+        }
+        // Now the promoted contact returns to where it landed, and the others stay put.
+        let mut last = TouchState::default();
+        for k in 7..=12u64 {
+            // 73 mm after six 0.5 mm steps; back to the landing point (70 mm) by report 12.
+            x[3] = 73.0 - (k - 6) as f32 * 0.5;
+            last = tr.update(&frame(k * 8, &at(&x)), &cfg).clone();
+            assert_eq!(find(&last, 4).class, ContactClass::Finger, "report {k}");
+            assert_eq!(last.count, 4);
+            assert!(!last.ids_changed, "no membership change on the way back");
+        }
+        assert!(find(&last, 4).total_travel_mm > 0.0);
+    }
+
+    #[test]
+    fn thumb_jitter_below_promote_threshold_never_changes_membership() {
+        let cfg = cfg();
+        let mut tr = ContactTracker::new();
+        tr.update(&frame(0, &quad_downs((70.0, 60.0))), &cfg);
+        // The thumb wobbles 0.3 mm either side of its landing point for 100 reports. Its path
+        // length is large, its net displacement never exceeds the threshold.
+        let mut last = TouchState::default();
+        for i in 1..=100u64 {
+            let jitter = if i % 2 == 0 { 0.3 } else { -0.3 };
+            let s = tr.update(
+                &frame(
+                    i * 8,
+                    &[
+                        mv(1, 10.0, 20.0),
+                        mv(2, 30.0, 30.0),
+                        mv(3, 50.0, 40.0),
+                        mv(4, 70.0 + jitter, 60.0),
+                    ],
+                ),
+                &cfg,
+            );
+            assert!(!s.ids_changed, "jitter flickered membership at report {i}");
+            assert_eq!(s.count, 3);
+            last = s.clone();
+        }
+        let thumb = find(&last, 4);
+        assert_eq!(thumb.class, ContactClass::Thumb);
+        assert!(thumb.total_travel_mm > 10.0, "the path is long");
+    }
+
+    #[test]
+    fn pinch_thumb_moving_against_the_fingers_is_never_promoted() {
+        // The thumb moves up 10 mm while the fingers move down 10 mm: a pinch.
+        let s = run_three(Vec2::new(0.0, -0.5), Vec2::new(0.0, 0.5), 20);
+        assert_eq!(find(&s, 3).class, ContactClass::Thumb);
+        assert_eq!(s.count, 2);
+    }
+
+    #[test]
+    fn promotion_waits_until_the_fingers_move_too() {
+        let cfg = cfg();
+        let mut tr = ContactTracker::new();
+        tr.update(&frame(0, &quad_downs((70.0, 60.0))), &cfg);
+        // The thumb alone slides 2 mm while the fingers stay still: still a thumb.
+        let mut x4 = 70.0_f32;
+        for k in 1..=4u64 {
+            x4 += 0.5;
+            let s = tr.update(
+                &frame(
+                    k * 8,
+                    &[
+                        mv(1, 10.0, 20.0),
+                        mv(2, 30.0, 30.0),
+                        mv(3, 50.0, 40.0),
+                        mv(4, x4, 60.0),
+                    ],
+                ),
+                &cfg,
+            );
+            assert_eq!(find(s, 4).class, ContactClass::Thumb, "report {k}");
+        }
+        // Then the three fingers slide right with it, and the fourth is promoted.
+        let mut x = [10.0_f32, 30.0, 50.0];
+        let mut promoted = false;
+        for k in 5..=12u64 {
+            for v in &mut x {
+                *v += 0.5;
+            }
+            let s = tr.update(
+                &frame(
+                    k * 8,
+                    &[
+                        mv(1, x[0], 20.0),
+                        mv(2, x[1], 30.0),
+                        mv(3, x[2], 40.0),
+                        mv(4, x4, 60.0),
+                    ],
+                ),
+                &cfg,
+            );
+            promoted |= find(s, 4).class == ContactClass::Finger;
+        }
+        assert!(promoted, "a thumb that moves with the hand is promoted");
+    }
+
+    #[test]
+    fn thumb_latch_is_per_lifetime() {
+        let cfg = cfg();
+        let mut tr = ContactTracker::new();
+        tr.update(&frame(0, &quad_downs((70.0, 60.0))), &cfg);
+        tr.update(
+            &frame(
+                8,
+                &[
+                    up(4, 70.0, 60.0),
+                    mv(1, 10.0, 20.0),
+                    mv(2, 30.0, 30.0),
+                    mv(3, 50.0, 40.0),
+                ],
+            ),
+            &cfg,
+        );
+        // Contact id 4 lands again, level with the fingers: a new lifetime, not a thumb.
+        let s = tr.update(
+            &frame(
+                16,
+                &[
+                    mv(1, 10.0, 20.0),
+                    mv(2, 30.0, 30.0),
+                    mv(3, 50.0, 40.0),
+                    down(4, 70.0, 40.0),
+                ],
+            ),
+            &cfg,
+        );
+        assert_eq!(find(s, 4).class, ContactClass::Finger);
+        assert_eq!(s.count, 4);
+    }
+
+    #[test]
+    fn promote_threshold_is_below_drag_start_across_the_configurable_range() {
+        // mp-config clamps `dragging.start_distance_mm` to 0.5..=10.0. Every step of that range
+        // (0.05 mm apart, endpoints included) must keep the invariant, and must survive
+        // `normalize` unchanged so it is a value a user can actually set.
+        for i in 10..=200u32 {
+            let start = i as f32 / 20.0;
+            let mut s = Settings::default();
+            s.dragging.start_distance_mm = start;
+            mp_config::normalize(&mut s);
+            assert_eq!(
+                s.dragging.start_distance_mm, start,
+                "{start} mm is configurable"
+            );
+
+            let mut c = cfg();
+            c.drag_start_mm = s.dragging.start_distance_mm;
+            let promote = promote_threshold_mm(&c);
+            assert!(
+                promote <= PROMOTE_DRAG_START_FRACTION * start,
+                "drag start {start} mm: promotion at {promote} mm is not half of it"
+            );
+            assert!(
+                promote < start,
+                "drag start {start} mm: a four-finger swipe must promote its fourth contact \
+                 before a three-finger drag arms"
+            );
+        }
+    }
+
+    #[test]
+    fn promote_threshold_is_the_ceiling_at_the_default_drag_start() {
+        assert_eq!(promote_threshold_mm(&cfg()), THUMB_PROMOTE_MM);
+    }
+
+    #[test]
+    fn non_finite_drag_start_keeps_the_promote_ceiling() {
+        let mut c = cfg();
+        for bad in [f32::NAN, f32::INFINITY] {
+            c.drag_start_mm = bad;
+            assert_eq!(
+                promote_threshold_mm(&c),
+                THUMB_PROMOTE_MM,
+                "drag start {bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn small_drag_start_promotes_a_resting_thumb_before_a_drag_could_arm() {
+        let mut c = cfg();
+        c.drag_start_mm = 0.5;
+        let mut tr = ContactTracker::new();
+        tr.update(&frame(0, &quad_downs((70.0, 60.0))), &c);
+        // All four slide right 0.3 mm per report. A three-finger drag arms at 0.5 mm of travel,
+        // so the fourth contact must be a finger by then. At 0.3 mm it is past the 0.25 mm
+        // threshold for a 0.5 mm drag start, but still short of the 1 mm ceiling.
+        let mut x = [10.0_f32, 30.0, 50.0, 70.0];
+        for v in &mut x {
+            *v += 0.3;
+        }
+        let s = tr.update(
+            &frame(
+                8,
+                &[
+                    mv(1, x[0], 20.0),
+                    mv(2, x[1], 30.0),
+                    mv(3, x[2], 40.0),
+                    mv(4, x[3], 60.0),
+                ],
+            ),
+            &c,
+        );
+        assert_eq!(find(s, 4).class, ContactClass::Finger);
+        assert_eq!(s.count, 4);
+        assert!(s.ids_changed, "promotion is a membership change");
     }
 
     #[test]
@@ -921,7 +1694,7 @@ mod tests {
         let s = tr.update(
             &frame(
                 16,
-                &[mv(1, 14.0, 10.0), mv(2, 24.0, 10.0), down(3, 80.0, 50.0)],
+                &[mv(1, 14.0, 10.0), mv(2, 24.0, 10.0), down(3, 80.0, 30.0)],
             ),
             &cfg,
         );
@@ -930,7 +1703,7 @@ mod tests {
         let s = tr.update(
             &frame(
                 24,
-                &[up(1, 14.0, 10.0), mv(2, 26.0, 10.0), mv(3, 80.0, 50.0)],
+                &[up(1, 14.0, 10.0), mv(2, 26.0, 10.0), mv(3, 80.0, 30.0)],
             ),
             &cfg,
         );
@@ -1189,7 +1962,7 @@ mod tests {
             ),
             &cfg,
         );
-        assert_eq!(s.count, 4);
+        assert_eq!(s.count, 3, "the thumb is not a finger");
         assert_eq!(
             find(s, 4).class,
             ContactClass::Thumb,
@@ -1198,7 +1971,7 @@ mod tests {
     }
 
     #[test]
-    fn thumb_class_is_recomputed_every_frame() {
+    fn thumb_latch_survives_a_finger_lifting() {
         let cfg = cfg();
         let mut tr = ContactTracker::new();
         tr.update(
@@ -1230,7 +2003,8 @@ mod tests {
             ContactClass::Thumb,
             "four contacts: resting thumb"
         );
-        // Finger 3 lifts. Three contacts remain and the still lowest one does not qualify.
+        // Finger 3 lifts. The latch holds: the thumb does not become a finger, and the two
+        // remaining fingers are the whole count.
         let s = tr.update(
             &frame(
                 16,
@@ -1243,8 +2017,8 @@ mod tests {
             ),
             &cfg,
         );
-        assert_eq!(s.count, 3);
-        assert_eq!(find(s, 4).class, ContactClass::Finger);
+        assert_eq!(s.count, 2);
+        assert_eq!(find(s, 4).class, ContactClass::Thumb);
     }
 
     #[test]

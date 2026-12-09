@@ -3,8 +3,15 @@
 
 #![warn(missing_docs)]
 
+pub mod connection;
 pub mod framing;
 pub mod protocol;
 
-pub use framing::{read_message, write_message, FrameError, MAX_MESSAGE_BYTES};
+pub use connection::{
+    read_loop, Classify, ConnectionPolicy, Handshake, Reason, Verdict, Watchdog,
+    HANDSHAKE_DEADLINE, HANDSHAKE_INVALID_BUDGET, MAX_CONSECUTIVE_ERRORS,
+};
+pub use framing::{
+    read_message, write_message, DecodeErrorPolicy, FrameError, ReadAction, MAX_MESSAGE_BYTES,
+};
 pub use protocol::*;

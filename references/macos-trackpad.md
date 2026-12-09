@@ -61,8 +61,10 @@ or without inertia, and "ignore built-in trackpad when mouse or wireless trackpa
 - Enabling three finger drag moves Mission Control, App Exposé and space switching to four
   fingers, which MacPadify's conflict resolver does too.
 - **VERIFY** on a Mac before tuning: the exact drop delay after lifting, whether one or two
-  remaining fingers keep the drag alive, and how far the fingers move before pickup. Record the
-  observations here; `dragging.release_delay_ms`, `dragging.continue_with_two_fingers` and
+  remaining fingers keep the drag alive, how far and how fast the fingers must move before pickup,
+  and whether resting fingers that creep ever pick up an item. MacPadify requires `start_distance_mm`
+  within any rolling 1 s span (`GESTURE_ENGINE.md` §4.1, `ARM_WINDOW`). That window is our choice, not a
+  documented macOS value. Record the observations here; `dragging.release_delay_ms`, `dragging.continue_with_two_fingers` and
   `dragging.start_distance_mm` should be calibrated against them.
 
 ## 4. Scrolling feel

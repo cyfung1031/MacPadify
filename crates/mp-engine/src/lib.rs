@@ -82,7 +82,7 @@ impl Engine {
         self.clock
     }
 
-    /// Device lost / engine paused: end everything and release held buttons.
+    /// Device lost / engine paused: cancel everything and release held buttons.
     pub fn reset(&mut self, now: Micros, out: &mut Vec<GestureEvent>) {
         let now = self.advance(now);
         self.arbiter.cancel_owner(now, out);

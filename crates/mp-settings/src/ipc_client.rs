@@ -3,7 +3,9 @@
 use std::time::Duration;
 
 use crossbeam_channel::{unbounded, Receiver, Sender};
-use mp_ipc::{read_message, write_message, AgentToUi, UiToAgent, PROTOCOL_VERSION};
+use mp_ipc::{
+    read_loop, write_message, AgentToUi, UiToAgent, Watchdog, HANDSHAKE_DEADLINE, PROTOCOL_VERSION,
+};
 use mp_platform::ipc::{connect, endpoint_name, Stream};
 
 // Wraps `AgentToUi` unboxed: frames arrive per frame and boxing would allocate on every one.
@@ -44,6 +46,19 @@ fn session(stream: Box<dyn Stream>, rx: &Receiver<UiToAgent>, on_incoming: &impl
         }
     };
     let mut reader = stream;
+    // An agent that does not answer the Hello in time is treated as gone (review IPC-04).
+    let watchdog = match reader.try_clone_box().and_then(|shutter| {
+        Watchdog::arm(HANDSHAKE_DEADLINE, move || {
+            log::warn!("agent did not answer the Hello within the deadline");
+            let _ = shutter.shutdown();
+        })
+    }) {
+        Ok(w) => w,
+        Err(e) => {
+            log::warn!("ipc watchdog failed: {e}");
+            return;
+        }
+    };
     if write_message(
         &mut writer,
         &UiToAgent::Hello {
@@ -54,28 +69,33 @@ fn session(stream: Box<dyn Stream>, rx: &Receiver<UiToAgent>, on_incoming: &impl
     {
         return;
     }
-    // Writer: drain outgoing messages until the reader below sees the connection close.
+    // Writer: drain outgoing messages until the reader below sees the connection close. A failed
+    // write shuts the stream down, so the reader ends too.
     let rx = rx.clone();
     let (stop_tx, stop_rx) = unbounded::<()>();
-    let writer_thread = std::thread::spawn(move || loop {
-        crossbeam_channel::select! {
-            recv(rx) -> msg => match msg {
-                Ok(msg) => if write_message(&mut writer, &msg).is_err() { break },
-                Err(_) => break,
-            },
-            recv(stop_rx) -> _ => break,
-        }
-    });
-    loop {
-        match read_message::<AgentToUi>(&mut reader) {
-            Ok(Some(msg)) => on_incoming(Incoming::Message(msg)),
-            Ok(None) => break,
-            Err(e) => {
-                log::warn!("ipc read failed: {e}");
-                break;
+    let writer_thread = std::thread::spawn(move || {
+        loop {
+            crossbeam_channel::select! {
+                recv(rx) -> msg => match msg {
+                    Ok(msg) => if write_message(&mut writer, &msg).is_err() { break },
+                    Err(_) => break,
+                },
+                recv(stop_rx) -> _ => break,
             }
         }
-    }
+        let _ = writer.shutdown();
+    });
+    let reason = read_loop::<AgentToUi>(
+        &mut reader,
+        |msg| {
+            on_incoming(Incoming::Message(msg));
+            true
+        },
+        || watchdog.disarm(),
+        |e, n| log::warn!("ipc read skipped an invalid message ({e}); occurrence {n} of its kind"),
+    );
+    log::debug!("agent connection ended: {reason:?}");
+    let _ = reader.shutdown();
     let _ = stop_tx.send(());
     let _ = writer_thread.join();
 }

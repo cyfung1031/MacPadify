@@ -6,8 +6,14 @@
 //!   count later differs from 3, or the origin exceeds 3, the touch is `Failed` until all fingers lift.
 //! - Arming travel is the longest per-finger *net* displacement from the position each finger had
 //!   when arming began (its anchor). Net displacement is frame-rate independent and bounded for
-//!   zero-mean sensor noise, so resting jitter cannot start a drag. A slow, steady start still
-//!   accumulates. Anchors are reset when the contact ids change.
+//!   zero-mean sensor noise, so resting jitter cannot start a drag. Anchors are reset when the
+//!   finger ids change.
+//! - Arming travel must reach `drag_start_mm` within a rolling `ARM_WINDOW`: it is measured from
+//!   finger positions sampled every `ARM_SAMPLE_STEP` over the last window, so it does not depend
+//!   on when arming began (review SEM-03). Resting fingers that creep over seconds never
+//!   accumulate a start, while a deliberate start does, whenever it happens.
+//! - Thumbs are not fingers. A resting thumb neither changes the origin nor blocks arming or
+//!   dragging, and its motion never moves the cursor (`TouchState::fingers`).
 //! - A 4th finger during `Dragging` enters `Releasing` like any other origin≠3 case (spec §4.1),
 //!   not an immediate end. `accepts_count` is true while the drag owns the touch, so the arbiter
 //!   hands every count to this state machine. `Releasing` cannot resume because the origin stays above 3.
@@ -34,19 +40,122 @@ use mp_core::{Micros, Vec2};
 use super::{Proposal, Recognizer, RecognizerId};
 use crate::config::EngineConfig;
 use crate::event::{EventBuf, GestureEvent, GestureKind, Phase};
-use crate::tracker::TouchState;
+use crate::tracker::{promote_threshold_mm, ContactClass, TouchState};
 
-/// Contact id and the position it had when arming began.
-type Anchor = (u32, Vec2);
+/// How far back arming travel looks. Travel is the largest displacement of any finger from a
+/// position it had at most this long ago. At the default 2 mm start, a start must average more
+/// than 2 mm/s. Resting fingers that creep more slowly never gain 2 mm within one window, so they
+/// never start a drag. Apple's and libinput's public docs give no timing, so this is MacPadify's
+/// choice. It is listed for calibration on hardware in `references/macos-trackpad.md`.
+const ARM_WINDOW: Micros = Micros::from_ms(1000);
+
+/// Spacing of the position samples arming travel is measured from. The window is rolling at this
+/// resolution: a displacement is seen whole whenever it happens within `ARM_WINDOW −
+/// ARM_SAMPLE_STEP` (875 ms), and up to `ARM_WINDOW` depending on phase.
+const ARM_SAMPLE_STEP: Micros = Micros::from_ms(125);
+
+/// Samples that can fall inside one window, plus the newest. Inline, so arming never allocates.
+const ARM_SAMPLES: usize = (ARM_WINDOW.0 / ARM_SAMPLE_STEP.0) as usize + 1;
+
+/// Positions of the three arming fingers (in `ArmHistory::ids` order) at time `t`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ArmSample {
+    t: Micros,
+    pos: [Vec2; 3],
+}
+
+/// Rolling position history of the three arming fingers, oldest first.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ArmHistory {
+    ids: [u32; 3],
+    samples: [ArmSample; ARM_SAMPLES],
+    len: usize,
+}
+
+impl ArmHistory {
+    /// A history holding only the current positions.
+    fn start(s: &TouchState) -> Self {
+        let mut ids = [0; 3];
+        let mut pos = [Vec2::ZERO; 3];
+        for (k, c) in s.fingers().take(3).enumerate() {
+            ids[k] = c.id;
+            pos[k] = c.pos;
+        }
+        let first = ArmSample { t: s.t, pos };
+        ArmHistory {
+            ids,
+            samples: [first; ARM_SAMPLES],
+            len: 1,
+        }
+    }
+
+    /// Current positions of the arming fingers, `None` when one is no longer touching.
+    fn positions(&self, s: &TouchState) -> Option<[Vec2; 3]> {
+        let mut pos = [Vec2::ZERO; 3];
+        for (k, id) in self.ids.iter().enumerate() {
+            pos[k] = s.fingers().find(|c| c.id == *id)?.pos;
+        }
+        Some(pos)
+    }
+
+    /// Drops samples outside the window ending at `now`: older than `ARM_WINDOW`, or after `now`
+    /// (a clock that stepped back). Times are compared, never subtracted.
+    fn expire(&mut self, now: Micros) {
+        let mut kept = 0;
+        for k in 0..self.len {
+            let a = self.samples[k];
+            if a.t <= now && now.0 < a.t.0.saturating_add(ARM_WINDOW.0) {
+                self.samples[kept] = a;
+                kept += 1;
+            }
+        }
+        self.len = kept;
+    }
+
+    /// Largest displacement of any finger from any sample in the window. Non-finite values are
+    /// ignored, so a bad sample cannot start a drag.
+    fn travel(&self, now: &[Vec2; 3]) -> f32 {
+        let mut best = 0.0_f32;
+        for a in &self.samples[..self.len] {
+            for k in 0..3 {
+                let d = (now[k] - a.pos[k]).length();
+                if d.is_finite() && d > best {
+                    best = d;
+                }
+            }
+        }
+        best
+    }
+
+    /// Records `pos` at `t` once `ARM_SAMPLE_STEP` has passed since the newest sample (or when
+    /// the history is empty). A full history drops its oldest sample.
+    fn record(&mut self, t: Micros, pos: [Vec2; 3]) {
+        if self.len > 0 {
+            let newest = self.samples[self.len - 1].t;
+            if t.0 < newest.0.saturating_add(ARM_SAMPLE_STEP.0) {
+                return;
+            }
+        }
+        if self.len == ARM_SAMPLES {
+            self.samples.copy_within(1.., 0);
+            self.len -= 1;
+        }
+        self.samples[self.len] = ArmSample { t, pos };
+        self.len += 1;
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+// `Arming` holds the fixed arming ring inline; boxing it would allocate on every new touch, and
+// the engine hot path is allocation-free (ARCHITECTURE.md §11).
+#[allow(clippy::large_enum_variant)]
 pub enum DragState {
     Idle,
-    /// Three settled fingers down. `travel_mm` is the longest net displacement from `anchors`;
-    /// the drag begins once it reaches `drag_start_mm`.
+    /// Three settled fingers down. `travel_mm` is the largest displacement of any finger over the
+    /// rolling window (`ArmHistory`); the drag begins once it reaches `drag_start_mm`.
     Arming {
         travel_mm: f32,
-        anchors: [Anchor; 3],
+        history: ArmHistory,
     },
     /// Button is down.
     Dragging,
@@ -119,36 +228,57 @@ impl ThreeFingerDragRecognizer {
             self.state = DragState::Failed;
             return Proposal::Fail;
         }
-        let three_down = s.session_max_count == 3 && s.count == 3 && s.touching().count() == 3;
-        if !three_down || !s.touching().all(|c| c.settled) {
+        let three_down = s.session_max_count == 3 && s.count == 3;
+        if !three_down || !s.fingers().all(|c| c.settled) {
             self.state = DragState::Idle;
             return Proposal::Possible;
         }
         // A one-frame step larger than `drag_max_jump_mm` is a sensor discontinuity, not motion:
         // it re-anchors instead of counting as arming travel, so it cannot press the button.
         let jumped = cfg.drag_max_jump_mm > 0.0
-            && s.touching().any(|c| {
+            && s.fingers().any(|c| {
                 let d = (c.pos - c.prev_pos).length();
                 !d.is_finite() || d > cfg.drag_max_jump_mm
             });
-        // Keep the anchors while the same ids stay down; otherwise anchor at the current positions
-        // with zero travel, so a reassigned id cannot show up as a jump.
-        let (anchors, travel) = match self.state {
-            DragState::Arming { anchors, .. } if !s.ids_changed && !jumped => {
-                match net_travel(&anchors, s) {
-                    Some(t) => (anchors, t),
-                    None => (anchors_now(s), 0.0),
-                }
+        // Keep the history while the same ids stay down. A reassigned id or a jump starts a new
+        // history at the current positions with zero travel, so neither can show up as motion.
+        let continued = match self.state {
+            DragState::Arming { history, .. } if !s.ids_changed && !jumped => {
+                history.positions(s).map(|pos| (history, pos))
             }
-            _ => (anchors_now(s), 0.0),
+            _ => None,
         };
-        if travel >= cfg.drag_start_mm {
+        let (history, travel) = match continued {
+            Some((mut history, pos)) => {
+                history.expire(s.t);
+                let travel = history.travel(&pos);
+                history.record(s.t, pos);
+                (history, travel)
+            }
+            None => (ArmHistory::start(s), 0.0),
+        };
+        // A pending resting thumb (review SEM-01) may still turn out to be a fourth finger. The
+        // tracker promotes it once it has moved past the promotion threshold along with the
+        // fingers. So while one is pending, a drag begins only on evidence that the three-finger
+        // hand moved without it: every finger has moved at least that threshold along the
+        // fingers' mean direction, and the thumb has followed less than half of the mean motion.
+        // One finger leading alone is not that evidence, and a thumb trailing the hand by a
+        // little is still moving with it: the drag waits until the tracker promotes it or the
+        // fingers outrun it.
+        let hand_moved = !s.thumb_pending || {
+            let joint = joint_motion(s);
+            let len = joint.length();
+            len > 0.0
+                && least_finger_motion(s, joint, len) >= promote_threshold_mm(cfg)
+                && thumb_follow(s, joint, len) < 0.5 * len
+        };
+        if travel >= cfg.drag_start_mm && hand_moved {
             self.state = DragState::Dragging;
             return Proposal::Begin(EventBuf::one(Self::event(s.t, Phase::Begin, Vec2::ZERO)));
         }
         self.state = DragState::Arming {
             travel_mm: travel,
-            anchors,
+            history,
         };
         Proposal::Possible
     }
@@ -167,27 +297,62 @@ impl ThreeFingerDragRecognizer {
     }
 }
 
-/// Anchors for the three touching contacts. Only called once exactly three are touching.
-fn anchors_now(s: &TouchState) -> [Anchor; 3] {
-    let mut anchors = [(0, Vec2::ZERO); 3];
-    for (slot, c) in anchors.iter_mut().zip(s.touching()) {
-        *slot = (c.id, c.pos);
+/// Mean displacement of the fingers since they landed, or zero if it is not finite.
+fn joint_motion(s: &TouchState) -> Vec2 {
+    let mut sum = Vec2::ZERO;
+    let mut n = 0.0_f32;
+    for c in s.fingers() {
+        sum += c.pos - c.start_pos;
+        n += 1.0;
     }
-    anchors
+    if n == 0.0 {
+        return Vec2::ZERO;
+    }
+    let mean = sum.scale(1.0 / n);
+    if mean.x.is_finite() && mean.y.is_finite() {
+        mean
+    } else {
+        Vec2::ZERO
+    }
 }
 
-/// Longest displacement of any anchored finger from its anchor. Non-finite positions are
-/// ignored, so a bad sample cannot start a drag. `None` when an anchored id is no longer touching.
-fn net_travel(anchors: &[Anchor; 3], s: &TouchState) -> Option<f32> {
-    let mut best = 0.0_f32;
-    for &(id, origin) in anchors {
-        let c = s.touching().find(|c| c.id == id)?;
-        let d = (c.pos - origin).length();
-        if d.is_finite() && d > best {
-            best = d;
-        }
+/// How far the fingers have moved along `joint` (of length `len`), the least of any finger.
+/// Not finite counts as not moved, so the drag keeps waiting.
+fn least_finger_motion(s: &TouchState, joint: Vec2, len: f32) -> f32 {
+    let mut least = f32::INFINITY;
+    for c in s.fingers() {
+        let d = c.pos - c.start_pos;
+        let along = (d.x * joint.x + d.y * joint.y) / len;
+        least = if along.is_finite() {
+            least.min(along)
+        } else {
+            f32::NEG_INFINITY
+        };
     }
-    Some(best)
+    if least.is_finite() {
+        least
+    } else {
+        0.0
+    }
+}
+
+/// How far the thumbs have moved along `joint` (of length `len`), the most of any thumb.
+/// Not finite counts as following all the way, so the drag keeps waiting.
+fn thumb_follow(s: &TouchState, joint: Vec2, len: f32) -> f32 {
+    if len <= 0.0 {
+        return 0.0;
+    }
+    let mut most = 0.0_f32;
+    for c in s.touching().filter(|c| c.class == ContactClass::Thumb) {
+        let d = c.pos - c.start_pos;
+        let along = (d.x * joint.x + d.y * joint.y) / len;
+        most = if along.is_finite() {
+            most.max(along)
+        } else {
+            f32::INFINITY
+        };
+    }
+    most
 }
 
 impl Default for ThreeFingerDragRecognizer {
@@ -219,7 +384,8 @@ impl Recognizer for ThreeFingerDragRecognizer {
     /// - `Idle`/`Arming`/`Failed`: 0 fingers → `Idle`. Origin >3, or origin 3 with count ≠ 3 → `Failed`
     ///   (until all lift). Count ≠ 3, or any finger unsettled → `Idle`, `Possible`.
     ///   Three settled fingers: `Arming` tracks the longest net displacement from the anchors taken
-    ///   when arming began. At `drag_start_mm` → `Dragging`, `Begin` (zero delta, no move during arming).
+    ///   when the window opened. At `drag_start_mm`, before the window ends → `Dragging`, `Begin` (zero
+    ///   delta, no move during arming). An expired window re-anchors and reopens (`ARM_WINDOW`).
     /// - `Dragging`: origin 3 and count 3, or count 2 with `drag_continue_with_two` → `Continue`
     ///   with `Change` carrying the longest settled delta. Skipped (empty `Continue`) when ids changed,
     ///   when the delta exceeds `drag_max_jump_mm` (if non-zero), or when it is not finite.
@@ -282,7 +448,7 @@ impl Recognizer for ThreeFingerDragRecognizer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tracker::{ContactClass, TrackedContact};
+    use crate::tracker::TrackedContact;
 
     fn cfg() -> EngineConfig {
         EngineConfig::compile(
@@ -334,8 +500,21 @@ mod tests {
             .collect()
     }
 
-    /// Anchor placeholder for hand-built `Arming` states.
-    const NO_ANCHORS: [Anchor; 3] = [(0, Vec2::ZERO); 3];
+    /// An `Arming` state with `travel_mm` and an empty history, for hand-built states.
+    fn arming(travel_mm: f32) -> DragState {
+        let first = ArmSample {
+            t: at(0),
+            pos: [Vec2::ZERO; 3],
+        };
+        DragState::Arming {
+            travel_mm,
+            history: ArmHistory {
+                ids: [0, 1, 2],
+                samples: [first; ARM_SAMPLES],
+                len: 1,
+            },
+        }
+    }
 
     /// Travel while arming, `None` in any other state.
     fn travel_of(r: &ThreeFingerDragRecognizer) -> Option<f32> {
@@ -605,15 +784,15 @@ mod tests {
     fn reversing_motion_reduces_net_travel_instead_of_accumulating() {
         let cfg = cfg();
         let mut r = ThreeFingerDragRecognizer::new();
-        // 1.5 mm out and 1.5 mm back, repeatedly. Path length grows without bound, but the
-        // excursion from the anchor (taken at 0.5 mm) never exceeds 1.0 mm.
+        // 1.5 mm out and 1.5 mm back, repeatedly. Path length grows without bound, but no finger
+        // is ever more than 1.5 mm from where it was within the window.
         let zigzag = |i: u64| match i % 6 {
             0..=2 => Vec2::new(0.5, 0.0),
             _ => Vec2::new(-0.5, 0.0),
         };
         let proposals = walk(&mut r, &cfg, zigzag, 60);
         assert!(proposals.iter().all(|p| *p == Proposal::Possible));
-        assert!(travel_of(&r).unwrap() <= 1.0 + 1e-4);
+        assert!(travel_of(&r).unwrap() <= 1.5 + 1e-4);
     }
 
     #[test]
@@ -661,6 +840,191 @@ mod tests {
         let p = r.update(&touch(at(40), reassigned, 3, true), &cfg);
         assert_eq!(p, Proposal::Possible);
         assert_eq!(travel_of(&r), Some(0.0));
+    }
+
+    /// Three fingers at their spots plus `offset`, and a thumb in the thumb zone. The thumb is
+    /// classified `Thumb` (not a finger), `settled` as given. The touch counts three fingers.
+    fn with_thumb(
+        t_ms: u64,
+        offset: Vec2,
+        step: Vec2,
+        thumb_pos: Vec2,
+        thumb_settled: bool,
+    ) -> TouchState {
+        let mut contacts = three_at(offset, step);
+        contacts.push(TrackedContact {
+            class: ContactClass::Thumb,
+            ..finger_at(9, thumb_pos, Vec2::ZERO, thumb_settled)
+        });
+        TouchState {
+            t: at(t_ms),
+            dt: at(8),
+            contacts,
+            count: 3,
+            ids_changed: false,
+            session_max_count: 3,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn two_mm_within_300_ms_begins() {
+        let cfg = cfg();
+        let mut r = ThreeFingerDragRecognizer::new();
+        // Arming at t = 0, then 0.5 mm every 75 ms: 2.0 mm at t = 300 ms, inside the window.
+        let mut began = None;
+        for i in 0..=4u64 {
+            let offset = Vec2::new(0.5 * i as f32, 0.0);
+            let p = r.update(
+                &touch(at(i * 75), three_at(offset, Vec2::new(0.5, 0.0)), 3, false),
+                &cfg,
+            );
+            if matches!(p, Proposal::Begin(_)) {
+                began = Some(i * 75);
+                break;
+            }
+        }
+        assert_eq!(began, Some(300));
+        assert_eq!(r.state(), DragState::Dragging);
+    }
+
+    #[test]
+    fn two_mm_creep_over_four_seconds_never_begins() {
+        let cfg = cfg();
+        let mut r = ThreeFingerDragRecognizer::new();
+        // 0.004 mm every 8 ms: 0.5 mm/s, 2.0 mm at t = 4000 ms. Every window reopens, so no
+        // window ever sees more than about 0.5 mm of it.
+        for i in 0..=500u64 {
+            let offset = Vec2::new(0.004 * i as f32, 0.0);
+            let p = r.update(
+                &touch(at(i * 8), three_at(offset, Vec2::new(0.004, 0.0)), 3, false),
+                &cfg,
+            );
+            assert_eq!(p, Proposal::Possible, "frame {i} at {} ms", i * 8);
+        }
+        assert!(
+            travel_of(&r).unwrap() <= 0.5,
+            "travel {:?} must be bounded by one window of creep",
+            travel_of(&r)
+        );
+    }
+
+    #[test]
+    fn travel_older_than_the_window_no_longer_counts() {
+        let cfg = cfg();
+        let mut r = ThreeFingerDragRecognizer::new();
+        assert_eq!(still_at(&mut r, &cfg, 0, 0.0), Proposal::Possible);
+        assert_eq!(still_at(&mut r, &cfg, 500, 1.5), Proposal::Possible);
+        assert_eq!(travel_of(&r), Some(1.5));
+        // At 1000 ms the 0 ms sample is a full window old: the 1.5 mm from it no longer counts.
+        assert_eq!(still_at(&mut r, &cfg, 1000, 1.5), Proposal::Possible);
+        assert_eq!(travel_of(&r), Some(0.0));
+        assert_eq!(
+            still_at(&mut r, &cfg, 1200, 2.5),
+            Proposal::Possible,
+            "1.0 mm of the new window"
+        );
+        assert_eq!(travel_of(&r), Some(1.0));
+        assert!(
+            matches!(still_at(&mut r, &cfg, 1400, 3.5), Proposal::Begin(_)),
+            "2.0 mm inside the new window"
+        );
+    }
+
+    /// Three fingers at `x` mm from their spots, still, at `ms`.
+    fn still_at(
+        r: &mut ThreeFingerDragRecognizer,
+        cfg: &EngineConfig,
+        ms: u64,
+        x: f32,
+    ) -> Proposal {
+        r.update(
+            &touch(at(ms), three_at(Vec2::new(x, 0.0), Vec2::ZERO), 3, false),
+            cfg,
+        )
+    }
+
+    #[test]
+    fn two_mm_from_a_sample_exactly_one_window_old_does_not_begin() {
+        let cfg = cfg();
+        let mut r = ThreeFingerDragRecognizer::new();
+        assert_eq!(still_at(&mut r, &cfg, 0, 0.0), Proposal::Possible);
+        // 2 mm measured from a sample exactly ARM_WINDOW old: outside the window.
+        assert_eq!(still_at(&mut r, &cfg, 1000, 2.0), Proposal::Possible);
+        assert_eq!(travel_of(&r), Some(0.0));
+        assert!(
+            matches!(still_at(&mut r, &cfg, 1200, 4.0), Proposal::Begin(_)),
+            "2 mm inside the new window begins"
+        );
+    }
+
+    #[test]
+    fn backward_clock_step_does_not_stretch_the_window() {
+        // Samples after `now` (a clock that stepped back) are dropped, not compared.
+        let cfg = cfg();
+        let mut r = ThreeFingerDragRecognizer::new();
+        assert_eq!(still_at(&mut r, &cfg, 10_000, 0.0), Proposal::Possible);
+        // The clock steps back 5 s. Without the guard the window would stay open until 11 s, so the
+        // creep between the two frames would accumulate. The step closes the window instead.
+        assert_eq!(still_at(&mut r, &cfg, 5_000, 1.5), Proposal::Possible);
+        assert_eq!(
+            travel_of(&r),
+            Some(0.0),
+            "old anchors must not survive a backward step"
+        );
+        assert_eq!(still_at(&mut r, &cfg, 5_500, 2.5), Proposal::Possible);
+        assert_eq!(
+            travel_of(&r),
+            Some(1.0),
+            "the new window opened at the step"
+        );
+        assert!(
+            matches!(still_at(&mut r, &cfg, 5_900, 3.5), Proposal::Begin(_)),
+            "2 mm inside the window opened at the step begins"
+        );
+    }
+
+    #[test]
+    fn resting_thumb_does_not_block_arming_or_count_as_a_finger() {
+        let cfg = cfg();
+        let mut r = ThreeFingerDragRecognizer::new();
+        // The thumb is unsettled for the first frames, which would block arming if it counted.
+        assert_eq!(
+            r.update(
+                &with_thumb(0, Vec2::ZERO, Vec2::ZERO, Vec2::new(40.0, 60.0), false),
+                &cfg
+            ),
+            Proposal::Possible
+        );
+        let p = r.update(
+            &with_thumb(
+                100,
+                Vec2::new(2.0, 0.0),
+                Vec2::new(0.5, 0.0),
+                Vec2::new(40.0, 60.0),
+                true,
+            ),
+            &cfg,
+        );
+        assert!(
+            matches!(p, Proposal::Begin(_)),
+            "three fingers travelled 2 mm: {p:?}"
+        );
+        assert_eq!(r.state(), DragState::Dragging);
+    }
+
+    #[test]
+    fn thumb_motion_is_not_drag_motion() {
+        let cfg = cfg();
+        let mut r = dragging(&cfg);
+        // The fingers rest; the thumb moves 3 mm in this frame. The cursor must not move.
+        let mut s = with_thumb(200, Vec2::ZERO, Vec2::ZERO, Vec2::new(43.0, 60.0), true);
+        s.contacts[3].prev_pos = Vec2::new(40.0, 60.0);
+        match r.update(&s, &cfg) {
+            Proposal::Continue(e) => assert_eq!(e.first().map(delta_of), Some(Vec2::ZERO)),
+            other => panic!("expected Continue, got {other:?}"),
+        }
+        assert_eq!(r.state(), DragState::Dragging);
     }
 
     #[test]
@@ -1150,6 +1514,166 @@ mod tests {
         assert_eq!(r.state(), DragState::Releasing { deadline: at(500) });
     }
 
+    /// One slide at a steady speed, starting `start_ms` after arming began: 0.5 mm every 125 ms
+    /// (4 mm/s) for 2 mm. Returns the time of the Begin.
+    fn slide_from(start_ms: u64) -> Option<u64> {
+        let cfg = cfg();
+        let mut r = ThreeFingerDragRecognizer::new();
+        let mut t = 0;
+        while t < start_ms {
+            still_at(&mut r, &cfg, t, 0.0);
+            t += 8;
+        }
+        for k in 0..=80u64 {
+            let ms = start_ms + k * 8;
+            let x = (0.5 * (k * 8) as f32 / 125.0).min(2.0);
+            if matches!(still_at(&mut r, &cfg, ms, x), Proposal::Begin(_)) {
+                return Some(ms - start_ms);
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn a_slide_arms_the_same_whenever_it_starts() {
+        // Review SEM-03: with a tumbling window, a slide starting just before a window boundary
+        // lost the travel made before it. A rolling window arms at the same point of the slide
+        // whatever its phase against arming start.
+        let base = slide_from(0).expect("a 4 mm/s slide arms");
+        for start in [300, 760, 880, 990, 1000, 1010, 1500, 2990, 5000] {
+            assert_eq!(
+                slide_from(start),
+                Some(base),
+                "slide starting at {start} ms"
+            );
+        }
+    }
+
+    #[test]
+    fn two_mm_spanning_a_former_window_boundary_begins() {
+        // 1.2 mm in the 300 ms before 1000 ms (where a window opened at 0 ms used to close), then
+        // 0.8 mm in the 300 ms after: 2 mm in 600 ms.
+        let cfg = cfg();
+        let mut r = ThreeFingerDragRecognizer::new();
+        let mut began = false;
+        for ms in (0..=1400u64).step_by(8) {
+            let x = if ms < 700 {
+                0.0
+            } else if ms < 1000 {
+                1.2 * (ms - 700) as f32 / 300.0
+            } else {
+                (1.2 + 0.8 * (ms - 1000) as f32 / 300.0).min(2.0)
+            };
+            if matches!(still_at(&mut r, &cfg, ms, x), Proposal::Begin(_)) {
+                began = true;
+                break;
+            }
+        }
+        assert!(began, "2 mm in 600 ms arms across the old boundary");
+    }
+
+    /// Frames at 8 ms where finger `k` sits at `spot + offsets[k]`, with a pending resting thumb.
+    fn with_pending_thumb(ms: u64, offsets: [Vec2; 3]) -> TouchState {
+        let fingers = (0..3u32)
+            .map(|k| finger_at(k, spot(k) + offsets[k as usize], Vec2::ZERO, true))
+            .collect();
+        let mut s = touch(at(ms), fingers, 3, false);
+        s.thumb_pending = true;
+        s
+    }
+
+    #[test]
+    fn one_finger_alone_does_not_begin_while_a_thumb_is_pending() {
+        // Review SEM-01: one upper finger moves 2.1 mm, the other two stay. With a resting thumb
+        // still pending, that is not evidence of a three-finger hand moving: no Begin.
+        let cfg = cfg();
+        let mut r = ThreeFingerDragRecognizer::new();
+        let still = [Vec2::ZERO; 3];
+        r.update(&with_pending_thumb(0, still), &cfg);
+        for k in 1..=20u64 {
+            let x = (0.15 * k as f32).min(2.1);
+            let p = r.update(
+                &with_pending_thumb(k * 8, [Vec2::new(x, 0.0), Vec2::ZERO, Vec2::ZERO]),
+                &cfg,
+            );
+            assert_eq!(p, Proposal::Possible, "frame {k}");
+        }
+        // Without a pending thumb the same motion is a drag.
+        let mut r = ThreeFingerDragRecognizer::new();
+        let mut began = false;
+        for k in 0..=20u64 {
+            let x = (0.15 * k as f32).min(2.1);
+            let mut s = with_pending_thumb(k * 8, [Vec2::new(x, 0.0), Vec2::ZERO, Vec2::ZERO]);
+            s.thumb_pending = false;
+            began |= matches!(r.update(&s, &cfg), Proposal::Begin(_));
+        }
+        assert!(began);
+    }
+
+    #[test]
+    fn joint_motion_begins_while_a_thumb_stays_pending() {
+        // All three fingers move together and the thumb is still pending (it did not move with
+        // them, or the tracker would have promoted it): a three-finger drag with a resting thumb.
+        let cfg = cfg();
+        let mut r = ThreeFingerDragRecognizer::new();
+        let mut began = None;
+        for k in 0..=20u64 {
+            let d = Vec2::new((0.15 * k as f32).min(2.1), 0.0);
+            if matches!(
+                r.update(&with_pending_thumb(k * 8, [d; 3]), &cfg),
+                Proposal::Begin(_)
+            ) {
+                began = Some(k);
+                break;
+            }
+        }
+        assert_eq!(began, Some(14), "at 2.1 mm, the first frame past 2 mm");
+    }
+
+    /// `with_pending_thumb` plus the thumb itself, moved by `thumb` since it landed.
+    fn with_trailing_thumb(ms: u64, offsets: [Vec2; 3], thumb: Vec2) -> TouchState {
+        let mut s = with_pending_thumb(ms, offsets);
+        let start = Vec2::new(40.0, 60.0);
+        let mut c = finger_at(9, start + thumb, Vec2::ZERO, true);
+        c.start_pos = start;
+        c.class = ContactClass::Thumb;
+        s.contacts.push(c);
+        s
+    }
+
+    #[test]
+    fn thumb_trailing_the_hand_holds_off_the_drag_until_it_stays_behind() {
+        // Review SEM-01: one finger leads by 0.7 mm of mean motion, the thumb follows the hand a
+        // little behind. While the thumb has followed half the joint motion or more, it may still
+        // be promoted to a fourth finger, so no Begin; once it stops, the drag begins.
+        let cfg = cfg();
+        let mut r = ThreeFingerDragRecognizer::new();
+        let lead = Vec2::new(2.1, 0.0);
+        for k in 0..=20u64 {
+            let d = Vec2::new(0.1 * k as f32, 0.0);
+            let p = r.update(
+                &with_trailing_thumb(k * 8, [lead + d, d, d], d.scale(0.9)),
+                &cfg,
+            );
+            assert_eq!(p, Proposal::Possible, "frame {k}");
+        }
+        // The thumb stays at 1.72 mm while the fingers go on: it is resting after all.
+        let mut began = None;
+        for k in 21..=60u64 {
+            let d = Vec2::new(0.1 * k as f32, 0.0);
+            let p = r.update(
+                &with_trailing_thumb(k * 8, [lead + d, d, d], Vec2::new(1.72, 0.0)),
+                &cfg,
+            );
+            if matches!(p, Proposal::Begin(_)) {
+                began = Some(k);
+                break;
+            }
+        }
+        // Mean joint motion is 0.7 + 0.1k; it must exceed 3.44 mm (twice 1.72): k = 28.
+        assert_eq!(began, Some(28));
+    }
+
     #[test]
     fn tick_when_not_releasing_is_idle() {
         let cfg = cfg();
@@ -1157,10 +1681,7 @@ mod tests {
             DragState::Idle,
             DragState::Dragging,
             DragState::Failed,
-            DragState::Arming {
-                travel_mm: 1.0,
-                anchors: NO_ANCHORS,
-            },
+            arming(1.0),
         ] {
             let mut r = ThreeFingerDragRecognizer::new();
             r.state = state;
@@ -1255,14 +1776,7 @@ mod tests {
 
     #[test]
     fn cancel_while_arming_or_failed_emits_nothing() {
-        for state in [
-            DragState::Arming {
-                travel_mm: 1.0,
-                anchors: NO_ANCHORS,
-            },
-            DragState::Failed,
-            DragState::Idle,
-        ] {
+        for state in [arming(1.0), DragState::Failed, DragState::Idle] {
             let mut r = ThreeFingerDragRecognizer::new();
             r.state = state;
             assert!(r.cancel(at(10)).is_empty(), "{state:?}");
@@ -1273,10 +1787,7 @@ mod tests {
     #[test]
     fn reset_from_every_state_returns_to_idle_without_events() {
         for state in [
-            DragState::Arming {
-                travel_mm: 1.0,
-                anchors: NO_ANCHORS,
-            },
+            arming(1.0),
             DragState::Dragging,
             DragState::Releasing { deadline: at(500) },
             DragState::Failed,

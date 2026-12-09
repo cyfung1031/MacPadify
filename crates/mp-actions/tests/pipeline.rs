@@ -233,6 +233,22 @@ impl Pipeline {
         }
     }
 
+    /// Moves only the first `n` contacts on the pad by (`dx`, `dy`) raw units in `steps` reports.
+    /// The rest stay where they are, as a resting thumb does.
+    fn slide_first(&mut self, n: usize, dx: i32, dy: i32, steps: i32) {
+        assert!(
+            dx % steps == 0 && dy % steps == 0,
+            "slide {dx},{dy} must divide into {steps} whole raw-unit steps"
+        );
+        for _ in 0..steps {
+            for c in self.hand.iter_mut().take(n) {
+                c.x += dx / steps;
+                c.y += dy / steps;
+            }
+            self.report_hand();
+        }
+    }
+
     /// Reports every finger with tip switch released, then clears the hand.
     fn lift_all(&mut self) {
         for c in &mut self.hand {
@@ -240,6 +256,16 @@ impl Pipeline {
         }
         self.report_hand();
         self.hand.clear();
+    }
+
+    /// Lifts the last `n` contacts placed; the others stay down.
+    fn lift_last(&mut self, n: usize) {
+        let keep = self.hand.len() - n;
+        for c in &mut self.hand[keep..] {
+            c.tip = false;
+        }
+        self.report_hand();
+        self.hand.truncate(keep);
     }
 
     /// Lets `ms` pass with no report.
@@ -777,6 +803,220 @@ fn three_finger_rest_with_jitter_never_starts_a_drag() {
     assert!(p.out.is_empty(), "a rest sends nothing: {:?}", p.out);
 }
 
+// ─────────────────────────── resting thumb ───────────────────────────
+
+/// Thumb 5 mm above the bottom edge (raw y 600): inside the thumb zone, so it is a thumb.
+const THUMB_AT: (i32, i32) = (350, 600);
+
+/// A thumb resting on the pad during a three-finger drag is not a finger. The fingers drag the
+/// cursor, and the thumb neither turns the touch into a four-finger swipe nor moves the cursor.
+#[test]
+fn three_finger_drag_with_resting_thumb_is_a_drag_not_a_four_finger_swipe() {
+    let mut p = Pipeline::new(linear_drag());
+    p.place(&[(200, 300), (300, 300), (400, 300)]);
+    p.hold(100);
+    p.place(&[THUMB_AT]);
+    p.hold(100);
+    p.slide_first(3, 300, 0, 100); // fingers 30 mm over 100 reports; the thumb stays
+    let t_lift = p.now;
+    p.lift_all();
+    p.advance_to(t_lift + RELEASE_DELAY);
+
+    assert!(
+        p.events
+            .iter()
+            .all(|e| matches!(e.kind, GestureKind::Drag { .. })),
+        "only drag events: {:?}",
+        p.events
+    );
+    assert!(
+        p.out
+            .iter()
+            .all(|(_, c)| !matches!(c, OutputCommand::Keys(_))),
+        "no keystrokes"
+    );
+    assert_eq!(p.button_commands().len(), 2, "one press, one release");
+    // Begin at the 2 mm report (report 7), then 93 Change frames of 0.3 mm each.
+    assert_eq!(p.moved_px(), (px_for_mm(27.9), 0));
+}
+
+/// Four fingers swipe left with a thumb resting on the pad: the thumb is not a fifth finger, so
+/// the four-finger swipe still switches desktops.
+#[test]
+fn four_finger_swipe_with_resting_thumb_still_switches_desktop() {
+    let xs = [400, 500, 600, 700];
+    let mut p = Pipeline::new(Settings::default());
+    let fingers: Vec<(i32, i32)> = xs.iter().map(|&x| (x, 320)).collect();
+    p.place(&fingers);
+    p.hold(60);
+    p.place(&[THUMB_AT]);
+    p.hold(60);
+    p.slide_first(4, -240, 0, 80);
+    p.lift_all();
+    p.idle(600);
+
+    assert_single_swipe(&p, 4, Direction::Left);
+    assert_eq!(p.commands(), vec![chord(&[VK_CTRL, VK_WIN, VK_RIGHT])]);
+}
+
+/// Four fingers land level. The lowest is inside the thumb zone, but only 2 mm below the next
+/// finger, so it is a finger: a four-finger swipe still switches desktops and no drag starts.
+#[test]
+fn four_level_fingers_with_the_lowest_in_the_thumb_zone_are_a_four_finger_swipe() {
+    let mut p = Pipeline::new(Settings::default());
+    p.place(&[(400, 520), (500, 530), (600, 540), (700, 560)]);
+    p.hold(60);
+    p.slide(-240, 0, 80);
+    p.lift_all();
+    p.idle(600);
+
+    assert_single_swipe(&p, 4, Direction::Left);
+    assert_eq!(p.commands(), vec![chord(&[VK_CTRL, VK_WIN, VK_RIGHT])]);
+}
+
+/// Three fingers, then a fourth landing clearly lower in the thumb zone. While it is still it
+/// reads as a resting thumb. When all four slide together it is promoted to a finger after
+/// 1 mm, before a three-finger drag can arm at 2 mm. The gesture is a four-finger swipe with no
+/// drag button press.
+#[test]
+fn four_finger_swipe_with_a_lower_fourth_finger_is_promoted_before_a_drag_arms() {
+    let mut p = Pipeline::new(Settings::default());
+    p.place(&[(400, 320), (500, 320), (600, 320)]);
+    p.hold(60);
+    p.place(&[(700, 600)]);
+    p.hold(60);
+    p.slide(-240, 0, 80);
+    p.lift_all();
+    p.idle(600);
+
+    assert_single_swipe(&p, 4, Direction::Left);
+    assert_eq!(p.commands(), vec![chord(&[VK_CTRL, VK_WIN, VK_RIGHT])]);
+    assert!(
+        p.button_commands().is_empty(),
+        "no drag button press: {:?}",
+        p.events
+    );
+}
+
+/// The same touch with `dragging.start_distance_mm` at its 0.5 mm minimum. A three-finger drag
+/// would arm after 0.5 mm of travel, well before the 1 mm ceiling. The promotion threshold drops
+/// to half the drag start (0.25 mm), so the fourth contact is a finger after one 0.3 mm report
+/// and the drag never arms.
+#[test]
+fn four_finger_swipe_with_a_lower_fourth_finger_beats_a_minimum_drag_start() {
+    let mut s = Settings::default();
+    s.dragging.start_distance_mm = 0.5;
+    let mut p = Pipeline::new(s);
+    p.place(&[(400, 320), (500, 320), (600, 320)]);
+    p.hold(60);
+    p.place(&[(700, 600)]);
+    p.hold(60);
+    p.slide(-240, 0, 80); // 0.3 mm per report, all four together
+    p.lift_all();
+    p.idle(600);
+
+    assert_single_swipe(&p, 4, Direction::Left);
+    assert_eq!(p.commands(), vec![chord(&[VK_CTRL, VK_WIN, VK_RIGHT])]);
+    assert!(
+        p.button_commands().is_empty(),
+        "no drag button press: {:?}",
+        p.events
+    );
+}
+
+/// A three-finger tap with a resting thumb still counts as a three-finger tap.
+#[test]
+fn three_finger_tap_with_resting_thumb_still_sends_the_tap_three_chord() {
+    let mut s = Settings::default();
+    s.point_click.look_up = LookUp::Off;
+    s.bindings.tap_three = Action::Keys {
+        chord: KeyChord::new("Win+Tab"),
+    };
+    let mut p = Pipeline::new(s);
+    p.place(&[(200, 300), (300, 300), (400, 300)]);
+    p.hold(40);
+    p.place(&[THUMB_AT]);
+    p.hold(40);
+    p.lift_all();
+    p.idle(10);
+
+    assert_eq!(p.events.len(), 1, "{:?}", p.events);
+    assert_eq!(p.events[0].kind, GestureKind::Tap { fingers: 3 });
+    assert_eq!(p.commands(), vec![chord(&[VK_WIN, VK_TAB])]);
+}
+
+// ─────────────────────────── drag arming window ───────────────────────────
+
+/// Two millimetres in 300 ms is a deliberate start: it begins the drag inside the arming window.
+#[test]
+fn two_mm_in_300_ms_starts_a_three_finger_drag() {
+    let mut p = Pipeline::new(linear_drag());
+    p.place(&[(200, 300), (300, 300), (400, 300)]);
+    p.hold(100);
+    let slide_start = p.now;
+    p.slide(30, 0, 30); // 3 mm over 30 reports (240 ms); 2 mm is reached inside 300 ms
+    p.lift_all();
+    p.advance_to(p.now + RELEASE_DELAY);
+
+    let begin = p.events.first().expect("a drag begins");
+    assert_eq!(begin.phase, Phase::Begin);
+    assert!(
+        begin.t <= slide_start + Micros::from_ms(300),
+        "begins at {:?}, after {:?}",
+        begin.t,
+        slide_start + Micros::from_ms(300)
+    );
+    assert_eq!(p.button_commands().len(), 2, "one press, one release");
+}
+
+/// Three resting fingers creep 2 mm over 4 s, 0.1 mm at a time. Each window sees only a fraction
+/// of that, so no drag starts and nothing is sent.
+#[test]
+fn three_finger_creep_of_two_mm_over_four_seconds_never_starts_a_drag() {
+    let mut p = Pipeline::new(Settings::default());
+    p.place(&[(300, 300), (400, 300), (500, 300)]);
+    // 500 reports (4 s). One raw unit (0.1 mm) on every 25th report: 20 units, 2 mm.
+    for i in 0..500 {
+        if i % 25 == 24 {
+            for c in &mut p.hand {
+                c.x += 1;
+            }
+        }
+        p.report_hand();
+    }
+    p.lift_all();
+    p.idle(600);
+
+    assert!(
+        p.events.is_empty(),
+        "creep is not a gesture: {:?}",
+        p.events
+    );
+    assert!(p.out.is_empty(), "creep sends nothing: {:?}", p.out);
+}
+
+/// Fingers rest for three seconds, then slide 2 mm in well under 300 ms. The rest does not use up
+/// the window, so the slide still starts the drag.
+#[test]
+fn three_finger_drag_after_a_long_rest_begins_on_a_quick_slide() {
+    let mut p = Pipeline::new(linear_drag());
+    p.place(&[(200, 300), (300, 300), (400, 300)]);
+    p.hold(3_000);
+    let slide_start = p.now;
+    p.slide(30, 0, 30);
+    p.lift_all();
+    p.advance_to(p.now + RELEASE_DELAY);
+
+    let begin = p.events.first().expect("a drag begins after the rest");
+    assert_eq!(begin.phase, Phase::Begin);
+    assert!(
+        begin.t <= slide_start + Micros::from_ms(300),
+        "begin at {:?}",
+        begin.t
+    );
+    assert_eq!(p.button_commands().len(), 2, "one press, one release");
+}
+
 // ─────────────────────── metamorphic comparisons (review HARD-03) ───────────────────────
 //
 // The same physical touch must give the same actions however the device delivers it: hybrid or
@@ -984,4 +1224,137 @@ fn actions_do_not_depend_on_the_report_rate() {
             "{what}: two drags of 24 mm less {armed_mm} mm arming"
         );
     }
+}
+
+// ───────────────────── resting thumb, review SEM-01 / SEM-02 ─────────────────────
+
+/// The thumb rests on the pad first and settles; then three fingers land above it and drag. The
+/// thumb is latched as resting when the hand lands, so this is a three-finger drag.
+#[test]
+fn thumb_resting_before_the_fingers_land_still_allows_a_three_finger_drag() {
+    let mut p = Pipeline::new(linear_drag());
+    p.place(&[THUMB_AT]);
+    p.hold(200);
+    p.place(&[(200, 300), (300, 300), (400, 300)]);
+    p.hold(100);
+    // The thumb is the first contact in the hand; the fingers are the last three.
+    for _ in 0..100 {
+        for c in p.hand.iter_mut().skip(1) {
+            c.x += 3;
+        }
+        p.report_hand();
+    }
+    let t_lift = p.now;
+    p.lift_all();
+    p.advance_to(t_lift + RELEASE_DELAY);
+
+    assert!(
+        p.events
+            .iter()
+            .all(|e| matches!(e.kind, GestureKind::Drag { .. })),
+        "only drag events: {:?}",
+        p.events
+    );
+    assert_eq!(p.button_commands().len(), 2, "one press, one release");
+}
+
+/// Four contacts with the lowest latched as a resting thumb. One upper finger slides 2.1 mm while
+/// the other two stay and the low contact barely moves: not a three-finger drag (no joint motion
+/// yet). Then all four move together: a four-finger swipe, and the drag button is never pressed.
+/// Checked at the smallest, default and largest drag start distances.
+#[test]
+fn one_finger_leading_a_four_finger_swipe_never_presses_the_drag_button() {
+    for start in [0.5_f32, 2.0, 10.0] {
+        let mut s = Settings::default();
+        s.dragging.start_distance_mm = start;
+        let mut p = Pipeline::new(s);
+        p.place(&[(400, 320), (500, 320), (600, 320)]);
+        p.hold(60);
+        p.place(&[(700, 600)]);
+        p.hold(60);
+        // Finger 0 leads by 2.1 mm (21 raw units over 7 reports); the low contact drifts 0.2 mm.
+        for k in 0..7 {
+            p.hand[0].x -= 3;
+            if k < 2 {
+                p.hand[3].x -= 1;
+            }
+            p.report_hand();
+        }
+        assert!(
+            p.button_commands().is_empty(),
+            "start {start}: no drag from one finger"
+        );
+        // The rest of the hand follows: everyone slides left together.
+        p.slide(-240, 0, 80);
+        p.lift_all();
+        p.idle(600);
+
+        assert!(
+            p.button_commands().is_empty(),
+            "start {start}: no drag button press: {:?}",
+            p.events
+        );
+        assert_eq!(
+            p.commands(),
+            vec![chord(&[VK_CTRL, VK_WIN, VK_RIGHT])],
+            "start {start}"
+        );
+    }
+}
+
+/// Review DISC-03: a resting thumb that shifts by more than the tap travel limit while three
+/// fingers tap does not spoil the tap; only the fingers' travel counts.
+#[test]
+fn three_finger_tap_with_a_shifting_thumb_still_sends_the_tap_three_chord() {
+    let mut s = Settings::default();
+    s.point_click.look_up = LookUp::Off;
+    s.bindings.tap_three = Action::Keys {
+        chord: KeyChord::new("Win+Tab"),
+    };
+    let mut p = Pipeline::new(s);
+    p.place(&[(200, 300), (300, 300), (400, 300)]);
+    p.hold(40);
+    p.place(&[THUMB_AT]);
+    p.hold(20);
+    // The thumb rolls 4 mm while the fingers stay put.
+    for _ in 0..4 {
+        p.hand[3].x += 10;
+        p.report_hand();
+    }
+    p.lift_all();
+    p.idle(10);
+
+    assert_eq!(p.events.len(), 1, "{:?}", p.events);
+    assert_eq!(p.events[0].kind, GestureKind::Tap { fingers: 3 });
+    assert_eq!(p.commands(), vec![chord(&[VK_WIN, VK_TAB])]);
+}
+
+/// Review SEM-02, thumb kept from the previous touch: the thumb rests through two separate
+/// three-finger taps. Each hand that lands around it is a new touch, so both taps count.
+#[test]
+fn two_taps_around_a_thumb_that_stays_down_both_count() {
+    let mut s = Settings::default();
+    s.point_click.look_up = LookUp::Off;
+    s.bindings.tap_three = Action::Keys {
+        chord: KeyChord::new("Win+Tab"),
+    };
+    let mut p = Pipeline::new(s);
+    p.place(&[THUMB_AT]);
+    p.hold(200);
+    for _ in 0..2 {
+        p.place(&[(200, 300), (300, 300), (400, 300)]);
+        p.hold(40);
+        p.lift_last(3);
+        p.hold(400);
+    }
+    p.lift_all();
+    p.idle(10);
+
+    let taps: Vec<_> = p
+        .events
+        .iter()
+        .filter(|e| e.kind == GestureKind::Tap { fingers: 3 })
+        .collect();
+    assert_eq!(taps.len(), 2, "{:?}", p.events);
+    assert_eq!(p.commands(), vec![chord(&[VK_WIN, VK_TAB]); 2]);
 }

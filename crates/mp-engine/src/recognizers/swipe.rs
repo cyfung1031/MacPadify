@@ -10,7 +10,9 @@
 //!   the direction. The swipe emits once, at that frame, and the attempt is then spent.
 //! - Fails (until all contacts lift) on a change in finger count, a changed id set, a button press,
 //!   more than four contacts, or a non-finite centroid. A finger landing or lifting mid-swipe
-//!   therefore cancels it instead of re-anchoring.
+//!   therefore cancels it instead of re-anchoring. One exception: a resting thumb promoted to a
+//!   finger mid-swipe (one more finger, all settled) re-anchors at the new count, because the
+//!   tracker only promotes a thumb that moves with the other fingers.
 //! - Ties (|dx| == |dy|) resolve to the vertical axis.
 //! - No velocity threshold: `EngineConfig` has none (distance and direction ratio only).
 
@@ -38,6 +40,8 @@ enum SwipeState {
 /// Discrete directional swipe recognizer. Priority 60, accepts 3 and 4 fingers.
 pub struct SwipeRecognizer {
     state: SwipeState,
+    /// Finger count on the previous frame. Tells a promoted thumb (count up) from a lift.
+    last_count: u8,
 }
 
 impl SwipeRecognizer {
@@ -45,6 +49,7 @@ impl SwipeRecognizer {
     pub fn new() -> Self {
         SwipeRecognizer {
             state: SwipeState::Waiting,
+            last_count: 0,
         }
     }
 
@@ -55,7 +60,25 @@ impl SwipeRecognizer {
 
     /// Evaluate the anchored attempt for this frame.
     fn track(&mut self, s: &TouchState, cfg: &EngineConfig, fingers: u8, anchor: Vec2) -> Proposal {
-        if s.button || s.ids_changed || s.count != fingers {
+        if s.button {
+            return self.fail();
+        }
+        if s.ids_changed {
+            // A resting thumb promoted to a finger (the tracker says so, review SEM-04): exactly
+            // one more finger. Any other change of the finger set, a landing finger or a palm
+            // turning into a finger, cancels. Re-anchor on the larger count (the thumb moved
+            // with the others, so the gesture is that many).
+            let promoted = s.thumb_promoted && s.count == fingers.saturating_add(1);
+            if promoted && cfg.swipe_fingers.contains(&s.count) && s.count <= MAX_SWIPE_FINGERS {
+                self.state = SwipeState::Tracking {
+                    fingers: s.count,
+                    anchor: s.centroid,
+                };
+                return Proposal::Possible;
+            }
+            return self.fail();
+        }
+        if s.count != fingers {
             return self.fail();
         }
         let d = s.centroid - anchor;
@@ -113,6 +136,8 @@ impl Recognizer for SwipeRecognizer {
     }
 
     fn update(&mut self, s: &TouchState, cfg: &EngineConfig) -> Proposal {
+        let rose = s.count > self.last_count;
+        self.last_count = s.count;
         if s.count == 0 {
             self.state = SwipeState::Waiting;
             return Proposal::Idle;
@@ -125,7 +150,12 @@ impl Recognizer for SwipeRecognizer {
                     return self.fail();
                 }
                 let listened = cfg.swipe_fingers.contains(&s.count);
-                if listened && s.touching().all(|c| c.settled) {
+                if listened && s.fingers().all(|c| c.settled) {
+                    if s.ids_changed && rose && s.thumb_promoted {
+                        // A resting thumb was promoted to a finger. Anchor on the next frame,
+                        // once the set has held still for one report.
+                        return Proposal::Possible;
+                    }
                     let anchor = s.centroid;
                     self.state = SwipeState::Tracking {
                         fingers: s.count,
@@ -204,6 +234,7 @@ mod tests {
             centroid_delta: Vec2::ZERO,
             spread_mm: 0.0,
             button: false,
+            ..TouchState::default()
         }
     }
 
@@ -251,6 +282,100 @@ mod tests {
         (1..=steps)
             .map(|i| end.scale(i as f32 / steps as f32))
             .collect()
+    }
+
+    #[test]
+    fn promoted_thumb_re_anchors_the_swipe_at_four_fingers() {
+        let c = cfg();
+        let mut r = SwipeRecognizer::new();
+        r.update(&at(0, 3, Vec2::ZERO, true), &c);
+        // The fourth contact is promoted: it was settled, so it joins without a landing.
+        let mut promoted = at(8, 4, Vec2::ZERO, true);
+        promoted.ids_changed = true;
+        promoted.thumb_promoted = true;
+        assert!(matches!(r.update(&promoted, &c), Proposal::Possible));
+        let mut out = Vec::new();
+        for (i, d) in line(Vec2::new(-20.0, 0.0), 4).iter().enumerate() {
+            out.push(r.update(&at(16 + 8 * i as u64, 4, *d, true), &c));
+        }
+        assert_eq!(
+            swipes(&out),
+            vec![GestureKind::Swipe {
+                fingers: 4,
+                dir: Direction::Left
+            }]
+        );
+    }
+
+    #[test]
+    fn landing_fourth_finger_still_cancels_the_swipe() {
+        let c = cfg();
+        let mut r = SwipeRecognizer::new();
+        r.update(&at(0, 3, Vec2::ZERO, true), &c);
+        // A finger landing is unsettled: it cancels the attempt rather than re-anchoring.
+        let mut landing = at(8, 4, Vec2::ZERO, true);
+        landing.contacts[3].settled = false;
+        landing.ids_changed = true;
+        assert!(matches!(r.update(&landing, &c), Proposal::Fail));
+    }
+
+    #[test]
+    fn settled_contact_joining_without_a_promotion_cancels_the_swipe() {
+        // Review SEM-04: a settled contact can join the fingers for other reasons (a palm turning
+        // into a finger). Only a promotion the tracker reports re-anchors.
+        let c = cfg();
+        let mut r = SwipeRecognizer::new();
+        r.update(&at(0, 3, Vec2::ZERO, true), &c);
+        let mut joined = at(8, 4, Vec2::ZERO, true);
+        joined.ids_changed = true;
+        assert!(matches!(r.update(&joined, &c), Proposal::Fail));
+    }
+
+    #[test]
+    fn promotion_before_anchoring_defers_one_frame_then_swipes_at_four() {
+        let mut c = cfg();
+        c.swipe_fingers = vec![4];
+        let mut r = SwipeRecognizer::new();
+        r.update(&at(0, 3, Vec2::ZERO, true), &c);
+        let mut promoted = at(8, 4, Vec2::ZERO, true);
+        promoted.ids_changed = true;
+        promoted.thumb_promoted = true;
+        assert!(matches!(r.update(&promoted, &c), Proposal::Possible));
+        let mut out = Vec::new();
+        for (i, d) in line(Vec2::new(-20.0, 0.0), 4).iter().enumerate() {
+            out.push(r.update(&at(16 + 8 * i as u64, 4, *d, true), &c));
+        }
+        assert_eq!(
+            swipes(&out),
+            vec![GestureKind::Swipe {
+                fingers: 4,
+                dir: Direction::Left
+            }]
+        );
+    }
+
+    #[test]
+    fn settled_lift_while_waiting_still_cancels_the_swipe() {
+        let mut c = cfg();
+        c.swipe_fingers = vec![3];
+        let mut r = SwipeRecognizer::new();
+        r.update(&at(0, 4, Vec2::ZERO, true), &c);
+        // Four fingers lift to three: a membership change that is not an increase.
+        let mut lift = at(8, 3, Vec2::ZERO, true);
+        lift.ids_changed = true;
+        assert!(matches!(r.update(&lift, &c), Proposal::Fail));
+    }
+
+    #[test]
+    fn promotion_to_an_unlistened_count_cancels_the_swipe() {
+        let mut c = cfg();
+        c.swipe_fingers = vec![3];
+        let mut r = SwipeRecognizer::new();
+        r.update(&at(0, 3, Vec2::ZERO, true), &c);
+        let mut promoted = at(8, 4, Vec2::ZERO, true);
+        promoted.ids_changed = true;
+        promoted.thumb_promoted = true;
+        assert!(matches!(r.update(&promoted, &c), Proposal::Fail));
     }
 
     #[test]

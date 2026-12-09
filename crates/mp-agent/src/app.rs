@@ -502,6 +502,11 @@ impl App {
     fn broadcast(&mut self, f: impl Fn(&Client) -> Option<AgentToUi>) {
         let mut stuck = Vec::new();
         for (id, c) in &self.clients {
+            // State goes only to sessions that completed a valid Hello (review IPC-03/04): a
+            // launcher or a mismatched client reads nothing.
+            if !c.session.established() {
+                continue;
+            }
             let Some(msg) = f(c) else { continue };
             let streaming = matches!(msg, AgentToUi::Frame { .. } | AgentToUi::Gesture { .. });
             if let Err(TrySendError::Full(_)) = c.tx.try_send(msg) {

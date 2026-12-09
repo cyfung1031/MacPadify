@@ -96,6 +96,39 @@ Why one executable (decision record):
 Single writer rule: **only the agent reads/writes the settings file.** The UI sends
 `SetSettings` and receives the validated result. There is no file watching.
 
+### IPC decode errors
+
+- Messages are length-prefixed frames of JSON (`mp-ipc::framing`), internally tagged by `type`
+  (`mp-ipc::protocol`). Unknown fields on a known message are ignored, so additive changes do
+  not break older peers.
+- An unknown `type` (a message from a newer peer) is a decode error, `FrameError::Json`. It is
+  never skipped silently. The frame was read in full, so the stream is still at a frame
+  boundary: `FrameError::is_recoverable()` is true for it, and not for truncation or I/O errors.
+- Both readers, `mp-agent` (`ipc_server`) and `mp-settings` (`ipc_client`), run
+  `mp-ipc::read_loop`, which applies `mp-ipc::ConnectionPolicy` (review IPC-04). Codec state and
+  session state are separate:
+  - Codec: `DecodeErrorPolicy::on_error`. A recoverable error (`FrameError::is_recoverable()`:
+    `Json` or `Empty`) leaves the stream at a frame boundary. Fatal errors (I/O, truncation,
+    `TooLarge`) end the connection. The UI then reconnects and gets a fresh `Welcome`.
+  - Before the handshake (a `Hello` with the exact version; on the UI side, the matching
+    `Welcome`): invalid frames, commands that need a session and mismatched handshake messages
+    share a budget of `HANDSHAKE_INVALID_BUDGET` (3). The next one ends the connection.
+    Commands are still delivered within the budget, so the agent can answer them with
+    `err-protocol-mismatch`. The documented exceptions use no budget: the launcher's
+    `OpenSettings`, and the agent's `Error` reply on the UI side.
+  - Each end also gives the peer `HANDSHAKE_DEADLINE` (5 s) to complete the handshake. Reads
+    block, so a `Watchdog` thread calls `Stream::shutdown`, which unblocks the read, and is
+    disarmed when the handshake completes. A silent connection holds one of the agent's four
+    client slots for at most that long.
+  - After the handshake, recoverable errors are skipped, so one bad message does not drop the
+    connection, but at most `MAX_CONSECUTIVE_ERRORS` (16) in a row; a valid message resets the
+    count. A mismatched `Hello` closes the session again.
+  - When either the reader or the writer of a connection ends, it shuts the stream down, so the
+    other ends too.
+- Skipped errors are logged at warn level, rate-limited per kind per connection: occurrences 1,
+  2, 4, 8, ... are logged and the rest are counted silently. A peer that keeps sending bad frames
+  cannot flood the log, and the policy allocates nothing.
+
 ---
 
 ## 3. Crate map
@@ -325,7 +358,9 @@ shows a warning (`warn-settings-unreadable` or `warn-settings-unwritable`). Bad 
 - `mp-ipc::PROTOCOL_VERSION`; `Hello` handshake rejects mismatches with a user-visible
   "Restart MacPadify to finish updating" message. The agent enforces it per connection
   (`mp-agent/src/session.rs`): until a `Hello` with the exact version arrives, every command
-  except the one-shot launcher's `OpenSettings` is refused with `err-protocol-mismatch`.
+  except the one-shot launcher's `OpenSettings` is refused with `err-protocol-mismatch`, and no
+  broadcast (status, devices, errors) is sent to the connection. The reader also bounds how long
+  and how often a peer may fail the handshake (§2, IPC decode errors).
   One-shot clients that need a command (`Quit` on take-over) send `Hello` first.
 - `.mprec` header carries its own format version.
 

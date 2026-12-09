@@ -84,6 +84,40 @@ impl FrameError {
     }
 }
 
+/// What a read loop does after a failed [`read_message`] call. Produced by
+/// [`DecodeErrorPolicy::on_error`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadAction {
+    /// Recoverable: read the next frame. `Some(n)` means this error is the `n`-th of its kind on the
+    /// connection and should be logged. `None` means the occurrence is rate-limited.
+    Continue(Option<u64>),
+    /// The stream is unusable or its position is unknown: end the connection.
+    Stop,
+}
+
+/// Per-connection policy for failed reads. A recoverable error is counted per kind and logged at
+/// occurrences 1, 2, 4, 8, ..., so a peer that keeps sending bad frames cannot flood the log. Every
+/// fatal error stops the loop. Two counters, no allocation.
+#[derive(Debug, Default)]
+pub struct DecodeErrorPolicy {
+    json: u64,
+    empty: u64,
+}
+
+impl DecodeErrorPolicy {
+    /// Decides what to do after `err`. Recoverable errors ([`FrameError::is_recoverable`]) continue,
+    /// everything else stops. Counters saturate, so the policy never panics.
+    pub fn on_error(&mut self, err: &FrameError) -> ReadAction {
+        let count = match err {
+            FrameError::Json(_) => &mut self.json,
+            FrameError::Empty => &mut self.empty,
+            _ => return ReadAction::Stop,
+        };
+        *count = count.saturating_add(1);
+        ReadAction::Continue(count.is_power_of_two().then_some(*count))
+    }
+}
+
 /// Serializes `msg` as one frame and writes it with a single `write_all`, then flushes.
 ///
 /// Nothing is written if the body exceeds [`MAX_MESSAGE_BYTES`], and serialization stops as soon
@@ -1111,5 +1145,127 @@ mod tests {
         }
         .to_string();
         assert!(short.contains('7') && short.contains("100"), "{short}");
+    }
+
+    // ---- read-loop policy -----------------------------------------------------------------------
+
+    fn json_error() -> FrameError {
+        FrameError::Json(serde_json::from_str::<u8>("x").unwrap_err())
+    }
+
+    #[test]
+    fn policy_matches_is_recoverable_for_every_error_kind() {
+        let errors = [
+            json_error(),
+            FrameError::Empty,
+            FrameError::TooLarge {
+                len: MAX_MESSAGE_BYTES as usize + 1,
+                limit: MAX_MESSAGE_BYTES as usize,
+            },
+            FrameError::Truncated {
+                expected: 8,
+                received: 3,
+            },
+            FrameError::Io(io::Error::other("boom")),
+        ];
+        for err in &errors {
+            let action = DecodeErrorPolicy::default().on_error(err);
+            assert_eq!(
+                action == ReadAction::Stop,
+                !err.is_recoverable(),
+                "{err:?} -> {action:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn policy_logs_first_and_power_of_two_occurrences_per_kind() {
+        let mut policy = DecodeErrorPolicy::default();
+        let logged: Vec<Option<u64>> = (0..9)
+            .map(|_| match policy.on_error(&json_error()) {
+                ReadAction::Continue(n) => n,
+                ReadAction::Stop => panic!("recoverable error must continue"),
+            })
+            .collect();
+        assert_eq!(
+            logged,
+            [
+                Some(1),
+                Some(2),
+                None,
+                Some(4),
+                None,
+                None,
+                None,
+                Some(8),
+                None
+            ]
+        );
+    }
+
+    #[test]
+    fn policy_counts_json_and_empty_errors_separately() {
+        let mut policy = DecodeErrorPolicy::default();
+        assert_eq!(
+            policy.on_error(&json_error()),
+            ReadAction::Continue(Some(1))
+        );
+        assert_eq!(
+            policy.on_error(&FrameError::Empty),
+            ReadAction::Continue(Some(1))
+        );
+        assert_eq!(
+            policy.on_error(&json_error()),
+            ReadAction::Continue(Some(2))
+        );
+        assert_eq!(
+            policy.on_error(&FrameError::Empty),
+            ReadAction::Continue(Some(2))
+        );
+        assert_eq!(
+            policy.on_error(&json_error()),
+            ReadAction::Continue(None),
+            "third json is rate-limited"
+        );
+    }
+
+    #[test]
+    fn policy_stops_on_fatal_error_without_touching_the_counters() {
+        let mut policy = DecodeErrorPolicy::default();
+        let fatal = FrameError::Truncated {
+            expected: 8,
+            received: 3,
+        };
+        assert_eq!(policy.on_error(&fatal), ReadAction::Stop);
+        assert_eq!(
+            policy.on_error(&json_error()),
+            ReadAction::Continue(Some(1))
+        );
+    }
+
+    #[test]
+    fn recoverable_frames_keep_the_loop_reading_the_next_frame() {
+        // A bad body, a zero-length header, then a good frame: the loop reads all three.
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&3u32.to_le_bytes());
+        bytes.extend_from_slice(b"{x}");
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        let mut good = Vec::new();
+        write_message(&mut good, &UiToAgent::Hello { protocol: 1 }).unwrap();
+        bytes.extend_from_slice(&good);
+        let mut r = bytes.as_slice();
+        let mut policy = DecodeErrorPolicy::default();
+        let mut decoded = None;
+        for _ in 0..4 {
+            match read_message::<UiToAgent>(&mut r) {
+                Ok(Some(msg)) => {
+                    decoded = Some(msg);
+                    break;
+                }
+                Ok(None) => panic!("unexpected EOF"),
+                Err(e) => assert!(matches!(policy.on_error(&e), ReadAction::Continue(_))),
+            }
+        }
+        assert_eq!(decoded, Some(UiToAgent::Hello { protocol: 1 }));
     }
 }
