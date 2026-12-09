@@ -95,8 +95,14 @@ pub fn build(cfg: &EngineConfig) -> Vec<Box<dyn Recognizer>> {
 }
 
 /// Boilerplate for recognizers whose logic is still a P1/P5 puzzle piece.
+///
+/// A stub is inert: `update` proposes nothing and never panics. The arbiter feeds every built
+/// recognizer on every frame, and the default configuration builds some of them (for example
+/// `Click` through the default middle-click binding), so a `todo!` here would abort the engine on
+/// the first touch.
 macro_rules! stub_recognizer {
     ($ty:ident, $id:expr, $prio:expr, $counts:pat, $phase:literal, $spec:literal) => {
+        #[doc = concat!("Inert until `", $phase, "`: ", $spec, ".")]
         #[derive(Default)]
         pub struct $ty {
             _private: (),
@@ -124,10 +130,7 @@ macro_rules! stub_recognizer {
                 cfg: &$crate::config::EngineConfig,
             ) -> $crate::recognizers::Proposal {
                 let _ = (s, cfg);
-                todo!(
-                    "{}",
-                    concat!($phase, " ", stringify!($ty), "::update — ", $spec)
-                )
+                $crate::recognizers::Proposal::Idle
             }
             fn reset(&mut self) {}
         }
@@ -145,3 +148,39 @@ pub mod scroll;
 pub mod swipe;
 pub mod tap;
 pub mod thumb_pinch;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mp_config::Settings;
+    use mp_core::DeviceInfo;
+
+    /// The stubs are built by the default configuration (`Click` through the default middle-click
+    /// binding, `ThumbPinch` through launchpad) and fed every frame. They must propose nothing,
+    /// and must not panic, for any touch state or tick.
+    #[test]
+    fn stub_recognizers_stay_idle_and_never_panic() {
+        let cfg = EngineConfig::compile(&Settings::default(), &DeviceInfo::mock());
+        let state = TouchState::default();
+        let mut recognizers: Vec<Box<dyn Recognizer>> = vec![
+            Box::new(click::ClickRecognizer::new()),
+            Box::new(pinch::PinchRecognizer::new()),
+            Box::new(pointer::PointerRecognizer::new()),
+            Box::new(rotate::RotateRecognizer::new()),
+            Box::new(scroll::ScrollRecognizer::new()),
+            Box::new(thumb_pinch::ThumbPinchRecognizer::new()),
+        ];
+        for r in &mut recognizers {
+            assert!(
+                matches!(r.update(&state, &cfg), Proposal::Idle),
+                "{:?} must propose nothing",
+                r.id()
+            );
+            assert!(matches!(
+                r.tick(Micros::from_ms(1_000), &cfg),
+                Proposal::Idle
+            ));
+            assert_eq!(r.next_deadline(), None);
+        }
+    }
+}

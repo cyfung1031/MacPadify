@@ -1,8 +1,23 @@
 //! Per-contact state, velocity, finger/thumb/palm classification. GESTURE_ENGINE.md §3.
 
-use mp_core::{Frame, Micros, Vec2};
+use mp_config::PalmRejection;
+use mp_core::{ContactPhase, Frame, Micros, Vec2, MAX_CONTACTS};
 
 use crate::config::EngineConfig;
+
+/// Weight of the newest instantaneous velocity in the per-contact EMA (GESTURE_ENGINE.md §3).
+const VELOCITY_ALPHA: f32 = 0.4;
+/// A contact wider or taller than this is a palm when the device reports its size.
+const PALM_SIZE_MM: f32 = 15.0;
+/// Positions farther than this from the pad origin on either axis are corrupt input.
+const SANE_POS_MM: f32 = 1000.0;
+/// Speed below which a contact is not "moving" for the thumb-pinch test, mm/ms.
+const PINCH_MIN_SPEED: f32 = 0.02;
+/// With this many non-palm contacts, a lowest contact in the thumb zone is a thumb even when still.
+const RESTING_THUMB_MIN_COUNT: u8 = 4;
+/// With this many non-palm contacts, a lowest contact in the thumb zone moving against the
+/// others is a thumb (pinch with a thumb).
+const PINCH_THUMB_MIN_COUNT: u8 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ContactClass {
@@ -33,16 +48,22 @@ pub struct TrackedContact {
 pub struct TouchState {
     pub t: Micros,
     pub dt: Micros,
+    /// Non-palm contacts: touching ones, plus those that lifted on this frame.
     pub contacts: Vec<TrackedContact>,
     /// Number of non-palm contacts touching (excludes `lifted`).
     pub count: u8,
-    /// True when the set of touching ids differs from the previous frame.
+    /// True when the set of touching non-palm ids differs from the previous frame.
     pub ids_changed: bool,
-    /// Largest finger count seen since all fingers were last lifted (reference "originalFingersCount").
+    /// Largest finger count of the current touch session. Kept after the last finger lifts
+    /// (so the release frame still reports the gesture's count) and restarted when a new
+    /// touch begins from zero fingers (reference "originalFingersCount").
     pub session_max_count: u8,
+    /// Mean position of touching non-palm contacts, mm.
     pub centroid: Vec2,
+    /// Mean displacement since last frame of the touching non-palm contacts that were also
+    /// touching last frame. Zero when there are none; landing or lifting fingers do not move it.
     pub centroid_delta: Vec2,
-    /// Mean distance of contacts to the centroid, mm.
+    /// Mean distance of touching non-palm contacts to the centroid, mm.
     pub spread_mm: f32,
     pub button: bool,
 }
@@ -68,31 +89,1198 @@ impl TouchState {
     }
 }
 
-#[derive(Default)]
+/// Tracker-internal bookkeeping around a `TrackedContact`. Palms stay in the tracker so
+/// that their lift and re-confidence are seen, but they never reach `TouchState`.
+#[derive(Debug, Clone, Copy)]
+struct Slot {
+    c: TrackedContact,
+    /// Reported in the current frame. Slots still unset after pass 1 vanished without a lift.
+    seen: bool,
+    /// Counted as a touching finger at the end of the previous frame.
+    was_counted: bool,
+}
+
+/// Folds frames into per-contact state. Scratch space is reserved in `new`, so `update`
+/// does not heap-allocate (ARCHITECTURE.md §11).
 pub struct ContactTracker {
-    contacts: Vec<TrackedContact>,
+    slots: Vec<Slot>,
     last_t: Option<Micros>,
-    session_max_count: u8,
+    snapshot: TouchState,
+}
+
+impl Default for ContactTracker {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl ContactTracker {
     pub fn new() -> Self {
-        Self::default()
+        // A frame holds at most MAX_CONTACTS unique ids. Touching contacts from the previous
+        // frame plus this frame's new ones bound the slot list at twice that.
+        ContactTracker {
+            slots: Vec::with_capacity(2 * MAX_CONTACTS),
+            last_t: None,
+            snapshot: TouchState {
+                contacts: Vec::with_capacity(2 * MAX_CONTACTS),
+                ..TouchState::default()
+            },
+        }
     }
 
-    /// Fold a frame into the tracker and return the snapshot for recognizers.
-    pub fn update(&mut self, frame: &Frame, cfg: &EngineConfig) -> TouchState {
-        let _ = (
-            frame,
-            cfg,
-            &mut self.contacts,
-            self.last_t,
-            self.session_max_count,
-        );
-        todo!("[P1] ContactTracker::update — GESTURE_ENGINE.md §3")
+    /// Fold a frame into the tracker and return the snapshot for recognizers. The snapshot is
+    /// owned by the tracker and valid until the next call.
+    ///
+    /// Rules (GESTURE_ENGINE.md §3):
+    /// - Timestamps: `dt` is the gap to the latest frame time seen, saturating at zero, so a
+    ///   non-monotonic clock never yields negative or inflated time. A zero `dt` moves positions but leaves
+    ///   velocity unchanged.
+    /// - A contact is a palm when palm rejection is on and its HID confidence is off or its
+    ///   reported size exceeds 15 mm. Palms are tracked but not counted.
+    /// - A palm that turns into a finger starts a new lifetime at its current position, so the
+    ///   jump is not treated as motion and the settle quarantine applies again.
+    /// - Thumb: the lowest non-palm contact inside `thumb_zone_mm` of the bottom edge is a
+    ///   thumb when there are at least four non-palm contacts, or at least three and it moves
+    ///   against the mean motion of the others.
+    /// - A contact that is reported with `Phase::Up`, or that vanishes without one, lifts. It
+    ///   stays in `contacts` (flagged `lifted`) for one frame.
+    /// - Duplicate ids within a frame: the first wins. Non-finite or out-of-range positions hold
+    ///   the previous position; a new contact with such a position is dropped.
+    pub fn update(&mut self, frame: &Frame, cfg: &EngineConfig) -> &TouchState {
+        let t = frame.t;
+        let dt = self
+            .last_t
+            .map_or(Micros::ZERO, |prev| t.saturating_sub(prev));
+        // The reference clock never goes backwards: after a regressed timestamp the next `dt`
+        // is measured from the latest time seen, not from the regressed one (which would
+        // inflate it and distort velocity).
+        self.last_t = Some(self.last_t.map_or(t, |prev| prev.max(t)));
+        let dt_ms = dt.as_ms_f32();
+
+        // Contacts that lifted last frame leave now.
+        self.slots.retain(|s| !s.c.lifted);
+        for s in &mut self.slots {
+            s.seen = false;
+        }
+
+        // Pass 1: fold in reported contacts.
+        for (idx, contact) in frame.contacts.iter().enumerate() {
+            // The first occurrence of an id wins, even when it is dropped below. Frames hold at
+            // most MAX_CONTACTS entries, so this quadratic scan is cheap and allocation-free.
+            if frame.contacts[..idx].iter().any(|c| c.id == contact.id) {
+                continue;
+            }
+            let palm = cfg.palm_rejection != PalmRejection::Off
+                && (!contact.confidence || oversized(contact.size));
+            let class = if palm {
+                ContactClass::Palm
+            } else {
+                ContactClass::Finger
+            };
+            let pos = sane_pos(contact.pos);
+            let lifting = contact.phase == ContactPhase::Up;
+
+            match self.slots.iter().position(|s| s.c.id == contact.id) {
+                Some(i) => {
+                    let s = &mut self.slots[i];
+                    s.seen = true;
+                    s.c.class = class;
+                    let reanchor = !palm && !s.was_counted;
+                    let p = pos.unwrap_or(s.c.pos);
+                    fold(&mut s.c, reanchor, p, t, dt_ms);
+                    if lifting {
+                        s.c.lifted = true;
+                    }
+                }
+                None => {
+                    if lifting {
+                        continue;
+                    }
+                    let Some(p) = pos else { continue };
+                    self.slots.push(Slot {
+                        c: TrackedContact {
+                            id: contact.id,
+                            down_at: t,
+                            start_pos: p,
+                            pos: p,
+                            prev_pos: p,
+                            velocity: Vec2::ZERO,
+                            total_travel_mm: 0.0,
+                            class,
+                            settled: false,
+                            lifted: false,
+                        },
+                        seen: true,
+                        was_counted: false,
+                    });
+                }
+            }
+        }
+
+        // Pass 2: contacts that vanished without a lift report are lifted now.
+        for s in &mut self.slots {
+            if !s.seen {
+                s.c.lifted = true;
+            }
+            s.c.settled = t.saturating_sub(s.c.down_at) >= cfg.settle;
+        }
+
+        // Pass 3: thumb classification from this frame's velocities.
+        classify_thumb(&mut self.slots, cfg);
+
+        // Pass 4: snapshot.
+        let Self {
+            slots, snapshot, ..
+        } = self;
+        let prev_count = snapshot.count;
+        snapshot.contacts.clear();
+        let mut changed = false;
+        let mut count = 0usize;
+        let mut sum = Vec2::ZERO;
+        let mut common = 0usize;
+        let mut delta_sum = Vec2::ZERO;
+        for s in slots.iter_mut() {
+            let counted = is_counted(&s.c);
+            if s.c.class != ContactClass::Palm {
+                snapshot.contacts.push(s.c);
+            }
+            if counted != s.was_counted {
+                changed = true;
+            }
+            if counted {
+                count += 1;
+                sum += s.c.pos;
+                if s.was_counted {
+                    common += 1;
+                    delta_sum += s.c.pos - s.c.prev_pos;
+                }
+            }
+            s.was_counted = counted;
+        }
+
+        let count_u8 = u8::try_from(count).unwrap_or(u8::MAX);
+        snapshot.t = t;
+        snapshot.dt = dt;
+        snapshot.button = frame.button;
+        snapshot.count = count_u8;
+        snapshot.ids_changed = changed;
+        snapshot.centroid = Vec2::ZERO;
+        snapshot.centroid_delta = Vec2::ZERO;
+        snapshot.spread_mm = 0.0;
+        if count > 0 {
+            let n = count as f32;
+            snapshot.centroid = sum.scale(1.0 / n);
+            snapshot.spread_mm = slots
+                .iter()
+                .filter(|s| is_counted(&s.c))
+                .map(|s| s.c.pos.dist(snapshot.centroid))
+                .sum::<f32>()
+                / n;
+            snapshot.session_max_count = if prev_count == 0 {
+                count_u8
+            } else {
+                snapshot.session_max_count.max(count_u8)
+            };
+        }
+        if common > 0 {
+            snapshot.centroid_delta = delta_sum.scale(1.0 / common as f32);
+        }
+        &self.snapshot
     }
 
     pub fn reset(&mut self) {
-        *self = Self::default();
+        self.slots.clear();
+        self.last_t = None;
+        let mut contacts = std::mem::take(&mut self.snapshot.contacts);
+        contacts.clear();
+        self.snapshot = TouchState {
+            contacts,
+            ..TouchState::default()
+        };
+    }
+}
+
+/// A touching contact that counts toward finger totals.
+fn is_counted(c: &TrackedContact) -> bool {
+    !c.lifted && c.class != ContactClass::Palm
+}
+
+/// Folds one observation into a contact. `reanchor` starts a new lifetime at `pos`.
+fn fold(c: &mut TrackedContact, reanchor: bool, pos: Vec2, t: Micros, dt_ms: f32) {
+    if reanchor {
+        c.down_at = t;
+        c.start_pos = pos;
+        c.pos = pos;
+        c.prev_pos = pos;
+        c.velocity = Vec2::ZERO;
+        c.total_travel_mm = 0.0;
+        return;
+    }
+    let delta = pos - c.pos;
+    c.prev_pos = c.pos;
+    c.pos = pos;
+    c.total_travel_mm += delta.length();
+    if dt_ms > 0.0 {
+        let instant = delta.scale(1.0 / dt_ms);
+        c.velocity = instant.scale(VELOCITY_ALPHA) + c.velocity.scale(1.0 - VELOCITY_ALPHA);
+    }
+}
+
+fn classify_thumb(slots: &mut [Slot], cfg: &EngineConfig) {
+    let mut count = 0usize;
+    let mut lowest: Option<usize> = None;
+    let mut velocity_sum = Vec2::ZERO;
+    for (i, s) in slots.iter().enumerate() {
+        if !is_counted(&s.c) {
+            continue;
+        }
+        count += 1;
+        velocity_sum += s.c.velocity;
+        match lowest {
+            Some(j) if s.c.pos.y <= slots[j].c.pos.y => {}
+            _ => lowest = Some(i),
+        }
+    }
+    let Some(i) = lowest else { return };
+    let Ok(count) = u8::try_from(count) else {
+        return;
+    };
+    if count < PINCH_THUMB_MIN_COUNT {
+        return;
+    }
+    let cand = slots[i].c;
+    // Distance from the bottom edge (y grows downward).
+    if cfg.pad_size_mm.y - cand.pos.y > cfg.thumb_zone_mm {
+        return;
+    }
+    let thumb = if count >= RESTING_THUMB_MIN_COUNT {
+        true
+    } else {
+        let others = (velocity_sum - cand.velocity).scale(1.0 / f32::from(count - 1));
+        cand.velocity.length() >= PINCH_MIN_SPEED
+            && others.length() >= PINCH_MIN_SPEED
+            && dot(cand.velocity, others) < 0.0
+    };
+    if thumb {
+        slots[i].c.class = ContactClass::Thumb;
+    }
+}
+
+fn dot(a: Vec2, b: Vec2) -> f32 {
+    a.x * b.x + a.y * b.y
+}
+
+/// Position in mm if it is finite and within the sanity bound.
+fn sane_pos(p: Vec2) -> Option<Vec2> {
+    let ok =
+        p.x.is_finite() && p.y.is_finite() && p.x.abs() <= SANE_POS_MM && p.y.abs() <= SANE_POS_MM;
+    ok.then_some(p)
+}
+
+/// True when a reported size is finite and larger than the palm threshold on either axis.
+fn oversized(size: Option<Vec2>) -> bool {
+    size.is_some_and(|s| {
+        s.x.is_finite() && s.y.is_finite() && (s.x > PALM_SIZE_MM || s.y > PALM_SIZE_MM)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mp_config::Settings;
+    use mp_core::{Contact, Contacts, DeviceId, DeviceInfo};
+
+    fn cfg() -> EngineConfig {
+        EngineConfig::compile(&Settings::default(), &DeviceInfo::mock())
+    }
+
+    /// Contact in the Move phase.
+    fn mv(id: u32, x: f32, y: f32) -> Contact {
+        Contact {
+            id,
+            pos: Vec2::new(x, y),
+            phase: ContactPhase::Move,
+            confidence: true,
+            size: None,
+        }
+    }
+
+    fn down(id: u32, x: f32, y: f32) -> Contact {
+        Contact {
+            phase: ContactPhase::Down,
+            ..mv(id, x, y)
+        }
+    }
+
+    fn up(id: u32, x: f32, y: f32) -> Contact {
+        Contact {
+            phase: ContactPhase::Up,
+            ..mv(id, x, y)
+        }
+    }
+
+    fn frame_us(t_us: u64, contacts: &[Contact]) -> Frame {
+        let mut v = Contacts::new();
+        for c in contacts {
+            v.push(*c);
+        }
+        Frame {
+            device: DeviceId(1),
+            t: Micros(t_us),
+            contacts: v,
+            button: false,
+        }
+    }
+
+    fn frame(t_ms: u64, contacts: &[Contact]) -> Frame {
+        frame_us(t_ms * 1000, contacts)
+    }
+
+    fn approx(a: f32, b: f32) {
+        assert!((a - b).abs() < 1e-4, "expected {b}, got {a}");
+    }
+
+    fn approx_v(a: Vec2, b: Vec2) {
+        approx(a.x, b.x);
+        approx(a.y, b.y);
+    }
+
+    fn find(state: &TouchState, id: u32) -> TrackedContact {
+        *state
+            .contacts
+            .iter()
+            .find(|c| c.id == id)
+            .unwrap_or_else(|| panic!("id {id} missing"))
+    }
+
+    #[test]
+    fn new_contact_starts_lifetime_at_frame_time_and_position() {
+        let mut tr = ContactTracker::new();
+        let s = tr.update(&frame(16, &[down(7, 30.0, 40.0)]), &cfg());
+        let c = find(s, 7);
+        assert_eq!(c.down_at, Micros::from_ms(16));
+        assert_eq!(c.start_pos, Vec2::new(30.0, 40.0));
+        assert_eq!(c.pos, c.start_pos);
+        assert_eq!(c.prev_pos, c.start_pos);
+        assert_eq!(c.velocity, Vec2::ZERO);
+        assert_eq!(c.total_travel_mm, 0.0);
+        assert_eq!(c.class, ContactClass::Finger);
+        assert!(!c.lifted);
+    }
+
+    #[test]
+    fn contact_settles_once_down_for_settle_duration() {
+        let cfg = cfg();
+        assert_eq!(cfg.settle, Micros::from_ms(40));
+        let mut tr = ContactTracker::new();
+        tr.update(&frame(0, &[down(1, 10.0, 10.0)]), &cfg);
+        for ms in [8, 16, 24, 32] {
+            let s = tr.update(&frame(ms, &[mv(1, 10.0, 10.0)]), &cfg);
+            assert!(!find(s, 1).settled, "settled too early at {ms} ms");
+        }
+        let s = tr.update(&frame(40, &[mv(1, 10.0, 10.0)]), &cfg);
+        assert!(
+            find(s, 1).settled,
+            "must settle exactly at the settle duration"
+        );
+    }
+
+    #[test]
+    fn velocity_is_ema_of_instantaneous_speed() {
+        let cfg = cfg();
+        let mut tr = ContactTracker::new();
+        tr.update(&frame(0, &[down(1, 0.0, 0.0)]), &cfg);
+        // 0.8 mm per 8 ms = 0.1 mm/ms.
+        let s = tr.update(&frame(8, &[mv(1, 0.8, 0.0)]), &cfg);
+        approx(find(s, 1).velocity.x, 0.4 * 0.1);
+        let s = tr.update(&frame(16, &[mv(1, 1.6, 0.0)]), &cfg);
+        approx(find(s, 1).velocity.x, 0.4 * 0.1 + 0.6 * 0.04);
+    }
+
+    #[test]
+    fn velocity_converges_to_steady_speed() {
+        let cfg = cfg();
+        let mut tr = ContactTracker::new();
+        tr.update(&frame(0, &[down(1, 0.0, 0.0)]), &cfg);
+        let mut x = 0.0;
+        let mut last = Vec2::ZERO;
+        for i in 1..=60u64 {
+            x += 0.8;
+            last = find(tr.update(&frame(i * 8, &[mv(1, x, 0.0)]), &cfg), 1).velocity;
+        }
+        approx(last.x, 0.1);
+        approx(last.y, 0.0);
+    }
+
+    #[test]
+    fn zero_dt_moves_position_but_keeps_velocity() {
+        let cfg = cfg();
+        let mut tr = ContactTracker::new();
+        tr.update(&frame(0, &[down(1, 0.0, 0.0)]), &cfg);
+        let before = find(tr.update(&frame(8, &[mv(1, 0.8, 0.0)]), &cfg), 1).velocity;
+        let s = tr.update(&frame(8, &[mv(1, 1.6, 0.0)]), &cfg);
+        let c = find(s, 1);
+        assert_eq!(s.dt, Micros::ZERO);
+        assert_eq!(c.velocity, before, "velocity must not change with zero dt");
+        assert!(c.velocity.x.is_finite());
+        approx(c.pos.x, 1.6);
+    }
+
+    #[test]
+    fn prev_pos_tracks_previous_frame_position() {
+        let cfg = cfg();
+        let mut tr = ContactTracker::new();
+        tr.update(&frame(0, &[down(1, 5.0, 5.0)]), &cfg);
+        let s = tr.update(&frame(8, &[mv(1, 6.0, 5.5)]), &cfg);
+        let c = find(s, 1);
+        assert_eq!(c.prev_pos, Vec2::new(5.0, 5.0));
+        assert_eq!(c.pos, Vec2::new(6.0, 5.5));
+    }
+
+    #[test]
+    fn total_travel_sums_absolute_motion_not_net_displacement() {
+        let cfg = cfg();
+        let mut tr = ContactTracker::new();
+        tr.update(&frame(0, &[down(1, 10.0, 10.0)]), &cfg);
+        tr.update(&frame(8, &[mv(1, 12.0, 10.0)]), &cfg);
+        let s = tr.update(&frame(16, &[mv(1, 10.0, 10.0)]), &cfg);
+        let c = find(s, 1);
+        approx(c.total_travel_mm, 4.0);
+        assert_eq!(c.pos, c.start_pos, "net displacement is zero");
+    }
+
+    #[test]
+    fn lift_marks_contact_then_removes_it_next_frame() {
+        let cfg = cfg();
+        let mut tr = ContactTracker::new();
+        tr.update(&frame(0, &[down(1, 10.0, 10.0), down(2, 20.0, 10.0)]), &cfg);
+        let s = tr.update(&frame(8, &[up(1, 11.0, 10.0), mv(2, 20.0, 10.0)]), &cfg);
+        assert_eq!(s.count, 1);
+        let lifted = find(s, 1);
+        assert!(lifted.lifted);
+        assert_eq!(
+            lifted.pos,
+            Vec2::new(11.0, 10.0),
+            "lift position is the reported one"
+        );
+        assert_eq!(s.touching().count(), 1);
+        let s = tr.update(&frame(16, &[mv(2, 20.0, 10.0)]), &cfg);
+        assert_eq!(
+            s.contacts.len(),
+            1,
+            "lifted contact is removed on the next frame"
+        );
+        assert_eq!(s.count, 1);
+    }
+
+    #[test]
+    fn silent_contact_without_up_is_treated_as_lifted() {
+        let cfg = cfg();
+        let mut tr = ContactTracker::new();
+        tr.update(&frame(0, &[down(1, 10.0, 10.0), down(2, 20.0, 10.0)]), &cfg);
+        let s = tr.update(&frame(8, &[mv(2, 20.0, 10.0)]), &cfg);
+        assert_eq!(s.count, 1);
+        assert!(find(s, 1).lifted);
+        assert!(s.ids_changed);
+        let s = tr.update(&frame(16, &[mv(2, 20.0, 10.0)]), &cfg);
+        assert!(s.contacts.iter().all(|c| c.id != 1));
+    }
+
+    #[test]
+    fn id_reuse_after_lift_starts_a_new_lifetime() {
+        let cfg = cfg();
+        let mut tr = ContactTracker::new();
+        tr.update(&frame(0, &[down(3, 10.0, 10.0)]), &cfg);
+        tr.update(&frame(100, &[mv(3, 10.0, 10.0)]), &cfg);
+        tr.update(&frame(108, &[up(3, 10.0, 10.0)]), &cfg);
+        let s = tr.update(&frame(116, &[down(3, 40.0, 40.0)]), &cfg);
+        let c = find(s, 3);
+        assert_eq!(c.down_at, Micros::from_ms(116));
+        assert_eq!(c.start_pos, Vec2::new(40.0, 40.0));
+        assert!(!c.settled);
+        assert_eq!(c.total_travel_mm, 0.0);
+    }
+
+    #[test]
+    fn up_for_unknown_id_is_ignored() {
+        let cfg = cfg();
+        let mut tr = ContactTracker::new();
+        let s = tr.update(&frame(0, &[up(9, 1.0, 1.0)]), &cfg);
+        assert!(s.contacts.is_empty());
+        assert_eq!(s.count, 0);
+        assert!(!s.ids_changed);
+    }
+
+    #[test]
+    fn low_confidence_contact_is_palm_hidden_from_snapshot_and_count() {
+        let cfg = cfg();
+        let mut tr = ContactTracker::new();
+        let palm = Contact {
+            confidence: false,
+            ..down(2, 60.0, 50.0)
+        };
+        let s = tr.update(&frame(0, &[down(1, 10.0, 10.0), palm]), &cfg);
+        assert_eq!(s.count, 1);
+        assert_eq!(s.contacts.len(), 1);
+        assert!(s.contacts.iter().all(|c| c.id != 2));
+        assert!(s.ids_changed, "first frame with a finger");
+        let palm_still = Contact {
+            confidence: false,
+            ..mv(2, 60.0, 50.0)
+        };
+        let s = tr.update(&frame(8, &[mv(1, 10.0, 10.0), palm_still]), &cfg);
+        assert_eq!(s.count, 1, "palm stays out of the count");
+        assert!(
+            !s.ids_changed,
+            "a palm appearing does not change the finger set"
+        );
+    }
+
+    #[test]
+    fn oversized_contact_is_palm_at_threshold_boundary() {
+        let cfg = cfg();
+        let mut tr = ContactTracker::new();
+        let big = Contact {
+            size: Some(Vec2::new(16.0, 5.0)),
+            ..down(1, 10.0, 10.0)
+        };
+        let edge = Contact {
+            size: Some(Vec2::new(15.0, 15.0)),
+            ..down(2, 40.0, 10.0)
+        };
+        let s = tr.update(&frame(0, &[big, edge]), &cfg);
+        assert_eq!(s.count, 1, "15 mm is not over the threshold, 16 mm is");
+        assert!(s.contacts.iter().all(|c| c.id == 2));
+    }
+
+    #[test]
+    fn palm_rejection_off_counts_palms_as_fingers() {
+        let mut cfg = cfg();
+        cfg.palm_rejection = PalmRejection::Off;
+        let mut tr = ContactTracker::new();
+        let palm = Contact {
+            confidence: false,
+            size: Some(Vec2::new(30.0, 30.0)),
+            ..down(2, 60.0, 50.0)
+        };
+        let s = tr.update(&frame(0, &[down(1, 10.0, 10.0), palm]), &cfg);
+        assert_eq!(s.count, 2);
+        assert!(s.contacts.iter().all(|c| c.class == ContactClass::Finger));
+    }
+
+    #[test]
+    fn palm_rejection_strict_still_rejects_palms() {
+        // Strict's edge-band rejection needs a typing signal the engine does not have yet
+        // (GESTURE_ENGINE.md §3), so Strict currently rejects exactly what Normal does.
+        let mut cfg = cfg();
+        cfg.palm_rejection = PalmRejection::Strict;
+        let mut tr = ContactTracker::new();
+        let palm = Contact {
+            confidence: false,
+            ..down(2, 60.0, 50.0)
+        };
+        let s = tr.update(&frame(0, &[down(1, 10.0, 10.0), palm]), &cfg);
+        assert_eq!(s.count, 1);
+    }
+
+    #[test]
+    fn palm_turning_into_finger_reanchors_without_jump_and_restarts_lifetime() {
+        let cfg = cfg();
+        let mut tr = ContactTracker::new();
+        let palm = Contact {
+            confidence: false,
+            ..down(5, 20.0, 20.0)
+        };
+        tr.update(&frame(0, &[palm]), &cfg);
+        // Confidence returns 40 ms later, at a far-away position.
+        let s = tr.update(&frame(40, &[mv(5, 80.0, 30.0)]), &cfg);
+        let c = find(s, 5);
+        assert_eq!(s.count, 1);
+        assert!(
+            s.ids_changed,
+            "a palm becoming a finger is a membership change"
+        );
+        assert_eq!(c.down_at, Micros::from_ms(40));
+        assert_eq!(c.start_pos, Vec2::new(80.0, 30.0));
+        assert_eq!(c.prev_pos, c.pos, "the jump is not motion");
+        assert_eq!(c.velocity, Vec2::ZERO);
+        assert_eq!(c.total_travel_mm, 0.0);
+        assert!(!c.settled, "re-confirmed contact is quarantined again");
+        assert_eq!(s.centroid_delta, Vec2::ZERO);
+    }
+
+    #[test]
+    fn lowest_contact_in_thumb_zone_is_thumb_with_four_contacts() {
+        let cfg = cfg();
+        assert_eq!(cfg.pad_size_mm.y, 65.0);
+        assert_eq!(cfg.thumb_zone_mm, 15.0);
+        let mut tr = ContactTracker::new();
+        // Lowest contact is 5 mm from the bottom edge (y = 65).
+        let s = tr.update(
+            &frame(
+                0,
+                &[
+                    down(1, 10.0, 20.0),
+                    down(2, 30.0, 30.0),
+                    down(3, 50.0, 40.0),
+                    down(4, 70.0, 60.0),
+                ],
+            ),
+            &cfg,
+        );
+        assert_eq!(s.count, 4);
+        assert_eq!(find(s, 4).class, ContactClass::Thumb);
+        for id in 1..=3 {
+            assert_eq!(find(s, id).class, ContactClass::Finger);
+        }
+    }
+
+    #[test]
+    fn lowest_contact_outside_thumb_zone_is_not_thumb() {
+        let cfg = cfg();
+        let mut tr = ContactTracker::new();
+        // Lowest contact is 25 mm from the bottom edge.
+        let s = tr.update(
+            &frame(
+                0,
+                &[
+                    down(1, 10.0, 20.0),
+                    down(2, 30.0, 30.0),
+                    down(3, 50.0, 30.0),
+                    down(4, 70.0, 40.0),
+                ],
+            ),
+            &cfg,
+        );
+        assert!(s.contacts.iter().all(|c| c.class == ContactClass::Finger));
+    }
+
+    #[test]
+    fn three_resting_contacts_do_not_make_a_thumb() {
+        let cfg = cfg();
+        let mut tr = ContactTracker::new();
+        let s = tr.update(
+            &frame(
+                0,
+                &[
+                    down(1, 10.0, 20.0),
+                    down(2, 30.0, 30.0),
+                    down(3, 50.0, 60.0),
+                ],
+            ),
+            &cfg,
+        );
+        assert_eq!(s.count, 3);
+        assert!(s.contacts.iter().all(|c| c.class == ContactClass::Finger));
+    }
+
+    /// Three contacts for `frames` frames: the lowest (id 3) moves by `thumb_v` and the other
+    /// two by `others_v` per frame (mm).
+    fn run_three(thumb_v: Vec2, others_v: Vec2, frames: u64) -> TouchState {
+        let cfg = cfg();
+        let mut tr = ContactTracker::new();
+        let mut p = [
+            Vec2::new(10.0, 20.0),
+            Vec2::new(30.0, 30.0),
+            Vec2::new(50.0, 60.0),
+        ];
+        tr.update(
+            &frame(
+                0,
+                &[
+                    down(1, p[0].x, p[0].y),
+                    down(2, p[1].x, p[1].y),
+                    down(3, p[2].x, p[2].y),
+                ],
+            ),
+            &cfg,
+        );
+        let mut last = TouchState::default();
+        for i in 1..=frames {
+            p[0] += others_v;
+            p[1] += others_v;
+            p[2] += thumb_v;
+            let s = tr.update(
+                &frame(
+                    i * 8,
+                    &[
+                        mv(1, p[0].x, p[0].y),
+                        mv(2, p[1].x, p[1].y),
+                        mv(3, p[2].x, p[2].y),
+                    ],
+                ),
+                &cfg,
+            );
+            last = s.clone();
+        }
+        last
+    }
+
+    #[test]
+    fn three_contacts_with_lowest_moving_against_others_is_thumb() {
+        // Thumb moves up (-y) while the other two move down (+y).
+        let s = run_three(Vec2::new(0.0, -0.5), Vec2::new(0.0, 0.5), 10);
+        assert_eq!(find(&s, 3).class, ContactClass::Thumb);
+        assert_eq!(find(&s, 1).class, ContactClass::Finger);
+    }
+
+    #[test]
+    fn three_contacts_moving_together_do_not_make_a_thumb() {
+        let s = run_three(Vec2::new(0.0, 0.5), Vec2::new(0.0, 0.5), 10);
+        assert!(s.contacts.iter().all(|c| c.class == ContactClass::Finger));
+    }
+
+    #[test]
+    fn three_contacts_with_still_thumb_are_not_pinch_thumb() {
+        let s = run_three(Vec2::ZERO, Vec2::new(0.0, -0.5), 10);
+        assert!(s.contacts.iter().all(|c| c.class == ContactClass::Finger));
+    }
+
+    #[test]
+    fn ids_changed_tracks_membership_of_touching_fingers() {
+        let cfg = cfg();
+        let mut tr = ContactTracker::new();
+        let s = tr.update(&frame(0, &[down(1, 10.0, 10.0), down(2, 30.0, 10.0)]), &cfg);
+        assert!(s.ids_changed);
+        let s = tr.update(&frame(8, &[mv(1, 10.0, 10.0), mv(2, 30.0, 10.0)]), &cfg);
+        assert!(!s.ids_changed);
+        let s = tr.update(&frame(16, &[up(1, 10.0, 10.0), mv(2, 30.0, 10.0)]), &cfg);
+        assert!(s.ids_changed, "the lift frame changes the touching set");
+        let s = tr.update(&frame(24, &[mv(2, 30.0, 10.0)]), &cfg);
+        assert!(!s.ids_changed);
+        let s = tr.update(&frame(32, &[down(4, 50.0, 10.0), mv(2, 30.0, 10.0)]), &cfg);
+        assert!(s.ids_changed);
+    }
+
+    #[test]
+    fn session_max_count_keeps_largest_count_until_new_touch() {
+        let cfg = cfg();
+        let mut tr = ContactTracker::new();
+        let s = tr.update(&frame(0, &[down(1, 10.0, 10.0)]), &cfg);
+        assert_eq!(s.session_max_count, 1);
+        tr.update(&frame(8, &[down(2, 30.0, 10.0), mv(1, 10.0, 10.0)]), &cfg);
+        let s = tr.update(
+            &frame(
+                16,
+                &[down(3, 50.0, 10.0), mv(1, 10.0, 10.0), mv(2, 30.0, 10.0)],
+            ),
+            &cfg,
+        );
+        assert_eq!(s.session_max_count, 3);
+        let s = tr.update(&frame(24, &[mv(1, 10.0, 10.0), mv(2, 30.0, 10.0)]), &cfg);
+        assert_eq!(
+            s.session_max_count, 3,
+            "dropping fingers keeps the session maximum"
+        );
+        let s = tr.update(&frame(32, &[up(1, 10.0, 10.0), up(2, 30.0, 10.0)]), &cfg);
+        assert_eq!(s.count, 0);
+        assert_eq!(
+            s.session_max_count, 3,
+            "release frame still reports the gesture's count"
+        );
+        let s = tr.update(&frame(40, &[]), &cfg);
+        assert_eq!(s.session_max_count, 3);
+        let s = tr.update(&frame(48, &[down(9, 10.0, 10.0)]), &cfg);
+        assert_eq!(s.session_max_count, 1, "a new touch restarts the session");
+    }
+
+    #[test]
+    fn centroid_and_spread_use_touching_non_palm_contacts() {
+        let cfg = cfg();
+        let mut tr = ContactTracker::new();
+        let palm = Contact {
+            confidence: false,
+            ..down(3, 90.0, 60.0)
+        };
+        let s = tr.update(
+            &frame(0, &[down(1, 10.0, 10.0), down(2, 20.0, 10.0), palm]),
+            &cfg,
+        );
+        approx_v(s.centroid, Vec2::new(15.0, 10.0));
+        approx(s.spread_mm, 5.0);
+    }
+
+    #[test]
+    fn single_contact_has_zero_spread_and_centroid_at_itself() {
+        let cfg = cfg();
+        let mut tr = ContactTracker::new();
+        let s = tr.update(&frame(0, &[down(1, 12.0, 34.0)]), &cfg);
+        approx_v(s.centroid, Vec2::new(12.0, 34.0));
+        assert_eq!(s.spread_mm, 0.0);
+        assert_eq!(s.centroid_delta, Vec2::ZERO, "no previous frame");
+    }
+
+    #[test]
+    fn centroid_delta_uses_common_contacts_and_ignores_landing_fingers() {
+        let cfg = cfg();
+        let mut tr = ContactTracker::new();
+        tr.update(&frame(0, &[down(1, 10.0, 10.0), down(2, 20.0, 10.0)]), &cfg);
+        let s = tr.update(&frame(8, &[mv(1, 12.0, 10.0), mv(2, 22.0, 10.0)]), &cfg);
+        approx_v(s.centroid_delta, Vec2::new(2.0, 0.0));
+        // A third finger lands far away; the delta of the common pair is unchanged.
+        let s = tr.update(
+            &frame(
+                16,
+                &[mv(1, 14.0, 10.0), mv(2, 24.0, 10.0), down(3, 80.0, 50.0)],
+            ),
+            &cfg,
+        );
+        approx_v(s.centroid_delta, Vec2::new(2.0, 0.0));
+        // Contact 1 lifts. Common contacts are now 2 (moved 2 mm) and 3 (still): mean 1 mm.
+        let s = tr.update(
+            &frame(
+                24,
+                &[up(1, 14.0, 10.0), mv(2, 26.0, 10.0), mv(3, 80.0, 50.0)],
+            ),
+            &cfg,
+        );
+        approx_v(s.centroid_delta, Vec2::new(1.0, 0.0));
+    }
+
+    #[test]
+    fn centroid_delta_is_zero_when_no_contact_carries_over() {
+        let cfg = cfg();
+        let mut tr = ContactTracker::new();
+        tr.update(&frame(0, &[down(1, 10.0, 10.0)]), &cfg);
+        let s = tr.update(&frame(8, &[up(1, 10.0, 10.0)]), &cfg);
+        assert_eq!(s.centroid_delta, Vec2::ZERO);
+        let s = tr.update(&frame(16, &[down(2, 60.0, 60.0)]), &cfg);
+        assert_eq!(s.centroid_delta, Vec2::ZERO);
+    }
+
+    #[test]
+    fn duplicate_ids_in_one_frame_keep_the_first() {
+        let cfg = cfg();
+        let mut tr = ContactTracker::new();
+        let s = tr.update(&frame(0, &[down(1, 10.0, 10.0), down(1, 50.0, 50.0)]), &cfg);
+        assert_eq!(s.count, 1);
+        assert_eq!(find(s, 1).pos, Vec2::new(10.0, 10.0));
+        let s = tr.update(&frame(8, &[mv(1, 11.0, 10.0), up(1, 60.0, 60.0)]), &cfg);
+        assert_eq!(
+            find(s, 1).pos,
+            Vec2::new(11.0, 10.0),
+            "a later Up with the same id is ignored"
+        );
+        assert!(!find(s, 1).lifted);
+    }
+
+    #[test]
+    fn non_finite_position_holds_previous_position() {
+        let cfg = cfg();
+        let mut tr = ContactTracker::new();
+        tr.update(&frame(0, &[down(1, 10.0, 10.0)]), &cfg);
+        tr.update(&frame(8, &[mv(1, 10.5, 10.0)]), &cfg);
+        let s = tr.update(&frame(16, &[mv(1, f32::NAN, 10.0)]), &cfg);
+        let c = find(s, 1);
+        assert_eq!(c.pos, Vec2::new(10.5, 10.0));
+        assert!(c.velocity.x.is_finite() && c.velocity.y.is_finite());
+        assert!(!c.lifted);
+        let s = tr.update(&frame(24, &[mv(1, f32::INFINITY, f32::INFINITY)]), &cfg);
+        assert_eq!(find(s, 1).pos, Vec2::new(10.5, 10.0));
+    }
+
+    #[test]
+    fn out_of_range_position_is_rejected_and_new_contact_is_dropped() {
+        let cfg = cfg();
+        let mut tr = ContactTracker::new();
+        let s = tr.update(
+            &frame(0, &[down(1, 1.0e7, 10.0), down(2, 10.0, 10.0)]),
+            &cfg,
+        );
+        assert_eq!(
+            s.count, 1,
+            "an unanchored contact with a corrupt position is dropped"
+        );
+        assert_eq!(s.contacts[0].id, 2);
+    }
+
+    #[test]
+    fn non_finite_size_is_treated_as_unreported() {
+        let cfg = cfg();
+        let mut tr = ContactTracker::new();
+        let c = Contact {
+            size: Some(Vec2::new(f32::NAN, f32::NAN)),
+            ..down(1, 10.0, 10.0)
+        };
+        let s = tr.update(&frame(0, &[c]), &cfg);
+        assert_eq!(s.count, 1);
+    }
+
+    #[test]
+    fn non_monotonic_time_gives_zero_dt_and_finite_velocity() {
+        let cfg = cfg();
+        let mut tr = ContactTracker::new();
+        tr.update(&frame_us(100_000, &[down(1, 10.0, 10.0)]), &cfg);
+        tr.update(&frame_us(108_000, &[mv(1, 10.8, 10.0)]), &cfg);
+        let s = tr.update(&frame_us(50_000, &[mv(1, 11.6, 10.0)]), &cfg);
+        assert_eq!(s.dt, Micros::ZERO);
+        assert!(find(s, 1).velocity.x.is_finite());
+        // Still behind the latest time seen: zero, not 8 ms from the regressed timestamp.
+        let s = tr.update(&frame_us(58_000, &[mv(1, 12.4, 10.0)]), &cfg);
+        assert_eq!(s.dt, Micros::ZERO);
+        // Measured from the latest time seen once the clock passes it.
+        let s = tr.update(&frame_us(116_000, &[mv(1, 13.2, 10.0)]), &cfg);
+        assert_eq!(s.dt, Micros::from_ms(8));
+    }
+
+    #[test]
+    fn dt_is_zero_on_first_frame_then_frame_interval() {
+        let cfg = cfg();
+        let mut tr = ContactTracker::new();
+        let s = tr.update(&frame(20, &[down(1, 1.0, 1.0)]), &cfg);
+        assert_eq!(s.dt, Micros::ZERO);
+        assert_eq!(s.t, Micros::from_ms(20));
+        let s = tr.update(&frame(28, &[mv(1, 1.0, 1.0)]), &cfg);
+        assert_eq!(s.dt, Micros::from_ms(8));
+    }
+
+    #[test]
+    fn button_is_passed_through() {
+        let cfg = cfg();
+        let mut tr = ContactTracker::new();
+        let mut f = frame(0, &[]);
+        f.button = true;
+        assert!(tr.update(&f, &cfg).button);
+        assert!(!tr.update(&frame(8, &[]), &cfg).button);
+    }
+
+    #[test]
+    fn empty_frames_produce_empty_state() {
+        let cfg = cfg();
+        let mut tr = ContactTracker::new();
+        let s = tr.update(&frame(0, &[]), &cfg);
+        assert_eq!(s.count, 0);
+        assert!(s.contacts.is_empty());
+        assert!(!s.ids_changed);
+        assert_eq!(s.centroid, Vec2::ZERO);
+        assert_eq!(s.spread_mm, 0.0);
+    }
+
+    #[test]
+    fn ten_contacts_churn_without_reallocating() {
+        // Ten fingers move, lift together, and land again with fresh ids, repeatedly. Each
+        // frame carries at most MAX_CONTACTS entries, so lifts and landings go in separate frames.
+        let cfg = cfg();
+        let mut tr = ContactTracker::new();
+        let slot_cap = tr.slots.capacity();
+        let snap_cap = tr.snapshot.contacts.capacity();
+        let x = |i: usize| 5.0 + i as f32 * 9.0;
+        let mut next_id = 0u32;
+        let mut ids: Vec<u32> = (0..10)
+            .map(|_| {
+                next_id += 1;
+                next_id - 1
+            })
+            .collect();
+        let land = |ids: &[u32]| -> Vec<Contact> {
+            ids.iter()
+                .enumerate()
+                .map(|(i, id)| down(*id, x(i), 30.0))
+                .collect()
+        };
+        tr.update(&frame(0, &land(&ids)), &cfg);
+        for step in 1..=300u64 {
+            let t = step * 8;
+            let contacts: Vec<Contact> = match step % 10 {
+                0 => ids
+                    .iter()
+                    .enumerate()
+                    .map(|(i, id)| up(*id, x(i), 30.0))
+                    .collect(),
+                1 if step > 1 => {
+                    ids = (0..10)
+                        .map(|_| {
+                            next_id += 1;
+                            next_id - 1
+                        })
+                        .collect();
+                    land(&ids)
+                }
+                _ => ids
+                    .iter()
+                    .enumerate()
+                    .map(|(i, id)| mv(*id, x(i), 30.0 + step as f32 * 0.01))
+                    .collect(),
+            };
+            let s = tr.update(&frame(t, &contacts), &cfg);
+            assert!(s.count <= 10);
+        }
+        assert_eq!(tr.slots.capacity(), slot_cap, "slot storage must not grow");
+        assert_eq!(
+            tr.snapshot.contacts.capacity(),
+            snap_cap,
+            "snapshot storage must not grow"
+        );
+    }
+
+    #[test]
+    fn reset_clears_state_and_next_frame_reports_membership_change() {
+        let cfg = cfg();
+        let mut tr = ContactTracker::new();
+        tr.update(&frame(0, &[down(1, 10.0, 10.0), down(2, 20.0, 10.0)]), &cfg);
+        tr.update(&frame(8, &[mv(1, 10.0, 10.0), mv(2, 20.0, 10.0)]), &cfg);
+        tr.reset();
+        let s = tr.update(&frame(16, &[mv(1, 10.0, 10.0), mv(2, 20.0, 10.0)]), &cfg);
+        assert!(s.ids_changed);
+        assert_eq!(s.session_max_count, 2);
+        assert_eq!(s.dt, Micros::ZERO, "no previous frame after reset");
+        tr.reset();
+        let s = tr.update(&frame(24, &[]), &cfg);
+        assert_eq!(s.session_max_count, 0);
+    }
+
+    #[test]
+    fn longest_settled_delta_ignores_unsettled_contacts() {
+        let cfg = cfg();
+        let mut tr = ContactTracker::new();
+        tr.update(&frame(0, &[down(1, 10.0, 10.0)]), &cfg);
+        let s = tr.update(&frame(8, &[down(2, 30.0, 10.0), mv(1, 10.5, 10.0)]), &cfg);
+        // Contact 1 moved, but neither contact has settled yet.
+        assert!(!find(s, 2).settled);
+        assert!(!find(s, 1).settled);
+        approx_v(s.longest_settled_delta(), Vec2::ZERO);
+        // Contact 1 settles at 40 ms and is still; contact 2 settles and moves 4 mm.
+        let s = tr.update(&frame(48, &[mv(1, 10.5, 10.0), mv(2, 34.0, 10.0)]), &cfg);
+        assert!(find(s, 2).settled);
+        approx_v(s.longest_settled_delta(), Vec2::new(4.0, 0.0));
+    }
+
+    #[test]
+    fn duplicate_id_first_occurrence_wins_even_when_it_is_dropped() {
+        let cfg = cfg();
+        let mut tr = ContactTracker::new();
+        // The first id 4 has a corrupt position and is dropped. The second must not revive it.
+        let s = tr.update(
+            &frame(0, &[down(4, 1.0e7, 10.0), down(4, 10.0, 10.0)]),
+            &cfg,
+        );
+        assert!(
+            s.contacts.is_empty(),
+            "a dropped first occurrence still claims its id"
+        );
+        assert_eq!(s.count, 0);
+        // An Up followed by a Down for an unknown id in one frame: the Up wins.
+        let s = tr.update(&frame(8, &[up(5, 10.0, 10.0), down(5, 20.0, 20.0)]), &cfg);
+        assert!(
+            s.contacts.is_empty(),
+            "the Up is the first occurrence, so nothing is created"
+        );
+        assert_eq!(s.count, 0);
+    }
+
+    #[test]
+    fn thumb_is_the_lowest_non_palm_contact_even_when_a_palm_is_lower() {
+        let cfg = cfg();
+        let mut tr = ContactTracker::new();
+        let palm = Contact {
+            confidence: false,
+            ..down(5, 90.0, 64.0)
+        };
+        let s = tr.update(
+            &frame(
+                0,
+                &[
+                    down(1, 10.0, 20.0),
+                    down(2, 30.0, 30.0),
+                    down(3, 50.0, 40.0),
+                    down(4, 70.0, 60.0),
+                    palm,
+                ],
+            ),
+            &cfg,
+        );
+        assert_eq!(s.count, 4);
+        assert_eq!(
+            find(s, 4).class,
+            ContactClass::Thumb,
+            "the palm at y = 64 mm must not shadow the lowest finger"
+        );
+    }
+
+    #[test]
+    fn thumb_class_is_recomputed_every_frame() {
+        let cfg = cfg();
+        let mut tr = ContactTracker::new();
+        tr.update(
+            &frame(
+                0,
+                &[
+                    down(1, 10.0, 20.0),
+                    down(2, 30.0, 30.0),
+                    down(3, 50.0, 40.0),
+                    down(4, 70.0, 60.0),
+                ],
+            ),
+            &cfg,
+        );
+        let s = tr.update(
+            &frame(
+                8,
+                &[
+                    mv(1, 10.0, 20.0),
+                    mv(2, 30.0, 30.0),
+                    mv(3, 50.0, 40.0),
+                    mv(4, 70.0, 60.0),
+                ],
+            ),
+            &cfg,
+        );
+        assert_eq!(
+            find(s, 4).class,
+            ContactClass::Thumb,
+            "four contacts: resting thumb"
+        );
+        // Finger 3 lifts. Three contacts remain and the still lowest one does not qualify.
+        let s = tr.update(
+            &frame(
+                16,
+                &[
+                    up(3, 50.0, 40.0),
+                    mv(1, 10.0, 20.0),
+                    mv(2, 30.0, 30.0),
+                    mv(4, 70.0, 60.0),
+                ],
+            ),
+            &cfg,
+        );
+        assert_eq!(s.count, 3);
+        assert_eq!(find(s, 4).class, ContactClass::Finger);
+    }
+
+    #[test]
+    fn huge_timestamp_gap_keeps_velocity_finite() {
+        let cfg = cfg();
+        let mut tr = ContactTracker::new();
+        tr.update(&frame_us(0, &[down(1, 0.0, 0.0)]), &cfg);
+        let s = tr.update(&frame_us(u64::MAX, &[mv(1, 1.0, 0.0)]), &cfg);
+        assert_eq!(s.dt, Micros(u64::MAX));
+        let v = find(s, 1).velocity;
+        assert!(v.x.is_finite() && v.y.is_finite());
+        assert!(
+            v.x >= 0.0 && v.x < 1e-6,
+            "a 1 mm move over an enormous gap is effectively stationary, got {}",
+            v.x
+        );
+    }
+
+    #[test]
+    fn lifting_palm_is_not_a_finger_membership_change() {
+        let cfg = cfg();
+        let mut tr = ContactTracker::new();
+        let palm = Contact {
+            confidence: false,
+            ..down(2, 60.0, 50.0)
+        };
+        tr.update(&frame(0, &[down(1, 10.0, 10.0), palm]), &cfg);
+        let palm_up = Contact {
+            confidence: false,
+            ..up(2, 60.0, 50.0)
+        };
+        let s = tr.update(&frame(8, &[mv(1, 10.0, 10.0), palm_up]), &cfg);
+        assert_eq!(s.count, 1);
+        assert!(
+            !s.ids_changed,
+            "a palm lifting does not change the finger set"
+        );
     }
 }

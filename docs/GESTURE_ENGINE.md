@@ -38,21 +38,65 @@ heuristically. We make it explicit:
   to millimetres. Y grows downward (Windows convention). Missing physical units ⇒ assume a
   100 × 65 mm pad and flag `DeviceInfo.size_is_guess`.
 
+Clarified behaviour (implemented in `mp-core/src/assembler.rs`):
+- A hybrid frame completes at N unique ids; a parallel report (`contact_count == contacts.len()`)
+  is complete even if duplicate ids reduced its unique count.
+- `contact_count > 10` (capacity) drops the report. `Some(0)` with contacts and nothing pending
+  is dropped. `Some(0)` with no contacts is an empty frame: every touching contact lifts.
+- A partial frame with no contacts received is dropped, not padded. Padding fills the announced
+  count with touching contacts of the last frame that did not arrive, at their last positions;
+  any touching contact left over lifts. This is the spec rule;
+  `references/threefingerdragonwindows.md` §3 says to invent positions instead, which we do not do.
+- Every frame is a complete snapshot of the touching contacts. A touching contact missing from a
+  complete frame is emitted as `Up` in that frame when there is room; when the survivors and new
+  contacts fill all 10 slots, the lift is left implicit (absent = lifted) rather than sent as a
+  separate lift-only frame, which would make the survivors look lifted. A tip-0 contact that was
+  never touching is dropped silently. Idle empty reports emit nothing.
+- Physical button: a change emits a frame even when no contact touches. Silence releases it.
+- Silence: the lift happens at `last report + silence` (`next_deadline`). Whichever comes first,
+  a tick at or after that instant or a later report whose gap reaches `silence`, the lift frame
+  is stamped with the deadline, so output does not depend on tick cadence. Partial frames are
+  dropped at the same point, and expiry is applied before a late report is classified, so a
+  continuation arriving after the deadline is dropped whether or not a tick ran first.
+- Frame time: Scan Time deltas (100 µs units, 16-bit wrap) from the last accepted report. The first
+  value after inactivity is only a base; a step of at least half the range is out of order and
+  keeps the clock. Without Scan Time, host time, and the scan base is dropped. A scan time more
+  than 50 ms ahead of host time is a corrupt jump and is rebased on host time, so frame times stay
+  in the host deadline domain. Frame times never decrease.
+- Zero heap allocation: `push` and `on_tick` use inline `ArrayVec`s; the caller owns `out`.
+
 ## 3. ContactTracker (`mp-engine/src/tracker.rs`)
 
 Per contact id: `down_at`, `start_pos`, `pos`, `prev_pos`, `velocity` (EMA, α=0.4, mm/ms),
 `total_travel`, `class: Finger | Thumb | Palm`, `settled: bool` (down ≥ `finger_settle_ms`).
 
 Classification
-- `Palm`: HID confidence=0, or contact width/height > 15 mm when reported.
-  Palms are invisible to recognizers (strict mode also rejects contacts in the top/side 3 mm
-  band while typing — future).
-- `Thumb`: the lowest contact, inside `thumb_zone_mm` from bottom edge, when ≥4 contacts, or
-  moving opposite to the centroid of the others during a pinch.
+- `Palm`: HID confidence=0, or contact width or height > 15 mm when reported. Palms are tracked
+  (so their lift and re-confidence are seen) but are invisible to recognizers and do not count.
+  `palm_rejection = off` disables this. `strict` currently rejects exactly what `normal` does;
+  its edge-band rule (top/side 3 mm while typing) needs a typing signal the engine lacks.
+- A palm that turns into a finger starts a new lifetime at its current position: `down_at` and
+  `start_pos` reset, travel and velocity reset, and the settle quarantine applies again. The
+  jump is not counted as motion.
+- `Thumb`: the lowest non-palm contact, inside `thumb_zone_mm` of the bottom edge, when there
+  are ≥4 non-palm contacts (resting thumb), or ≥3 and it moves against the mean motion of the
+  others (speed ≥ 0.02 mm/ms on both). Classified per frame.
 
-TouchState (what recognizers see): `fingers: SmallVec<TrackedContact>` (palms removed),
-`count`, `centroid`, `centroid_delta`, `spread` (mean distance to centroid), `spread_ratio`
-vs gesture start, `angle_delta`, `button_down`, `t`.
+Timing and identity
+- `dt` = gap to the previous frame, saturating at zero. A zero or backwards step moves positions
+  but leaves velocity unchanged, so a non-monotonic clock cannot produce NaN or infinity.
+- A contact missing from a frame without a `Phase::Up` is lifted, as if reported.
+- The first occurrence of a duplicate id in one frame wins. Non-finite or out-of-range positions
+  (beyond 1000 mm of the origin) hold the previous position; a new contact with such a position
+  is dropped.
+
+TouchState (what recognizers see): `contacts` (non-palm: touching, plus those lifted this
+frame), `count` (touching non-palm), `ids_changed` (membership of touching non-palm set changed),
+`session_max_count` (largest count since a touch began from zero fingers; kept through the
+release frame), `centroid` and `spread_mm` (over touching non-palm), `centroid_delta` (mean
+displacement of contacts present on both frames, so landing or lifting fingers do not move it),
+`button`, `t`, `dt`. `update` returns a reference to a snapshot the tracker owns, so the hot path
+does not allocate.
 
 ## 4. Recognizers (`mp-engine/src/recognizers/*.rs`)
 
@@ -85,13 +129,42 @@ enum Proposal { Idle, Possible, Begin(Vec<GestureEvent>), Continue(Vec<GestureEv
 ### 4.1 ThreeFingerDrag state machine (port of reference `ThreeFingerDrag.cs` + `FingerCounter.cs`)
 
 ```
-Idle ──3 settled fingers, travel ≥ start_distance_mm, gesture origin had 3 fingers──► Dragging
-Dragging ──frame, ≥2 fingers, same ids──► Dragging (emit Move; restart release timer)
+Idle ──3 settled fingers, travel ≥ start_distance_mm, origin = 3──► Dragging (emit Begin)
+Idle ──origin > 3, or origin = 3 and count ≠ 3──► Failed (until all lift)
+Dragging ──frame, ≥2 fingers, same ids──► Dragging (emit Change; restart release timer)
 Dragging ──fingers < 2 or origin≠3──► Releasing (deadline = now + release_delay_ms)
-Releasing ──3 fingers return within delay──► Dragging (no new mouse-down)
+Releasing ──3 fingers return within delay, origin = 3──► Dragging (no new mouse-down)
 Releasing ──deadline──► Idle (emit End)
-Any ──engine reset / device lost──► Idle (emit End)  // stuck-button guard
+Any ──engine reset / device lost──► Idle (emit Cancel)  // stuck-button guard
 ```
+Decisions (recognizer `drag.rs`):
+- **Origin** = `TouchState.session_max_count`: the largest finger count since all fingers were last
+  lifted. It is the reference's `originalFingersCount`, and it does not shrink while fingers stay down.
+- **Failed** (not in the reference's state list): a touch whose origin exceeds 3, or whose origin is 3
+  and whose count later drops below 3, can never start a drag. Re-placing fingers does not re-arm it.
+  Only all-lift returns to `Idle`. Otherwise a three-finger touch that loses one finger before the
+  start would re-arm when a finger returns.
+- **Travel** (`Idle` → `Dragging`): the longest per-finger *net* displacement from each finger's anchor.
+  Anchors are the positions when arming began (or when the contact ids last changed, with travel reset to
+  zero). The arming frame is the anchor, so its own motion is not counted. Non-finite positions are ignored.
+  Net displacement does not depend on frame rate. Zero-mean sensor noise stays bounded and cannot start
+  a drag, while a slow, steady start still reaches `start_distance_mm`. Travel can fall when fingers drift back.
+  The reference's per-frame summing with a per-frame floor was rejected: it never started a slow drag, and
+  its result depended on the sample rate.
+- **Four or more fingers while dragging** go to `Releasing` (origin ≠ 3). `accepts_count` is true while
+  the drag owns the touch, so the arbiter does not cut the owner off on a 4th finger. The Releasing
+  grace then applies, and the origin keeps the drag from resuming.
+- **Two fingers while dragging** keep the drag when `continue_with_two_fingers` is on, and otherwise
+  enter `Releasing`.
+- **`release_delay_ms = 0`** ends the drag on the frame that leaves `Dragging`, with no `Releasing` state.
+- **Still frames** while `Dragging` emit `Change` with zero delta. The mapper's `smoothing_frames`
+  window counts frames (reference `CursorAveraging`). Dropping still frames would hold pending motion
+  until the next move. Frames dropped by the jump filter, id changes or non-finite deltas emit nothing.
+- **Cancel vs End**: a forced end (reset, device lost, arbiter rebuild) emits `Phase::Cancel`, not
+  `End`, through `Recognizer::cancel`. The button is released either way. `Cancel` is emitted only
+  while the button is held (`Dragging`/`Releasing`).
+- Deadlines are `t + release_delay` with saturating arithmetic. Timestamps are never subtracted.
+
 Motion = longest per-finger displacement among settled, common ids (reference
 `DistanceManager.GetLongestDist2D`) — more robust than centroid when one finger slips.
 
@@ -106,8 +179,23 @@ as soon as travel exceeds `tap_max_travel_mm`, which is below `start_distance_mm
   wins; all others `reset()`. Same-priority tie ⇒ lower `RecognizerId` (stable).
 - While owned: only the owner receives updates until it returns `End`/`Fail`, or the finger
   set changes in a way the owner declared it cannot handle (`accepts_count(n)`).
-- Discrete gestures (Swipe, EdgeSwipe, ThumbPinch, Tap, Rotate) end immediately after Begin;
-  arbiter starts a `gesture_cooldown_ms` window for that finger count.
+- Discrete gestures (Swipe, EdgeSwipe, ThumbPinch, Tap, Rotate) end immediately after Begin.
+  A `Begin` whose events carry `Phase::Discrete` is one-shot: the arbiter emits it, owns nothing,
+  and starts a `gesture_cooldown_ms` window for the gesture's own finger count (from the event,
+  e.g. `Tap { fingers }`, not the frame it fired on). Swipes (`Swipe`, `PageSwipe`,
+  `EdgeSwipeFromRight`) of that count are dropped during the window; taps, other counts and
+  continuous gestures are unaffected.
+- Touch session: one touch (first finger down to finger count 0) fires at most one discrete
+  gesture from touch frames. Recognizers are reset after a discrete win, so the arbiter marks the
+  session spent and drops further discrete begins until every finger lifts. The cooldown is a
+  separate debounce between sessions. Tick-driven discretes (a tap resolved after its window)
+  belong to an earlier touch and neither spend nor are blocked by the current session.
+- The owner is cancelled (its `cancel` events are emitted, then everything is reset) when the
+  finger count is one it does not accept. Owner `Fail` also runs `cancel` before releasing; if
+  that emits no `End`/`Cancel`, the arbiter emits a `Cancel` of the owner's `Begin` kind, so a
+  held output is always released. A `Begin` proposed by the owner is ignored.
+- `tick` reaches only recognizers whose `next_deadline` has passed. An expired cooldown is cleared
+  on the first frame or tick at or after its end.
 - Disabled-by-config recognizers are not constructed (`EngineConfig::build_recognizers`).
 
 ## 6. Transfer curves (`mp-actions/src/transfer.rs`)
@@ -117,7 +205,17 @@ as soon as travel exceeds `tap_max_travel_mm`, which is below `start_distance_mm
   - Drag accel: the reference sigmoid
     `0.7 + 0.8·σ(2.6a·(v − 1 + (3 − log2(0.8/0.3 − 1))/(2.6a)) − 3)` with a = acceleration×2;
     a=0 ⇒ 1.0. Velocity v normalized to "1 = average speed" ≈ 0.08 mm/ms.
-  - Sub-pixel remainder carried between frames (reference `_decimalX`).
+    Continuity at a→0: the raw sigmoid tends to ≈0.959 there, so the output is blended toward 1.0
+    as `1 + min(a,1)·(raw − 1)`. a ≥ 1 (default, slider 0.5) is the raw sigmoid unchanged; a→0⁺ → 1.0.
+  - Finger speed for `a` is `|delta| / Δt` of the drag frame (ms); a frame with no time elapsed
+    reuses the previous speed. The speed is clamped to 0‥4 × average (NaN counts as 0).
+  - `dragging.smoothing_frames` = N averages the last N frames of px motion. The lag is owed,
+    and End emits the owed motion. Cancel drops it.
+  - Sub-pixel remainder carried between frames (reference `_decimalX`). End rounds the last
+    remainder to nearest, so a finished drag is within ½ px of its exact total.
+  - Non-finite input is never propagated: NaN deltas are dropped, non-finite or ≤ 0 DPI falls
+    back to 96, and out-of-range sliders clamp (non-finite sliders use the spec default).
+  - [P5] Pointer, scroll and pinch are not mapped yet. They produce no output.
 - Scroll (macpadify engine): wheel units = mm × 120/`mm_per_notch(speed)`; hi-res wheel
   deltas sent as-is (Windows supports < 120). Momentum: v₀ from last 50 ms, exponential decay
   τ = {short: 120, natural: 325, long: 600} ms (macOS ≈ 325), stop at < 0.02 mm/ms or on touch.

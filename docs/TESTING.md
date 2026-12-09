@@ -77,6 +77,12 @@ Fixtures to record on hardware first (ROADMAP phase 2):
 Until real recordings exist, `mp-engine/src/testkit.rs` generates frames:
 `Script::new(dev).down(3, at).move_all(dx, dy, over_ms).up_all()` → `Vec<Frame>`.
 
+`mp-actions/tests/pipeline.rs` is the end-to-end check that needs no recordings. It synthesizes raw
+HID reports on the mock pad, runs them through assembler → engine (default settings) → mapper, and
+asserts the exact event and `OutputCommand` stream for each gesture: drag press, move and
+release, lift-and-replace, silence, swipes, taps, edge swipe, and the no-output cases. It lives in
+mp-actions because that crate already depends on mp-core, mp-engine and mp-config.
+
 ## 5. Manual acceptance on Windows (checklist in ROADMAP per phase)
 Each phase lists observable checks (e.g. "drag a window by its title bar with 3 fingers,
 including MacPadify's own settings window").

@@ -44,7 +44,7 @@ impl Engine {
 
     pub fn on_frame(&mut self, frame: &Frame, out: &mut Vec<GestureEvent>) {
         let state = self.tracker.update(frame, &self.cfg);
-        self.arbiter.update(&state, &self.cfg, out);
+        self.arbiter.update(state, &self.cfg, out);
     }
 
     pub fn on_tick(&mut self, now: Micros, out: &mut Vec<GestureEvent>) {
