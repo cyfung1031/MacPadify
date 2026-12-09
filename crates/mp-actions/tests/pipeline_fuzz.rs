@@ -525,7 +525,7 @@ impl Pipeline {
     }
 
     fn feed_frames(&mut self) {
-        let frames: Vec<Frame> = self.frames.drain(..).collect();
+        let frames = std::mem::take(&mut self.frames);
         for frame in frames {
             assert_frame_finite(&self.label, &frame);
             if let Some(prev) = self.last_frame_t {
