@@ -132,7 +132,7 @@ drag — are not rebindable): `look_up`, `smart_zoom`, `rotate_cw`, `rotate_ccw`
 ## 8. `advanced` (collapsed "Fine tuning" in UI; every value in mm/ms)
 
 Clamped on load and on every edit (`mp-config::validate`): tap_max_duration_ms 50‥500,
-tap_max_travel_mm 0.2‥5, double_tap_window_ms 100‥800, finger_settle_ms 0‥200,
+tap_max_travel_mm 0.2‥5, double_tap_window_ms 100‥800, finger_settle_ms 20‥200,
 swipe_min_distance_mm 3‥50, swipe_direction_ratio 1‥5, edge_zone_mm 1‥20, pinch_min_scale
 0.02‥1, rotate_min_deg 5‥90, thumb_zone_mm 0‥40, gesture_cooldown_ms 0‥2000. NaN resets to the default.
 
@@ -141,7 +141,7 @@ swipe_min_distance_mm 3‥50, swipe_direction_ratio 1‥5, edge_zone_mm 1‥20, 
 | `advanced.tap_max_duration_ms` | 180 | Max contact time for a tap |
 | `advanced.tap_max_travel_mm` | 1.5 | Max movement for a tap |
 | `advanced.double_tap_window_ms` | 300 | Smart zoom / tap-drag window |
-| `advanced.finger_settle_ms` | 40 | Quarantine before a newly placed finger affects motion (reference `RELEASE_FINGERS_THRESHOLD_MS`) |
+| `advanced.finger_settle_ms` | 40 | Quarantine before a newly placed finger affects motion (reference `RELEASE_FINGERS_THRESHOLD_MS`). Not the assembler's lift silence, which is fixed at 40 ms (`mp-core` `LIFT_SILENCE`), so changing it never changes when a still finger counts as lifted. Lower bound 20 ms (`mp-config` `FINGER_SETTLE_MIN_MS`): about two report intervals (precision touchpads report about every 10 ms, references/windows-precision-touchpad.md §5, VERIFY on hardware); shorter would settle a finger on its first reports. Upper bound 200 ms (`mp-config` `FINGER_SETTLE_MAX_MS`): longer makes a joining finger feel ignored |
 | `advanced.swipe_min_distance_mm` | 12 | Discrete swipe trigger distance |
 | `advanced.swipe_direction_ratio` | 1.6 | Dominant-axis ratio for a direction to win |
 | `advanced.edge_zone_mm` | 6 | Right-edge zone for Notification Center |

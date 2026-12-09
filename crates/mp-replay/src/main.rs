@@ -12,7 +12,7 @@ use std::sync::Arc;
 use mp_actions::{ActionMapper, MapContext};
 use mp_config::Settings;
 use mp_core::record::RecordReader;
-use mp_core::{FrameAssembler, Micros};
+use mp_core::{FrameAssembler, Micros, LIFT_SILENCE};
 use mp_engine::{Engine, EngineConfig};
 
 fn main() {
@@ -98,7 +98,7 @@ fn run(path: &Path, settings: Option<&str>) -> Result<(), String> {
         None => Settings::default(),
     };
     let cfg = EngineConfig::compile(&settings, &device);
-    let mut assembler = FrameAssembler::new(device, cfg.settle);
+    let mut assembler = FrameAssembler::new(device, LIFT_SILENCE);
     let mut engine = Engine::new(cfg);
     let mut mapper = ActionMapper::new(Arc::new(settings));
     let ctx = MapContext {

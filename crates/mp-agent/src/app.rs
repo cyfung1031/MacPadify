@@ -92,17 +92,9 @@ impl App {
         } = platform;
 
         let store = SettingsStore::new(paths.settings());
-        // A read-only or broken data folder must not stop gestures: run on defaults in memory.
-        let (settings, warnings) = store.load().unwrap_or_else(|e| {
-            log::error!("cannot load settings ({e}); using defaults");
-            let mut s = Settings::default();
-            let mut w = normalize(&mut s);
-            w.push(Warning {
-                key: "general".into(),
-                message_id: "warn-settings-unwritable".into(),
-            });
-            (s, w)
-        });
+        // Content and I/O problems come back as defaults plus warnings, so a read-only or broken
+        // data folder never stops gestures (docs/SETTINGS_SPEC.md §10).
+        let (settings, warnings) = store.load();
         let settings = Arc::new(settings);
         let (agent_tx, agent_rx) = unbounded::<AgentMsg>();
 

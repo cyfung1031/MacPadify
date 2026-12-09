@@ -15,6 +15,23 @@ use serde::{Deserialize, Serialize};
 use crate::action::KeyChord;
 use crate::schema::*;
 
+/// Lower bound of `advanced.finger_settle_ms` (quarantine before a new finger affects motion).
+/// Below about two report intervals (~10 ms each, references/windows-precision-touchpad.md §5,
+/// VERIFY on hardware) a finger would count as settled on its first or second report, which is
+/// what the quarantine exists to prevent. The setting is not the assembler's lift silence: that is
+/// the fixed `mp_core::LIFT_SILENCE` (review HARD-02).
+pub const FINGER_SETTLE_MIN_MS: u32 = 20;
+
+/// Upper bound of `advanced.finger_settle_ms`. Past about 200 ms a new finger is ignored long
+/// enough that the gesture it joins feels unresponsive.
+pub const FINGER_SETTLE_MAX_MS: u32 = 200;
+
+// Compile-time guard: the range must be non-empty.
+const _: () = assert!(
+    FINGER_SETTLE_MIN_MS <= FINGER_SETTLE_MAX_MS,
+    "finger_settle_ms lower bound must not exceed the upper bound"
+);
+
 /// A forced change. `key` is the TOML path of the row the UI shows the note under.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Warning {
@@ -147,7 +164,9 @@ fn clamp_ranges(s: &mut Settings) {
     a.tap_max_duration_ms = a.tap_max_duration_ms.clamp(50, 500);
     range(&mut a.tap_max_travel_mm, 0.2, 5.0, 1.5);
     a.double_tap_window_ms = a.double_tap_window_ms.clamp(100, 800);
-    a.finger_settle_ms = a.finger_settle_ms.clamp(0, 200);
+    a.finger_settle_ms = a
+        .finger_settle_ms
+        .clamp(FINGER_SETTLE_MIN_MS, FINGER_SETTLE_MAX_MS);
     range(&mut a.swipe_min_distance_mm, 3.0, 50.0, 12.0);
     range(&mut a.swipe_direction_ratio, 1.0, 5.0, 1.6);
     range(&mut a.edge_zone_mm, 1.0, 20.0, 6.0);
@@ -591,6 +610,32 @@ mod tests {
         assert_eq!(a.rotate_min_deg, 90.0);
         assert_eq!(a.thumb_zone_mm, 0.0);
         assert_eq!(a.gesture_cooldown_ms, 2000);
+    }
+
+    #[test]
+    fn finger_settle_is_clamped_to_its_range_at_both_boundaries() {
+        // (raw, expected): below the minimum, at it, at the maximum, above it, and u32::MAX.
+        let cases = [
+            (0, 20),
+            (19, 20),
+            (20, 20),
+            (200, 200),
+            (201, 200),
+            (u32::MAX, 200),
+        ];
+        for (raw, want) in cases {
+            let mut s = Settings::default();
+            s.advanced.finger_settle_ms = raw;
+            normalize(&mut s);
+            assert_eq!(s.advanced.finger_settle_ms, want, "raw {raw}");
+        }
+        let mut s = Settings::default();
+        s.advanced.finger_settle_ms = 120;
+        normalize(&mut s);
+        assert_eq!(
+            s.advanced.finger_settle_ms, 120,
+            "values inside the bound are kept"
+        );
     }
 
     #[test]

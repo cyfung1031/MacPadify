@@ -11,7 +11,7 @@ use mp_core::Frame;
 use crossbeam_channel::{select, Receiver, Sender};
 use mp_actions::{ActionMapper, MapContext};
 use mp_config::Settings;
-use mp_core::{DeviceId, DeviceInfo, FrameAssembler, Micros, OutputCommand};
+use mp_core::{DeviceId, DeviceInfo, FrameAssembler, Micros, OutputCommand, LIFT_SILENCE};
 use mp_engine::{Engine, EngineConfig, GestureEvent};
 use mp_ipc::GestureLogEntry;
 use mp_platform::{Displays, ForegroundApp, InputEvent};
@@ -206,11 +206,10 @@ impl EngineThread {
         match ev {
             InputEvent::DeviceAdded(info) => {
                 let cfg = EngineConfig::compile(&self.settings, &info);
-                let settle = cfg.settle;
                 self.devices.insert(
                     info.id,
                     DevicePipeline {
-                        assembler: FrameAssembler::new(info.clone(), settle),
+                        assembler: FrameAssembler::new(info.clone(), LIFT_SILENCE),
                         engine: Engine::new(cfg),
                     },
                 );
@@ -313,8 +312,8 @@ impl EngineThread {
             EngineCtl::Settings(s) => {
                 // Engine, assembler and mapper switch together (review INT-02): the engine
                 // cancels its gesture and forgets its contacts, so the assembler drops its
-                // contact set and partial frame too and takes the new silence timeout. The same
-                // physical input then behaves exactly as after a replug.
+                // contact set and partial frame too (its lift silence is the fixed
+                // `LIFT_SILENCE`, not a setting). The same physical input then behaves exactly as after a replug.
                 let now = mp_platform::now();
                 let ids: Vec<DeviceId> = self.devices.keys().copied().collect();
                 for id in ids {
@@ -327,7 +326,6 @@ impl EngineThread {
                     let cfg = EngineConfig::compile(&s, &info);
                     let mut events = Vec::new();
                     p.assembler.reset();
-                    p.assembler.set_silence(cfg.settle);
                     p.engine.set_config(cfg, now, &mut events);
                     self.dispatch(id, &events);
                 }
@@ -412,11 +410,10 @@ impl EngineThread {
         // A panicking pipeline is rebuilt from scratch; the device stays registered.
         for info in &self.infos {
             let cfg = EngineConfig::compile(&self.settings, info);
-            let settle = cfg.settle;
             self.devices.insert(
                 info.id,
                 DevicePipeline {
-                    assembler: FrameAssembler::new(info.clone(), settle),
+                    assembler: FrameAssembler::new(info.clone(), LIFT_SILENCE),
                     engine: Engine::new(cfg),
                 },
             );
@@ -580,7 +577,7 @@ mod tests {
         let settings = linear_drag();
         let info = device(1);
         let cfg = EngineConfig::compile(&settings, &info);
-        let silence = cfg.settle;
+        let silence = LIFT_SILENCE;
         let mut p = DevicePipeline {
             assembler: FrameAssembler::new(info, silence),
             engine: Engine::new(cfg),

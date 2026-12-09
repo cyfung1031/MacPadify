@@ -1,7 +1,7 @@
 //! Hybrid/parallel report stitching + unit conversion. Spec: docs/GESTURE_ENGINE.md §2.
 //! Background: references/windows-precision-touchpad.md §3, references/threefingerdragonwindows.md §3.
 
-use crate::device::{AxisInfo, DeviceInfo};
+use crate::device::DeviceInfo;
 use crate::frame::{
     Contact, ContactPhase, Contacts, Frame, RawContact, RawContacts, RawReport, MAX_CONTACTS,
 };
@@ -17,6 +17,24 @@ const SCAN_HALF_RANGE: u32 = 0x8000;
 /// leads it by more than clock skew; a larger lead means a corrupt scan jump, and the clock is
 /// rebased on host time so frame times stay in the host deadline domain.
 const MAX_SCAN_LEAD: Micros = Micros(50_000);
+
+/// Silence after which a device's contacts are all lifted (lift detection for devices that do
+/// not report tip switch 0, and for lost reports). A device-liveness policy, deliberately not
+/// tied to the user's `advanced.finger_settle_ms` gesture setting: changing how long a new
+/// finger is quarantined must not change when a still finger is considered gone. 40 ms is four
+/// report intervals at the usual ~10 ms cadence (references/windows-precision-touchpad.md §5,
+/// VERIFY on hardware), the reference's value. Later: derive per device from measured cadence.
+pub const LIFT_SILENCE: Micros = Micros::from_ms(40);
+
+/// Shortest device-clock gap that the scan-time clock reads as backwards: 0x8000 units, 3.2768 s.
+/// The scan base is only trusted across gaps shorter than the silence timeout, so a silence at or
+/// above this value would let a 16-bit wrap be misread. [`LIFT_SILENCE`] is far below it.
+pub const SCAN_CLOCK_HALF_RANGE: Micros = Micros(SCAN_HALF_RANGE as u64 * SCAN_UNIT_US);
+
+const _: () = assert!(
+    LIFT_SILENCE.0 < SCAN_CLOCK_HALF_RANGE.0,
+    "the lift silence must stay below the scan-clock half range"
+);
 
 /// Device-clock reference: scan time of the last accepted report and the frame time it maps to.
 #[derive(Debug, Clone, Copy)]
@@ -44,7 +62,7 @@ struct ScanRef {
 /// A change of the physical button alone also emits a frame, even with no contacts.
 pub struct FrameAssembler {
     device: DeviceInfo,
-    /// Gap after which all contacts are considered lifted (`advanced.finger_settle_ms`).
+    /// Gap after which all contacts are considered lifted ([`LIFT_SILENCE`] in production).
     silence: Micros,
     /// Contacts of a partial hybrid frame that is not complete yet (unique ids, device units).
     pending: RawContacts,
@@ -66,8 +84,8 @@ pub struct FrameAssembler {
 }
 
 impl FrameAssembler {
-    /// `silence`: gap after which all contacts are considered lifted
-    /// (settings `advanced.finger_settle_ms`; fallback for devices without tip switch).
+    /// `silence`: gap after which all contacts are considered lifted ([`LIFT_SILENCE`] in
+    /// production; fallback for devices without tip switch).
     /// Must exceed the gap between the parts of one hybrid frame, or those parts are dropped.
     pub fn new(device: DeviceInfo, silence: Micros) -> Self {
         FrameAssembler {
@@ -85,12 +103,6 @@ impl FrameAssembler {
             scan: None,
             warned_count: false,
         }
-    }
-
-    /// Changes the silence timeout (settings change). Call after [`reset`](Self::reset), so
-    /// no contact or partial frame measured against the old timeout survives.
-    pub fn set_silence(&mut self, silence: Micros) {
-        self.silence = silence;
     }
 
     /// The device this assembler converts units for.
@@ -347,14 +359,14 @@ impl FrameAssembler {
     fn contact(&self, rc: &RawContact, phase: ContactPhase) -> Contact {
         let size = match (rc.width, rc.height) {
             (Some(w), Some(h)) => Some(Vec2::new(
-                size_to_mm(&self.device.x, w),
-                size_to_mm(&self.device.y, h),
+                self.device.x.size_to_mm(w),
+                self.device.y.size_to_mm(h),
             )),
             _ => None,
         };
         Contact {
             id: rc.id,
-            pos: Vec2::new(to_mm(&self.device.x, rc.x), to_mm(&self.device.y, rc.y)),
+            pos: Vec2::new(self.device.x.to_mm(rc.x), self.device.y.to_mm(rc.y)),
             phase,
             confidence: rc.confidence,
             size,
@@ -429,37 +441,6 @@ fn dedup_into(dst: &mut RawContacts, src: &[RawContact], limit: usize) {
     }
 }
 
-/// Raw position → millimetres along `axis`. Out-of-range input is clamped to the logical range;
-/// a non-finite result (bad physical extent) becomes 0. Computed in i64 so no input overflows.
-fn to_mm(axis: &AxisInfo, raw: i32) -> f32 {
-    let (lo, hi) = (
-        axis.logical_min.min(axis.logical_max),
-        axis.logical_min.max(axis.logical_max),
-    );
-    let span = (i64::from(hi) - i64::from(lo)).max(1) as f32;
-    let v = (i64::from(raw.clamp(lo, hi)) - i64::from(lo)) as f32 / span * axis.extent_mm;
-    finite_or_zero(v)
-}
-
-/// Contact width/height (a size, so no origin offset) → millimetres along `axis`.
-fn size_to_mm(axis: &AxisInfo, raw: i32) -> f32 {
-    let (lo, hi) = (
-        axis.logical_min.min(axis.logical_max),
-        axis.logical_min.max(axis.logical_max),
-    );
-    let span = (i64::from(hi) - i64::from(lo)).max(1);
-    let v = i64::from(raw.max(0)).min(span) as f32 / span as f32 * axis.extent_mm;
-    finite_or_zero(v)
-}
-
-fn finite_or_zero(v: f32) -> f32 {
-    if v.is_finite() {
-        v
-    } else {
-        0.0
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -500,7 +481,31 @@ mod tests {
     static GLOBAL: counting::Counting = counting::Counting;
 
     fn asm() -> FrameAssembler {
-        FrameAssembler::new(DeviceInfo::mock(), Micros::from_ms(40))
+        FrameAssembler::new(DeviceInfo::mock(), LIFT_SILENCE)
+    }
+
+    #[test]
+    fn report_gaps_around_the_lift_silence() {
+        // Review HARD-02: a gap one millisecond short of the silence keeps the contact; the
+        // silence itself lifts it, by timer or found on the next report.
+        let s = LIFT_SILENCE.0;
+        for (gap, lifted) in [(s - 1_000, false), (s, true), (s + 1_000, true)] {
+            let mut a = asm();
+            feed(&mut a, &report(0, Some(1), &[rc(0, 1, 1)]));
+            let out = feed(&mut a, &report(gap, Some(1), &[rc(0, 1, 1)]));
+            let ups = out
+                .iter()
+                .flat_map(|f| f.contacts.iter())
+                .filter(|c| c.phase == ContactPhase::Up)
+                .count();
+            let fresh = out.last().map(|f| f.contacts[0].phase);
+            if lifted {
+                assert_eq!(fresh, Some(ContactPhase::Down), "gap {gap} µs: a new touch");
+            } else {
+                assert_eq!(ups, 0, "gap {gap} µs");
+                assert_eq!(fresh, Some(ContactPhase::Move), "gap {gap} µs: same touch");
+            }
+        }
     }
 
     fn rc(id: u32, x: i32, y: i32) -> RawContact {
@@ -1152,6 +1157,26 @@ mod tests {
     }
 
     #[test]
+    fn scan_wrap_is_decoded_across_the_longest_gap_a_200_ms_silence_keeps() {
+        // 200 ms is the `finger_settle_ms` maximum. A 199 ms gap keeps the scan base, so the
+        // 16-bit wrap inside it (65 000 → 1 454 is 1 990 units) is decoded, not read as backwards.
+        let mut a = FrameAssembler::new(DeviceInfo::mock(), Micros::from_ms(200));
+        feed(&mut a, &scanned(0, 65_000, Some(1), &[rc(0, 1, 1)]));
+        let out = feed(&mut a, &scanned(199_000, 1_454, Some(1), &[rc(0, 1, 1)]));
+        assert_eq!(out[0].t, Micros(199_000));
+    }
+
+    #[test]
+    fn gap_equal_to_the_200_ms_silence_resets_the_scan_base() {
+        // Exactly the silence is a silence: the base is dropped and the report takes host time.
+        // Decoding the same 16-bit step as a scan delta would give 199 ms instead.
+        let mut a = FrameAssembler::new(DeviceInfo::mock(), Micros::from_ms(200));
+        feed(&mut a, &scanned(0, 65_000, Some(1), &[rc(0, 1, 1)]));
+        let out = feed(&mut a, &scanned(200_000, 1_454, Some(1), &[rc(0, 1, 1)]));
+        assert_eq!(out.last().unwrap().t, Micros::from_ms(200));
+    }
+
+    #[test]
     fn frame_times_never_decrease_when_host_time_goes_backwards() {
         let mut a = asm();
         feed(&mut a, &report(10, Some(1), &[rc(0, 1, 1)]));
@@ -1472,21 +1497,6 @@ mod tests {
             }
             assert_eq!(times, vec![t0, t0 + 8_000, t0 + 16_000], "gap {gap_ms} ms");
         }
-    }
-
-    #[test]
-    fn set_silence_after_reset_applies_the_new_timeout() {
-        // Review INT-02: a live settings change resets the assembler and changes its timeout.
-        let mut a = asm();
-        feed(&mut a, &report(0, Some(1), &[rc(0, 1, 1)]));
-        a.reset();
-        a.set_silence(Micros::from_ms(200));
-        feed(&mut a, &report(1_000, Some(1), &[rc(0, 1, 1)]));
-        assert_eq!(a.next_deadline(), Some(Micros(1_000 + 200_000)));
-        a.reset();
-        a.set_silence(Micros::from_ms(20));
-        feed(&mut a, &report(2_000, Some(1), &[rc(0, 1, 1)]));
-        assert_eq!(a.next_deadline(), Some(Micros(2_000 + 20_000)));
     }
 
     #[test]
