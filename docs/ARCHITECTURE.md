@@ -91,7 +91,14 @@ Why one executable (decision record):
 - Modes are chosen by the command line (`crates/macpadify/src/main.rs`): no arguments starts
   the agent and opens settings, or focuses the window of an agent that is already running;
   `--background` (autostart), `--settings`, and the maintenance commands `--restore-windows`
-  and `--uninstall`, the portable app's uninstaller.
+  and `--uninstall`, the portable app's uninstaller. `--help` and `--version` print and exit.
+  The command line is parsed by `crates/macpadify/src/cli.rs` (a pure function, so every rule is
+  unit-tested): an invalid line is rejected before logging starts. The error is appended to
+  `logs/cli-errors.log` when a logs folder can be resolved, so a second process never rotates the
+  agent's `agent.log`. It is then shown to the user: on the console, or in a message box in the
+  Windows release build (which has no console), except for a `--background` run, which only logs,
+  since no one is watching an autostart. The process then exits with code 2. The same rule decides
+  the dialog for a missing data folder.
 
 Single writer rule: **only the agent reads/writes the settings file.** The UI sends
 `SetSettings` and receives the validated result. There is no file watching.
@@ -286,11 +293,18 @@ Data folder (`mp_config::Paths::resolve`), first match wins:
    it (USB stick, synced folder);
 3. `%APPDATA%\MacPadify`.
 
+If none of these resolves (no override, no portable folder and no `APPDATA`), there is no
+logs folder either: an interactive run shows the error, but a `--background` run exits with code 1
+and leaves no trace. Writing such failures to the Windows Event Log is a possible follow-up.
+Log rotation state is per process, so two processes that write `cli-errors.log` at once may each
+rotate it; no line is lost.
+
 | File | Notes |
 |---|---|
 | `settings.toml` | Human-readable; preserving comments is a non-goal. Atomic write + fsync. |
 | `windows-originals.toml` | Windows values before MacPadify changed them; written durably *before* the first change, deleted after restore. |
 | `logs/agent.log`, `logs/settings.log` | Capped at 1 MiB, one rotation (`*.1.log`): at most 4 MiB total. Level from `MACPADIFY_LOG`, later `general.log_level`. |
+| `logs/cli-errors.log` | Command-line errors (rejected before logging starts). Same cap and rotation as above, at most 2 MiB. |
 | `recordings/*.mprec` | Only when the user records a gesture. |
 
 If the folder is read-only or the file can't be read, the agent runs on defaults in memory and

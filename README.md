@@ -48,6 +48,26 @@ Put a `MacPadifyData` folder next to it for fully portable mode; otherwise setti
 `%APPDATA%\MacPadify`. `macpadify --uninstall` undoes autostart and every Windows setting
 MacPadify changed. Size, memory and latency budgets: `docs/ARCHITECTURE.md` §11.
 
+## Command line
+
+```
+macpadify                         start the agent and open settings
+macpadify --background            start the agent only (autostart uses this)
+macpadify --settings              open the settings window
+macpadify --restore-windows       stop MacPadify and restore Windows' touchpad settings
+macpadify --uninstall             --restore-windows, and remove autostart and the logon task
+macpadify --help, -h              show the options
+macpadify --version               show the version
+macpadify --mock [--script f.mprec] [--loop]    mock platform, see docs/TESTING.md
+```
+
+At most one of `--settings`, `--restore-windows`, `--uninstall`, `--help` and `--version` may be
+given, and none of them takes `--background`, `--mock`, `--script` or `--loop`. `--script` needs
+`--mock`, and `--loop` needs `--script`. Each option may be given once. A wrong command line exits
+with code 2, and, when a logs folder can be resolved, the message is appended to
+`logs/cli-errors.log`. The message is shown on the console, or in a message box in the Windows
+release build; in the Windows release build a `--background` run only logs it, since nobody is watching a background run.
+
 ## Develop (macOS/Linux or Windows)
 
 ```bash
