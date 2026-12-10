@@ -690,7 +690,8 @@ mod tests {
         const ITERATIONS: u64 = 3_000;
         /// Largest single heap request a damaged input may cause. The line buffer is capped at
         /// `MAX_LINE_BYTES`, so it can grow to about twice that by doubling. This bound is about
-        /// the line cap, not the input size: a 1 MiB damaged line must not allocate 1 MiB.
+        /// the line cap, not the input size. The junk line is 16 × `MAX_LINE_BYTES` (1 MiB), well
+        /// above this limit, so a reader that buffers whole lines fails the assertion below.
         const ALLOC_LIMIT: usize = 4 * MAX_LINE_BYTES;
         const INTERESTING: &[u8] = b"{}[]\":,\\-+.eE0 \n\r\t\0\xff";
         const EXTREMES: &[&str] = &[
@@ -762,7 +763,7 @@ mod tests {
                 _ => {
                     // A damaged line far over the cap: it must fail, and the reader must not
                     // buffer it whole. Copied in bulk: element-wise splicing is slow in debug.
-                    let junk = vec![b'x'; MAX_LINE_BYTES + 4096];
+                    let junk = vec![b'x'; 16 * MAX_LINE_BYTES];
                     let mut rest = data.split_off(at);
                     data.extend_from_slice(&junk);
                     data.append(&mut rest);

@@ -66,7 +66,8 @@ Clarified behaviour (implemented in `mp-core/src/assembler.rs`):
   50 ms ahead of host time is a corrupt jump and is rebased on host time, so frame times stay in
   the host deadline domain. Frame times never decrease. The 50 ms bound is a judgement, to be
   verified on hardware. A restart smaller than the bound holds the clock, lagging frame time by at
-  most 50 ms.
+  most 50 ms. The flip side: a genuine report more than 50 ms out of order is also treated as a
+  restart and rebased on host time, to be checked on hardware too.
 - Engine clock: `Engine` processes every frame, tick, reset and config change at no earlier than
   the latest time it has seen, so gesture event times never decrease even when a frame's rebased
   time lags a deadline already ticked.

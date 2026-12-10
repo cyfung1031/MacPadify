@@ -23,6 +23,8 @@ const MAX_SCAN_LEAD: Micros = Micros(50_000);
 /// is rebased on host time, as for a lead. The value is a judgement, not a measurement: VERIFY on
 /// hardware, as for [`LIFT_SILENCE`]. A missed restart smaller than this bound holds the clock for
 /// at most this long, so frame time lags host time by at most this much (the lead bound's twin).
+/// The flip side: a genuine report more than 50 ms out of order is also treated as a restart and
+/// rebased on host time. That is to be checked on hardware too.
 const SCAN_REORDER_UNITS: u32 = 500;
 
 /// Silence after which a device's contacts are all lifted (lift detection for devices that do
