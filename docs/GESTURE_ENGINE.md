@@ -105,6 +105,10 @@ Classification
     - Threshold = `min(THUMB_PROMOTE_MM, 0.5 × drag_start_mm)`, with `THUMB_PROMOTE_MM` = 1 mm.
       At the default 2 mm drag start that is 1 mm. At the 0.5 mm minimum it is 0.25 mm.
       `EngineConfig::drag_start_mm` is the only input, so the tracker stays allocation-free.
+    - Promotion can happen after a gesture has begun. Such a gesture decides for itself what the
+      promotion means. A resting thumb that was on the pad when a three-finger drag began (§4.1)
+      does not end or degrade that drag: the drag keeps counting the fingers it began with, and a
+      contact that was not present at `Begin` still counts as a finger.
   - Pinch thumb, any time while `Open`: the lowest contact in the zone with ≥3 touching
     contacts, moving against the others at ≥0.02 mm/ms on both. It is `Thumb{promotable: false}`.
   - The promotion threshold is at most half of `drag_start_mm` for every value in the
@@ -154,10 +158,12 @@ snapshot the tracker owns, so the hot path does not allocate.
 trait Recognizer {
     fn id(&self) -> RecognizerId;
     fn priority(&self) -> u8;                         // tie-break, higher wins
+    fn accepts_count(&self, n: u8) -> bool;           // counts it still handles once it owns the touch
     fn update(&mut self, s: &TouchState, cfg: &EngineConfig) -> Proposal;
     fn tick(&mut self, now: Micros, cfg: &EngineConfig) -> Proposal { Proposal::Idle }
     fn next_deadline(&self) -> Option<Micros> { None }
-    fn reset(&mut self);
+    fn reset(&mut self);                              // lost arbitration, engine reset
+    fn cancel(&mut self, now: Micros) -> EventBuf { EventBuf::new() }  // forced cancel while owning
 }
 enum Proposal { Idle, Possible, Begin(EventBuf), Continue(EventBuf),
                 End(EventBuf), Fail }   // EventBuf: inline, at most MAX_EVENTS_PER_CALL (2) events
@@ -183,17 +189,27 @@ drops the oldest event in release builds, with an error logged.
 ### 4.1 ThreeFingerDrag state machine (port of reference `ThreeFingerDrag.cs` + `FingerCounter.cs`)
 
 ```
-Idle ──3 settled fingers, travel ≥ start_distance_mm, origin = 3──► Dragging (emit Begin)
+Idle ──3 settled fingers, travel ≥ start_distance_mm, origin = 3──► Dragging (emit Begin, record origin)
 Idle ──origin > 3, or origin = 3 and count ≠ 3──► Failed (until all lift)
-Dragging ──frame, ≥2 fingers, same ids──► Dragging (emit Change; restart release timer)
-Dragging ──fingers < 2 or origin≠3──► Releasing (deadline = now + release_delay_ms)
-Releasing ──3 fingers return within delay, origin = 3──► Dragging (no new mouse-down)
+Dragging ──frame, drag count 3 (or 2 with continue_with_two), peak 3──► Dragging (emit Change; no timer)
+Dragging ──drag count not kept, or peak > 3──► Releasing (deadline = now + release_delay_ms)
+Releasing ──drag count 3 and peak 3 within delay──► Dragging (no new mouse-down)
 Releasing ──deadline──► Idle (emit End)
-Any ──engine reset / device lost──► Idle (emit Cancel)  // stuck-button guard
+Dragging, Releasing ──engine reset / device lost──► Idle (emit Cancel)  // stuck-button guard
 ```
 Decisions (recognizer `drag.rs`):
-- **Origin** = `TouchState.session_max_count`: the largest finger count since all fingers were last
-  lifted. It is the reference's `originalFingersCount`, and it does not shrink while fingers stay down.
+- **Origin** = `TouchState.session_max_count` while arming: the largest finger count since all fingers
+  were last lifted. It is the reference's `originalFingersCount`, and it does not shrink while fingers
+  stay down. A drag must begin with an origin of 3.
+- **The drag's own count** (§3): once `Begin` fires, the drag does not
+  read `session_max_count` any more. At `Begin` it records the ids of the thumbs touching then. Its
+  *drag count* is the number of touching fingers, leaving out those recorded thumbs, whether or not
+  the tracker has since promoted them. Its *peak* is the largest drag count since the touch began, and
+  it starts at 3. So a resting thumb promoted after `Begin` does not change the drag count, and the
+  drag continues as it would have with the thumb still resting. A contact that was not present at
+  `Begin` is counted as soon as it touches down, so a real fourth finger landing mid-drag makes the
+  peak 4 (→ `Releasing`). A new touch (`TouchState::new_touch`) resets the record, as the tracker's
+  session does, so a retouch during `Releasing` resumes only on three new fingers.
 - **Failed** (not in the reference's state list): a touch whose origin exceeds 3, or whose origin is 3
   and whose count later drops below 3, can never start a drag. Re-placing fingers does not re-arm it.
   Only all-lift returns to `Idle`. Otherwise a three-finger touch that loses one finger before the
@@ -220,15 +236,18 @@ Decisions (recognizer `drag.rs`):
   fingers' mean direction, and the thumb must have followed less than half of the mean motion. One
   finger leading alone is not a three-finger hand moving, and a thumb trailing the hand by a little
   is still moving with it: the tracker promotes it, and the touch becomes a four-finger swipe.
-- **Four or more fingers while dragging** go to `Releasing` (origin ≠ 3). `accepts_count` is true while
-  the drag owns the touch, so the arbiter does not cut the owner off on a 4th finger. The Releasing
-  grace then applies, and the origin keeps the drag from resuming.
+- **Four or more fingers while dragging** go to `Releasing` (drag peak ≠ 3, i.e. a fourth finger that
+  was not resting at `Begin`). `accepts_count` is true while the drag owns the touch, so the arbiter does
+  not cut the owner off on a 4th finger. The Releasing grace then applies, and the peak keeps the drag
+  from resuming.
 - **Two fingers while dragging** keep the drag when `continue_with_two_fingers` is on, and otherwise
   enter `Releasing`.
 - **`release_delay_ms = 0`** ends the drag on the frame that leaves `Dragging`, with no `Releasing` state.
 - **Still frames** while `Dragging` emit `Change` with zero delta. The mapper's `smoothing_frames`
   window counts frames (reference `CursorAveraging`). Dropping still frames would hold pending motion
   until the next move. Frames dropped by the jump filter, id changes or non-finite deltas emit nothing.
+  The frame on which a resting thumb is promoted is not an id change for the drag (the thumb was not
+  one of its fingers), so it still emits its `Change`.
 - **Cancel vs End**: a forced end (reset, device lost, arbiter rebuild) emits `Phase::Cancel`, not
   `End`, through `Recognizer::cancel`. The button is released either way. `Cancel` is emitted only
   while the button is held (`Dragging`/`Releasing`).
