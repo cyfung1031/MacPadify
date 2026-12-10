@@ -233,8 +233,8 @@ a time (`mp-agent/src/ownership.rs`): the first `Begin` owns until its own `End`
 other devices' continuous events are dropped meanwhile; when the owning device is removed its
 button is released. Overdue deadlines run before queued input, and every deadline up to a
 report's time runs before that report. Within a device, assembler and engine deadlines fire
-earliest first, each at its own time (`run_due`), exactly as mp-replay and the pipeline tests
-run them. A settings change resets each device's assembler together with its engine; the
+earliest first, each at its own time: the agent's `run_due`, and `mp_engine::DevicePipeline::run_due`
+which mp-replay and the pipeline tests use, run the same order. A settings change resets each device's assembler together with its engine; the
 assembler's lift silence is the fixed `mp_core::LIFT_SILENCE`, not a setting.
 
 Input, engine and output threads run at `THREAD_PRIORITY_ABOVE_NORMAL`. At start the process

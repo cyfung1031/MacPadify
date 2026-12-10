@@ -12,8 +12,6 @@ use std::sync::Arc;
 use mp_actions::{ActionMapper, MapContext};
 use mp_config::Settings;
 use mp_core::record::RecordReader;
-use mp_core::{FrameAssembler, Micros, LIFT_SILENCE};
-use mp_engine::{Engine, EngineConfig};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -87,9 +85,9 @@ fn info(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Same pipeline as the agent's engine thread, single device, offline.
+/// Replays the recording offline and prints each gesture event with the commands it maps to.
 fn run(path: &Path, settings: Option<&str>) -> Result<(), String> {
-    let mut reader = open(path)?;
+    let reader = open(path)?;
     let device = reader.header().device.clone();
     let settings: Settings = match settings {
         Some(p) => {
@@ -97,39 +95,12 @@ fn run(path: &Path, settings: Option<&str>) -> Result<(), String> {
         }
         None => Settings::default(),
     };
-    let cfg = EngineConfig::compile(&settings, &device);
-    let mut assembler = FrameAssembler::new(device, LIFT_SILENCE);
-    let mut engine = Engine::new(cfg);
+    let events = mp_replay::replay(device, &settings, reader)?;
     let mut mapper = ActionMapper::new(Arc::new(settings));
     let ctx = MapContext {
         dpi: 96.0,
         ..Default::default()
     };
-
-    let mut frames = Vec::new();
-    let mut events = Vec::new();
-    let mut last_t = Micros::ZERO;
-    while let Some(report) = reader.next_report().map_err(|e| e.to_string())? {
-        let report = &report;
-        // Fire deadlines that passed between reports, exactly like the engine thread.
-        while let Some(d) = engine.next_deadline().filter(|d| *d <= report.t) {
-            engine.on_tick(d, &mut events);
-        }
-        frames.clear();
-        assembler.push(report, &mut frames);
-        for f in &frames {
-            engine.on_frame(f, &mut events);
-        }
-        last_t = report.t;
-    }
-    let mut guard = 0;
-    while let Some(d) = engine.next_deadline() {
-        engine.on_tick(d.max(last_t), &mut events);
-        guard += 1;
-        if guard > 10_000 {
-            return Err("engine kept scheduling deadlines".into());
-        }
-    }
     for ev in &events {
         let mapped = mapper.map(ev, &ctx);
         println!(
