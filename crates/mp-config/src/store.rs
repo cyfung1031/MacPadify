@@ -15,14 +15,16 @@
 //! trimmed); when two rules share a name, the first one's extras are used. A rule deleted in the
 //! UI takes its extras with it. Arrays are never merged by position.
 
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use toml::{Table, Value};
 
 use crate::migrate::{self, MigrateError};
-use crate::paths::atomic_write;
+use crate::paths::{atomic_write, remove_stale_temp_files};
 use crate::schema::{Settings, CURRENT_VERSION};
 use crate::validate::{normalize, Warning};
 
@@ -105,6 +107,8 @@ impl SettingsStore {
 
     /// [`SettingsStore::load`] with an injected migration, so tests can exercise a rewrite.
     fn load_with(&self, migrate: Migrator) -> (Settings, Vec<Warning>) {
+        // A crash during an earlier save can strand its temp file; clear those out here.
+        remove_stale_temp_files(&self.path, SystemTime::now());
         let mut warnings = Vec::new();
         let settings = match self.read_disk(migrate) {
             Disk::Missing => {
@@ -248,13 +252,17 @@ impl SettingsStore {
         if let Some(unknown) = unknown {
             merge_missing(&mut table, &unknown.keys);
             if let Some(Value::Array(rules)) = table.get_mut("app_rules") {
+                let extras: HashMap<&str, &Table> = unknown
+                    .rules
+                    .iter()
+                    .map(|(key, extra)| (key.as_str(), extra))
+                    .collect();
                 for rule in rules {
                     let Value::Table(rule) = rule else { continue };
                     let Some(Value::String(process)) = rule.get("process") else {
                         continue;
                     };
-                    let key = rule_key(process);
-                    if let Some((_, extra)) = unknown.rules.iter().find(|(k, _)| *k == key) {
+                    if let Some(extra) = extras.get(rule_key(process).as_str()) {
                         merge_missing(rule, extra);
                     }
                 }
@@ -387,7 +395,9 @@ fn rule_extras(settings: &Settings, raw: &Table) -> Vec<(String, Table)> {
     let Some(Value::Array(raw_rules)) = raw.get("app_rules") else {
         return Vec::new();
     };
+    // `out` keeps the file's order; `seen` makes the first-rule-wins check a hash lookup.
     let mut out: Vec<(String, Table)> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
     for (raw_rule, rule) in raw_rules.iter().zip(&settings.app_rules) {
         let Value::Table(raw_rule) = raw_rule else {
             continue;
@@ -401,7 +411,8 @@ fn rule_extras(settings: &Settings, raw: &Table) -> Vec<(String, Table)> {
         };
         let extra = unknown_keys(&known, raw_rule);
         let key = rule_key(&rule.process);
-        if !extra.is_empty() && !key.is_empty() && !out.iter().any(|(k, _)| *k == key) {
+        if !extra.is_empty() && !key.is_empty() && !seen.contains(&key) {
+            seen.insert(key.clone());
             out.push((key, extra));
         }
     }
@@ -971,6 +982,29 @@ mod tests {
     }
 
     #[test]
+    fn save_always_writes_the_current_version() {
+        // `version` is public and arrives from IPC JSON, so the in-memory value is not trusted: a
+        // higher one would make the next load refuse saves, a zero one would back the file up.
+        let (dir, store) = fixture("version-stamp");
+        for in_memory in [0, 2, 7] {
+            let s = Settings {
+                version: in_memory,
+                ..Settings::default()
+            };
+            store.save(&s).unwrap();
+            let raw: Table = fs::read_to_string(store.path()).unwrap().parse().unwrap();
+            assert_eq!(
+                raw["version"].as_integer(),
+                Some(i64::from(CURRENT_VERSION)),
+                "in-memory version {in_memory}"
+            );
+            // Saving over an existing file takes the same path.
+            assert!(store.load().1.is_empty(), "in-memory version {in_memory}");
+        }
+        cleanup(dir);
+    }
+
+    #[test]
     fn save_writes_the_spec_spelling_for_drag_button() {
         let (dir, store) = fixture("dragspell");
         let mut s = Settings::default();
@@ -1131,14 +1165,50 @@ mod tests {
     }
 
     #[test]
+    fn many_app_rules_each_keep_their_own_extras_in_order() {
+        // Extras are matched to rules by process name. With many rules each one must still get
+        // its own extras back, in the file's order (the match is a lookup, not a scan).
+        const RULES: usize = 2000;
+        let (dir, store) = fixture("manyrules");
+        let mut raw = String::new();
+        for i in 0..RULES {
+            raw += &format!("[[app_rules]]\nprocess = \"app{i}.exe\"\nextra_{i} = {i}\n");
+        }
+        write_raw(&store, &raw);
+        let (mut s, _) = store.load();
+        assert_eq!(s.app_rules.len(), RULES);
+        s.general.enabled = false;
+        store.save(&s).unwrap();
+        let text = fs::read_to_string(store.path()).unwrap();
+        let back: Table = text.parse().unwrap();
+        let Some(Value::Array(rules)) = back.get("app_rules") else {
+            panic!("app_rules missing");
+        };
+        assert_eq!(rules.len(), RULES);
+        for (i, rule) in rules.iter().enumerate() {
+            let rule = rule.as_table().unwrap();
+            assert_eq!(
+                rule["process"].as_str(),
+                Some(format!("app{i}.exe").as_str())
+            );
+            assert_eq!(rule[&format!("extra_{i}")].as_integer(), Some(i as i64));
+        }
+        cleanup(dir);
+    }
+
+    #[test]
     fn migration_rewrites_the_file_at_the_new_version() {
         let (dir, store) = fixture("migrate");
         write_raw(&store, "version = 1\n[dragging]\nrelease_ms = 123\n");
         let (s, w) = store.load_with(migrate_v1_to_v2);
         assert_eq!(s.dragging.release_delay_ms, 123);
         assert!(w.is_empty());
+        // The rewrite carries the version this build writes, not the fixture's step target.
         let text = fs::read_to_string(store.path()).unwrap();
-        assert!(text.contains("version = 2"), "{text}");
+        assert!(
+            text.contains(&format!("version = {CURRENT_VERSION}")),
+            "{text}"
+        );
         assert!(
             !text.contains("release_ms"),
             "the migrated-away key is not resurrected: {text}"

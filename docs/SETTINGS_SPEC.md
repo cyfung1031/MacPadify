@@ -185,7 +185,8 @@ binding key is dropped from its rule, not the whole rule (both logged only).
 ## 10. File format and versions (`settings.toml`, implemented in `mp-config::{store, migrate}`)
 
 - `version = 1` is written by every build at the current schema. A file without `version` is
-  version 1 and is not rewritten just to add it.
+  version 1 and is not rewritten just to add it. A write always stamps the build's current
+  version, whatever `version` the in-memory settings carry (the IPC JSON can carry any value).
 - **Older versions** are migrated step by step on the raw TOML table before typed
   deserialization. The file is rewritten at the current version once, after the migration.
 - **Newer versions** (`version` greater than this build's): the file is never read as this
@@ -194,8 +195,11 @@ binding key is dropped from its rule, not the whole rule (both logged only).
   file is not valid TOML for this build, a top-level `version = N` line is still looked for, so
   a newer file is recognised even when its body is unreadable here.
 - **Unknown keys** are ignored on load (forward compatibility: a newer build may add keys to the
-  same version) and kept on every rewrite. Keys inside `[[app_rules]]` entries are dropped on
-  rewrite, because array elements are not merged.
+  same version) and kept on every rewrite. Keys inside `[[app_rules]]` entries, including unknown
+  binding keys, are kept too: each rule's extra keys go back with the rule that has the same
+  process name (case-insensitive, trimmed; when two rules share a name, the first rule's extra keys
+  are used). A rule deleted in the UI takes its extra keys with it. Arrays are never merged by
+  position.
 - **Corrupt content** (not UTF-8, invalid TOML, invalid `version`, or a value the schema rejects,
   such as an unknown enum name) moves the file to `settings.toml.bad`, or `settings.toml.bad.N`
   when that name is taken, so earlier backups are never overwritten. Defaults are written and a
@@ -206,3 +210,6 @@ binding key is dropped from its rule, not the whole rule (both logged only).
 - **Writes** are atomic: a uniquely named temp file in the same folder, `fsync`, rename over the
   target, and directory `fsync` on Unix. Missing folders are created. Saving clamps and resolves
   first, so the file never holds out-of-range values.
+- **Crash leftovers**: a load removes the temp files a crashed write stranded. Only files named
+  exactly `settings.toml.<pid>.<n>.tmp`, whose pid is not this process and that are at least five
+  minutes old, are removed. Any other file in the folder is left alone.

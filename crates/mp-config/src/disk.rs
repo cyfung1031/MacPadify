@@ -13,14 +13,16 @@
 
 use toml::{Table, Value};
 
-use crate::schema::Settings;
+use crate::schema::{Settings, CURRENT_VERSION};
 
 /// `general.pause_hotkey` value that means "no hotkey".
 const NO_HOTKEY: &str = "none";
 
-/// Converts settings to the table written to disk.
+/// Converts settings to the table written to disk. The version is always the one this build
+/// writes, whatever `s.version` holds: a file must never claim a version it was not written at.
 pub fn to_table(s: &Settings) -> Result<Table, toml::ser::Error> {
     let mut table = Table::try_from(s)?;
+    table.insert("version".into(), Value::Integer(i64::from(CURRENT_VERSION)));
     if let Some(Value::Table(general)) = table.get_mut("general") {
         if !general.contains_key("pause_hotkey") {
             general.insert("pause_hotkey".into(), Value::String(NO_HOTKEY.into()));
