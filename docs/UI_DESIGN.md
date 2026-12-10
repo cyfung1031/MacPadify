@@ -182,11 +182,15 @@ The UI never computes conflicts itself; it renders `warnings` returned by the ag
      removes the client (its connection closes after that error), and starts one fresh window.
      The old window's IPC thread sees the error and exits the process after flushing the log, so
      it never reconnects and the next click always has a live window to reach.
-  There is no timer or check while nothing is asked, so a window busy in a modal move or size
-  loop (Windows keeps the UI loop busy and timers stop) is not disturbed unless the user clicks
-  Open Settings during that loop. A click made during such a loop is answered when the loop ends,
-  and a loop longer than 3 s replaces the window. The decision is the pure `ActivateWait`
-  (tested: answered, unanswered, stale token, foreign answer, second click, disconnect).
+  The check is not periodic: nothing is sent or waited for unless a request comes in. The refusal
+  of a second window (`refuse_second_window`, when a second process starts) also asks the open
+  window with `Activate`, so it takes the same wait. The decision is the pure `ActivateWait`
+  (tested: answered, unanswered, stale token, foreign answer, second click, disconnect), and the
+  wake-up time is the pure `next_wake`.
+  Windows modal move and size loops: winit posts user events with `PostMessageW`, which the modal
+  loop dispatches, so the reply is expected to still be delivered during a title-bar drag. If a
+  platform delays it beyond 3 s, the window is replaced. This is not verified here: to be checked
+  on Windows (ROADMAP P3).
 - **Offline** (agent not running): banner "MacPadify isn't running — Start", all settings controls
   disabled and the last loaded values shown.
 

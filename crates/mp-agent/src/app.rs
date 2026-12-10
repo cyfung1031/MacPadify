@@ -51,6 +51,14 @@ struct Applied {
     enabled: bool,
 }
 
+/// The earlier of two wake-up times, or the one that is set; `None` when neither is.
+pub(crate) fn next_wake(save_due: Option<Instant>, deadline: Option<Instant>) -> Option<Instant> {
+    match (save_due, deadline) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
+}
+
 pub struct App {
     store: SettingsStore,
     originals: Originals,
@@ -196,11 +204,7 @@ impl App {
     pub fn run(mut self, rx: Receiver<AgentMsg>) {
         loop {
             // Wake for the debounced save or the window's answer deadline, whichever is first.
-            let wake = [self.save_due, self.activate.deadline()]
-                .into_iter()
-                .flatten()
-                .min();
-            let msg = match wake {
+            let msg = match self.wake_at() {
                 Some(due) => match rx.recv_timeout(due.saturating_duration_since(Instant::now())) {
                     Ok(m) => m,
                     Err(RecvTimeoutError::Timeout) => {
@@ -417,6 +421,12 @@ impl App {
         }
         self.settings_launch_until = Some(now + SETTINGS_START_WAIT);
         (self.launch_settings)();
+    }
+
+    /// When the run loop must wake without a message: the debounced save or the window's answer
+    /// deadline, whichever is first.
+    fn wake_at(&self) -> Option<Instant> {
+        next_wake(self.save_due, self.activate.deadline())
     }
 
     /// Time has passed: flushes a due save, and drops a window whose answer is overdue and starts
@@ -906,6 +916,34 @@ mod tests {
             .count();
         assert_eq!(activates, 1, "a second click does not ask again");
         assert_eq!(WAIT_LAUNCHES.load(Ordering::SeqCst) - before, 0);
+    }
+
+    #[test]
+    fn next_wake_is_the_earlier_set_time_or_none() {
+        let t = Instant::now();
+        let later = t + Duration::from_secs(1);
+        assert_eq!(next_wake(Some(later), Some(t)), Some(t));
+        assert_eq!(next_wake(Some(t), Some(later)), Some(t));
+        assert_eq!(next_wake(Some(t), None), Some(t));
+        assert_eq!(next_wake(None, Some(later)), Some(later));
+        assert_eq!(next_wake(None, None), None);
+    }
+
+    #[test]
+    fn a_pending_answer_is_a_wake_point_for_the_run_loop() {
+        let (mut app, _window) = app_with_window("wake");
+        assert_eq!(app.wake_at(), None, "nothing awaited yet");
+        app.open_settings();
+        assert!(app.activate.deadline().is_some());
+        assert_eq!(app.wake_at(), app.activate.deadline());
+    }
+
+    #[test]
+    fn a_due_save_is_a_wake_point_for_the_run_loop() {
+        let (mut app, _window) = app_with_window("wake-save");
+        let due = Instant::now() + Duration::from_millis(500);
+        app.save_due = Some(due);
+        assert_eq!(app.wake_at(), Some(due));
     }
 
     #[test]

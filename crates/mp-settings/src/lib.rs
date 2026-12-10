@@ -186,9 +186,18 @@ fn quits_on_agent_error(message_id: &str) -> bool {
     message_id == SETTINGS_OPEN_ERROR
 }
 
-/// The answer to `AgentToUi::Activate`. The agent matches it by `token`.
-fn activated_reply(token: u64) -> UiToAgent {
-    UiToAgent::Activated { token }
+/// Answers the agent's `Activate` with the same `token`. The agent matches the answer by token.
+fn answer_activate(tx: &Sender<UiToAgent>, token: u64) {
+    let _ = tx.send(UiToAgent::Activated { token });
+}
+
+/// The `Activate` handler: shows the window, then answers. The answer follows the show, so the
+/// agent counts the window as answering only once it has been brought up.
+fn handle_activate(show: impl FnOnce(), to_agent: Option<&Sender<UiToAgent>>, token: u64) {
+    show();
+    if let Some(tx) = to_agent {
+        answer_activate(tx, token);
+    }
 }
 
 thread_local! {
@@ -335,11 +344,14 @@ fn on_incoming(ui: &AppWindow, st: &mut State, incoming: Incoming) {
             AgentToUi::Activate { token } => {
                 // TODO [P3]: restore if minimised and SetForegroundWindow (winit `focus_window`).
                 // This runs on the UI thread, so a frozen window never gets here and the agent drops
-                // it (UI_DESIGN.md §7 "Frozen window"). The reply goes out only after the show.
-                let _ = ui.window().show();
-                if let Some(tx) = &st.to_agent {
-                    let _ = tx.send(activated_reply(token));
-                }
+                // it (UI_DESIGN.md §7 "Frozen window").
+                handle_activate(
+                    || {
+                        let _ = ui.window().show();
+                    },
+                    st.to_agent.as_ref(),
+                    token,
+                );
             }
         },
     }
@@ -528,8 +540,40 @@ mod tests {
     }
 
     #[test]
-    fn the_window_answers_activate_with_the_same_token() {
-        assert_eq!(activated_reply(9), UiToAgent::Activated { token: 9 });
+    fn answer_activate_sends_exactly_the_activated_token() {
+        let (tx, rx) = crossbeam_channel::unbounded::<UiToAgent>();
+        answer_activate(&tx, 9);
+        assert_eq!(rx.try_recv(), Ok(UiToAgent::Activated { token: 9 }));
+        assert!(rx.try_recv().is_err(), "nothing else is sent");
+    }
+
+    #[test]
+    fn activate_shows_the_window_before_it_answers() {
+        let (tx, rx) = crossbeam_channel::unbounded::<UiToAgent>();
+        let answered_before_show = std::cell::Cell::new(None);
+        let shown = std::cell::Cell::new(false);
+        handle_activate(
+            || {
+                answered_before_show.set(Some(!rx.is_empty()));
+                shown.set(true);
+            },
+            Some(&tx),
+            4,
+        );
+        assert!(shown.get());
+        assert_eq!(
+            answered_before_show.get(),
+            Some(false),
+            "no answer before the show"
+        );
+        assert_eq!(rx.try_recv(), Ok(UiToAgent::Activated { token: 4 }));
+    }
+
+    #[test]
+    fn activate_without_a_connection_still_shows_and_sends_nothing() {
+        let shown = std::cell::Cell::new(false);
+        handle_activate(|| shown.set(true), None, 4);
+        assert!(shown.get());
     }
 
     #[test]
