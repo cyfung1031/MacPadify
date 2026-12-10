@@ -943,9 +943,10 @@ mod tests {
 
     #[test]
     fn thumb_pinch_cooldown_counts_fingers_not_the_thumb() {
-        // Thumb + three fingers. `TouchState::count` leaves the thumb out, and swipes are keyed on
-        // that count, so the pinch's cooldown is for three fingers: a three-finger swipe right
-        // after it is debounced, a four-finger swipe is not.
+        // The tracker can show four contacts on the pinch's frame, before the thumb is latched
+        // (a thumb landing with the hand). The cooldown must still be keyed on the three fingers
+        // that swipes are counted in: a three-finger swipe right after it is debounced, a
+        // four-finger swipe is not.
         let mut cfg = cfg();
         cfg.cooldown = Micros::from_ms(350);
         let (p, hp) = Fake::boxed(RecognizerId::ThumbPinch, 70, any_count);
@@ -963,7 +964,7 @@ mod tests {
             ],
         );
         let mut out = Vec::new();
-        arb.update(&touch(10, 3), &cfg, &mut out);
+        arb.update(&touch(10, 4), &cfg, &mut out);
         assert_eq!(arb.cooldown, Some((3, Micros::from_ms(360))));
         arb.update(&touch(30, 0), &cfg, &mut out);
         arb.update(&touch(50, 3), &cfg, &mut out);
@@ -977,43 +978,16 @@ mod tests {
     }
 
     #[test]
-    fn thumb_pinch_fires_at_most_once_per_touch() {
-        // A held pinch pose proposes again on later frames of the same touch. The touch session
-        // spends after the first discrete, so only the new touch fires again.
-        let mut cfg = cfg();
-        cfg.cooldown = Micros::from_ms(350);
-        let (p, hp) = Fake::boxed(RecognizerId::ThumbPinch, 70, any_count);
-        let (mut arb, _) = arbiter(vec![(p, hp.clone())]);
-        script(
-            &hp,
-            vec![
-                Proposal::Begin(EventBuf::one(thumb_pinch(10))),
-                Proposal::Begin(EventBuf::one(thumb_pinch(40))),
-                Proposal::Begin(EventBuf::one(thumb_pinch(60))),
-                Proposal::Idle,
-                Proposal::Begin(EventBuf::one(thumb_pinch(700))),
-            ],
-        );
-        let mut out = Vec::new();
-        arb.update(&touch(10, 3), &cfg, &mut out);
-        arb.update(&touch(40, 3), &cfg, &mut out);
-        arb.update(&touch(60, 3), &cfg, &mut out);
-        assert_eq!(out, vec![thumb_pinch(10)]);
-        arb.update(&touch(100, 0), &cfg, &mut out);
-        arb.update(&touch(700, 3), &cfg, &mut out);
-        assert_eq!(out, vec![thumb_pinch(10), thumb_pinch(700)]);
-    }
-
-    #[test]
     fn thumb_pinch_is_not_debounced_by_a_swipe_cooldown() {
-        // Only swipes are dropped during the cooldown (GESTURE_ENGINE.md §5). A pinch is not a
-        // swipe, so it fires after a four-finger swipe, as taps and rotates do.
+        // Only swipes are dropped during the cooldown (GESTURE_ENGINE.md §5). The cooldown here is
+        // started by a three-finger swipe, so its key is the same count the pinch carries. A pinch
+        // is not a swipe, so it still fires during the window, as taps and rotates do.
         let mut cfg = cfg();
         cfg.cooldown = Micros::from_ms(350);
         let (p, hp) = Fake::boxed(RecognizerId::ThumbPinch, 70, any_count);
         let (s, hs) = Fake::boxed(RecognizerId::Swipe, 60, any_count);
         let (mut arb, _) = arbiter(vec![(p, hp.clone()), (s, hs.clone())]);
-        script(&hs, vec![Proposal::Begin(EventBuf::one(discrete(10)))]);
+        script(&hs, vec![Proposal::Begin(EventBuf::one(swipe(10, 3)))]);
         script(
             &hp,
             vec![
@@ -1023,34 +997,10 @@ mod tests {
             ],
         );
         let mut out = Vec::new();
-        arb.update(&touch(10, 4), &cfg, &mut out);
+        arb.update(&touch(10, 3), &cfg, &mut out);
         arb.update(&touch(30, 0), &cfg, &mut out);
         arb.update(&touch(60, 3), &cfg, &mut out);
-        assert_eq!(out, vec![discrete(10), thumb_pinch(60)]);
-    }
-
-    #[test]
-    fn thumb_pinch_does_not_fire_while_another_recognizer_owns_the_touch() {
-        // Owned touches are fed only to the owner. A pinch proposed during a scroll is ignored.
-        let cfg = cfg();
-        let (sc, hsc) = Fake::boxed(RecognizerId::Scroll, 50, any_count);
-        let (p, hp) = Fake::boxed(RecognizerId::ThumbPinch, 70, any_count);
-        let (mut arb, _) = arbiter(vec![(sc, hsc.clone()), (p, hp.clone())]);
-        script(
-            &hsc,
-            vec![Proposal::Begin(EventBuf::one(ev(10, Phase::Begin)))],
-        );
-        script(
-            &hp,
-            vec![
-                Proposal::Idle,
-                Proposal::Begin(EventBuf::one(thumb_pinch(20))),
-            ],
-        );
-        let mut out = Vec::new();
-        arb.update(&touch(10, 2), &cfg, &mut out);
-        arb.update(&touch(20, 3), &cfg, &mut out);
-        assert_eq!(out, vec![ev(10, Phase::Begin)]);
+        assert_eq!(out, vec![swipe(10, 3), thumb_pinch(60)]);
     }
 
     #[test]

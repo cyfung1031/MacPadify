@@ -177,7 +177,7 @@ drops the oldest event in release builds, with an error logged.
 | `Rotate` | `rotate.rs` | 2 | `Rotate{deg}` discrete at threshold | 45 |
 | `Swipe` | `swipe.rs` | 3,4 | `Swipe{fingers, dir}` discrete | 60 |
 | `EdgeSwipe` | `edge.rs` | 2 from right edge | `EdgeSwipe{Right}` | 80 |
-| `ThumbPinch` | `thumb_pinch.rs` | thumb+3 (3 fingers, thumb excluded; `accepts_count(3)`) | `ThumbPinch{In|Out}` | 70 |
+| `ThumbPinch` | `thumb_pinch.rs` | thumb+3 (3 fingers, thumb excluded; `accepts_count(3)`) | `ThumbPinch{In|Out}` ([P5] stub, never emits) | 70 |
 | `ThreeFingerDrag` | `drag.rs` | 3 (→2) | `Drag{Begin|Move{dx,dy}|End}` | 75 |
 
 ### 4.1 ThreeFingerDrag state machine (port of reference `ThreeFingerDrag.cs` + `FingerCounter.cs`)
