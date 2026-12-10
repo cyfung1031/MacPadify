@@ -59,10 +59,14 @@ Clarified behaviour (implemented in `mp-core/src/assembler.rs`):
   dropped at the same point, and expiry is applied before a late report is classified, so a
   continuation arriving after the deadline is dropped whether or not a tick ran first.
 - Frame time: Scan Time deltas (100 µs units, 16-bit wrap) from the last accepted report. The first
-  value after inactivity is only a base; a step of at least half the range is out of order and
-  keeps the clock. Without Scan Time, host time, and the scan base is dropped. A scan time more
-  than 50 ms ahead of host time is a corrupt jump and is rebased on host time, so frame times stay
-  in the host deadline domain. Frame times never decrease.
+  value after inactivity is only a base; a step of at least half the range is read as a step
+  backwards. A backward step of up to 500 units (50 ms) is a reordered report and keeps the clock.
+  A larger backward step is a device clock restart and is rebased on host time, symmetric with the
+  forward rule. Without Scan Time, host time, and the scan base is dropped. A scan time more than
+  50 ms ahead of host time is a corrupt jump and is rebased on host time, so frame times stay in
+  the host deadline domain. Frame times never decrease. The 50 ms bound is a judgement, to be
+  verified on hardware. A restart smaller than the bound holds the clock, lagging frame time by at
+  most 50 ms.
 - Engine clock: `Engine` processes every frame, tick, reset and config change at no earlier than
   the latest time it has seen, so gesture event times never decrease even when a frame's rebased
   time lags a deadline already ticked.

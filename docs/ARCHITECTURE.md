@@ -181,13 +181,13 @@ Rules
 WM_INPUT (HID report, device units)
   │ mp-platform::windows::rawinput::parse()               [input thread]
   ▼
-RawReport { device, t_host_us, scan_time, contact_count?, contacts[raw units], buttons }
+RawReport { device, t, scan_time, contact_count?, contacts[raw units], button }
   │ crossbeam channel (bounded 256; drop-oldest with a counter on overflow)
   │ contacts are inline ArrayVec<_, 10>: a report is a plain value, no heap per report
   ▼
 FrameAssembler (mp-core)  — stitches hybrid/partial reports, converts units → mm
   ▼
-Frame { device, t_us, contacts[mm, tip, confidence, size], button_down }
+Frame { device, t, contacts[mm, phase: ContactPhase, confidence, size], button }
   │                                                       [engine thread]
   ▼
 Engine (mp-engine)
@@ -205,6 +205,14 @@ OutputCommand { MouseButton, MoveRelative, Wheel, KeyChord, Launch, ... }
   ▼
 OutputSink (mp-platform::windows::sendinput)
 ```
+
+Time base: `t` is host time in microseconds (QueryPerformanceCounter). A frame takes the time of
+its first report, read from the device's Scan Time (100 µs units, 16-bit wrap) where the device
+reports it, so a burst of buffered reports keeps the device spacing; without Scan Time, host time
+is used. Scan time may lead host time by at most 50 ms. A step back of more than 50 ms is a device
+clock restart. Either way the clock is rebased on host time, and frame times never decrease. A
+contact silent for `LIFT_SILENCE` (40 ms) is lifted at its deadline, not at the time of the next
+report.
 
 Timers: the engine exposes `next_deadline() -> Option<Micros>`. The engine thread waits with
 `recv_deadline(next_deadline)` and calls `on_tick(now)` on timeout (drag release delay,
