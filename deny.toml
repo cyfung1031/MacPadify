@@ -1,0 +1,39 @@
+# cargo-deny policy, run by the supply-chain job in .github/workflows/ci.yml.
+# Checks the committed Cargo.lock: `cargo deny check` runs advisories, licenses, bans and sources.
+
+[advisories]
+version = 2
+# A RustSec vulnerability fails the job. Yanked crates are reported but do not fail it.
+yanked = "warn"
+ignore = []
+
+[licenses]
+version = 2
+# The minimal set the current graph needs (cargo deny check licenses). Add one only after checking it.
+# Slint's crates are offered under GPL-3.0, a royalty-free license, or a commercial license. The
+# royalty-free term is the one this project relies on, and GPL-3.0 is not listed, so a Slint
+# crate that is offered only under GPL-3.0 would be rejected.
+# The royalty-free terms require attribution. Whoever ships the app must carry it, and the
+# choice of Slint over the fallback is still open: see docs/ROADMAP.md, open question 5.
+allow = [
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "ISC",
+    "LicenseRef-Slint-Royalty-free-2.0",
+    "MIT",
+    "Unicode-3.0",
+    "Zlib",
+]
+
+[bans]
+# The Slint graph pulls in many versions of the same crates. Report them, but do not fail on them.
+multiple-versions = "warn"
+
+[sources]
+# Only crates.io. A git or alternative-registry dependency must be added here on purpose.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
