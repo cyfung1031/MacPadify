@@ -13,6 +13,8 @@ version = 2
 # Slint's crates are offered under GPL-3.0, a royalty-free license, or a commercial license. The
 # royalty-free term is the one this project relies on, and GPL-3.0 is not listed, so a Slint
 # crate that is offered only under GPL-3.0 would be rejected.
+# The royalty-free terms require attribution. Whoever ships the app must carry it, and the
+# choice of Slint over the fallback is still open: see docs/ROADMAP.md, open question 5.
 allow = [
     "0BSD",
     "Apache-2.0",
