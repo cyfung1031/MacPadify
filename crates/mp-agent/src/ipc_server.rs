@@ -4,7 +4,10 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use crossbeam_channel::{bounded, Sender};
-use mp_ipc::{read_loop, write_message, AgentToUi, UiToAgent, Watchdog, HANDSHAKE_DEADLINE};
+use mp_ipc::{
+    read_loop, write_message, AgentToUi, Expired, UiToAgent, Watchdog, FRAME_DEADLINE,
+    HANDSHAKE_DEADLINE,
+};
 use mp_platform::ipc::{endpoint_name, Listener};
 
 use crate::app::CLIENT_QUEUE;
@@ -50,12 +53,24 @@ pub fn spawn(agent: Sender<AgentMsg>) -> std::io::Result<()> {
                         continue;
                     }
                 };
-                // A client that does not complete the handshake in time is cut off, so a silent
-                // connection cannot hold one of the MAX_CLIENTS slots (review IPC-04).
-                let watchdog = match Watchdog::arm(HANDSHAKE_DEADLINE, move || {
-                    log::warn!("ipc client {client}: no Hello within the deadline; disconnecting");
-                    let _ = shutter.shutdown();
-                }) {
+                // A client that does not complete the handshake in time, or that stops in the
+                // middle of a frame, is cut off, so it cannot hold one of the MAX_CLIENTS slots
+                // (review IPC-04). An idle client between frames keeps its slot.
+                let watchdog = match Watchdog::start(
+                    HANDSHAKE_DEADLINE,
+                    FRAME_DEADLINE,
+                    move |which| {
+                        match which {
+                            Expired::Handshake => log::warn!(
+                                "ipc client {client}: no Hello within the deadline; disconnecting"
+                            ),
+                            Expired::Frame => log::warn!(
+                                "ipc client {client}: frame not completed within the deadline; disconnecting"
+                            ),
+                        }
+                        let _ = shutter.shutdown();
+                    },
+                ) {
                     Ok(w) => w,
                     Err(e) => {
                         log::warn!("ipc watchdog failed: {e}");
@@ -87,7 +102,7 @@ pub fn spawn(agent: Sender<AgentMsg>) -> std::io::Result<()> {
                     let reason = read_loop::<UiToAgent>(
                         &mut reader,
                         |msg| agent.send(AgentMsg::Ui { client, msg }).is_ok(),
-                        || watchdog.disarm(),
+                        &watchdog,
                         |e, n| {
                             log::warn!(
                                 "ipc client {client} sent an invalid message ({e}); occurrence {n} of its kind"

@@ -93,60 +93,25 @@ mod tests {
         let _ = std::fs::remove_file(&name);
     }
 
-    /// Review IPC-04 on a live socket: a client that connects and sends nothing is cut off by the
-    /// handshake watchdog, whose `shutdown` unblocks the server's blocking read.
-    #[test]
-    fn handshake_watchdog_unblocks_a_silent_connection() {
-        use mp_ipc::{read_loop, Reason, Watchdog};
-        use std::time::{Duration, Instant};
+    use mp_ipc::{read_loop, Reason, Watchdog};
+    use std::time::{Duration, Instant};
 
-        let name = std::env::temp_dir().join(format!("mp-ipc-wd-{}.sock", std::process::id()));
+    const LONG: Duration = Duration::from_secs(60);
+
+    type Server = std::thread::JoinHandle<(Reason, Vec<UiToAgent>, Duration)>;
+
+    /// Accepts one connection on a fresh socket named after `tag` and runs the agent's read loop
+    /// on it with the given deadlines. Returns the client end and the server thread, whose result
+    /// is the reason, the delivered messages and how long the connection lasted.
+    fn serve(tag: &str, handshake: Duration, frame: Duration) -> (Box<dyn Stream>, Server) {
+        let name = std::env::temp_dir().join(format!("mp-ipc-{tag}-{}.sock", std::process::id()));
         let name = name.to_string_lossy().into_owned();
         let listener = Listener::bind(&name).unwrap();
         let server = std::thread::spawn(move || {
             let mut s = listener.accept().unwrap();
             let shutter = s.try_clone_box().unwrap();
             let start = Instant::now();
-            let watchdog = Watchdog::arm(Duration::from_millis(100), move || {
-                let _ = shutter.shutdown();
-            })
-            .unwrap();
-            let mut got = 0;
-            let reason = read_loop::<UiToAgent>(
-                &mut s,
-                |_| {
-                    got += 1;
-                    true
-                },
-                || watchdog.disarm(),
-                |_, _| {},
-            );
-            (reason, got, start.elapsed())
-        });
-        // Connected, silent, and kept open well past the deadline.
-        let c = connect(&name).unwrap();
-        let (reason, got, took) = server.join().unwrap();
-        drop(c);
-        assert_eq!(reason, Reason::Closed, "shutdown reads as a closed stream");
-        assert_eq!(got, 0);
-        assert!(took >= Duration::from_millis(100), "{took:?}");
-        assert!(took < Duration::from_secs(5), "{took:?}");
-        let _ = std::fs::remove_file(&name);
-    }
-
-    /// A client that completes the handshake in time keeps its connection past the deadline.
-    #[test]
-    fn handshake_watchdog_is_disarmed_by_a_valid_hello() {
-        use mp_ipc::{read_loop, Reason, Watchdog};
-        use std::time::Duration;
-
-        let name = std::env::temp_dir().join(format!("mp-ipc-wd2-{}.sock", std::process::id()));
-        let name = name.to_string_lossy().into_owned();
-        let listener = Listener::bind(&name).unwrap();
-        let server = std::thread::spawn(move || {
-            let mut s = listener.accept().unwrap();
-            let shutter = s.try_clone_box().unwrap();
-            let watchdog = Watchdog::arm(Duration::from_millis(50), move || {
+            let watchdog = Watchdog::start(handshake, frame, move |_| {
                 let _ = shutter.shutdown();
             })
             .unwrap();
@@ -157,28 +122,93 @@ mod tests {
                     got.push(m);
                     true
                 },
-                || watchdog.disarm(),
+                &watchdog,
                 |_, _| {},
             );
-            (reason, got)
+            (reason, got, start.elapsed())
         });
-        let mut c = connect(&name).unwrap();
-        write_message(
-            &mut c,
-            &UiToAgent::Hello {
-                protocol: PROTOCOL_VERSION,
-            },
-        )
-        .unwrap();
+        let c = connect(&name).unwrap();
+        let _ = std::fs::remove_file(&name);
+        (c, server)
+    }
+
+    fn hello() -> UiToAgent {
+        UiToAgent::Hello {
+            protocol: PROTOCOL_VERSION,
+        }
+    }
+
+    /// Review IPC-04 on a live socket: a client that connects and sends nothing is cut off by the
+    /// handshake watchdog, whose `shutdown` unblocks the server's blocking read.
+    #[test]
+    fn handshake_watchdog_unblocks_a_silent_connection() {
+        let (c, server) = serve("wd", Duration::from_millis(100), LONG);
+        // Connected, silent, and kept open well past the deadline.
+        let (reason, got, took) = server.join().unwrap();
+        drop(c);
+        assert_eq!(reason, Reason::HandshakeDeadline);
+        assert!(got.is_empty());
+        assert!(took >= Duration::from_millis(100), "{took:?}");
+        assert!(took < Duration::from_secs(5), "{took:?}");
+    }
+
+    /// A client that completes the handshake in time keeps its connection past the deadline.
+    #[test]
+    fn handshake_watchdog_is_disarmed_by_a_valid_hello() {
+        let (mut c, server) = serve("wd2", Duration::from_millis(50), LONG);
+        write_message(&mut c, &hello()).unwrap();
         std::thread::sleep(Duration::from_millis(200));
         write_message(&mut c, &UiToAgent::SetPaused { paused: true }).unwrap();
         drop(c);
-        let (reason, got) = server.join().unwrap();
+        let (reason, got, _) = server.join().unwrap();
         assert_eq!(reason, Reason::Closed);
         assert_eq!(
             got.len(),
             2,
             "the message after the deadline still arrived: {got:?}"
         );
+    }
+
+    /// Regression (IPC-04 residual): after the handshake, a client that sends a frame header and
+    /// part of the body, then goes silent while keeping the socket open, used to block the reader
+    /// (and hold a client slot) forever. The frame deadline now ends the connection.
+    #[test]
+    fn a_partial_frame_followed_by_silence_ends_the_connection_within_a_bound() {
+        let frame = Duration::from_millis(150);
+        for (tag, cut) in [("pf-body", 7), ("pf-header", 2)] {
+            let (mut c, server) = serve(tag, LONG, frame);
+            write_message(&mut c, &hello()).unwrap();
+            // Idle between frames for longer than the frame deadline: that is allowed.
+            std::thread::sleep(frame * 2);
+            let mut partial = Vec::new();
+            write_message(&mut partial, &UiToAgent::SetPaused { paused: true }).unwrap();
+            let sent = Instant::now();
+            c.write_all(&partial[..cut]).unwrap();
+            c.flush().unwrap();
+            // Keep the connection open and silent; the server must not wait for us.
+            let (reason, got, _) = server.join().unwrap();
+            let took = sent.elapsed();
+            drop(c);
+            assert_eq!(reason, Reason::FrameDeadline, "{tag}");
+            assert_eq!(got, vec![hello()], "{tag}");
+            assert!(took >= frame, "{tag}: {took:?}");
+            assert!(took < frame + Duration::from_secs(3), "{tag}: {took:?}");
+        }
+    }
+
+    /// The frame deadline does not cut off an established client that is merely idle.
+    #[test]
+    fn an_idle_established_connection_outlives_the_frame_deadline() {
+        let frame = Duration::from_millis(30);
+        let (mut c, server) = serve("idle", Duration::from_millis(50), frame);
+        write_message(&mut c, &hello()).unwrap();
+        for _ in 0..3 {
+            std::thread::sleep(frame * 4);
+            write_message(&mut c, &UiToAgent::SetPaused { paused: true }).unwrap();
+        }
+        drop(c);
+        let (reason, got, _) = server.join().unwrap();
+        assert_eq!(reason, Reason::Closed);
+        assert_eq!(got.len(), 4, "{got:?}");
     }
 }

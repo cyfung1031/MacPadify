@@ -11,8 +11,11 @@
 //!   can be read.
 //! - Writing never buffers more than [`MAX_MESSAGE_BYTES`] of body: serialization stops as soon
 //!   as the limit is passed.
-//! - The limit bounds one message, not a connection: a peer that sends a valid header and then
-//!   stalls blocks the reader. Connection deadlines belong to the transport (named pipe, P3).
+//! - The limit bounds one message, not a connection: a peer that starts a frame and then stalls
+//!   blocks the reader. [`read_message_with`] reports when a frame's first byte arrives, so the
+//!   caller can bound how long the rest may take: `connection::read_loop` arms a per-frame
+//!   deadline there, and its `Watchdog` shuts the stream down when it passes. Waiting for the
+//!   *next* frame is not bounded: idle connections are legitimate.
 //! - The body buffer grows only with bytes actually received, never by the peer's claimed length.
 //! - Partial reads and writes, and `ErrorKind::Interrupted`, are retried internally.
 //! - `ErrorKind::WouldBlock` is not retried: it surfaces as [`FrameError::Io`]. A partly read
@@ -181,16 +184,31 @@ impl Write for Capped<'_> {
 /// Returns `Ok(None)` on clean EOF at a frame boundary (the peer closed the connection). See the
 /// module docs for the error rules.
 pub fn read_message<T: DeserializeOwned>(r: &mut impl Read) -> Result<Option<T>, FrameError> {
+    read_message_with(r, || {})
+}
+
+/// [`read_message`], calling `on_frame_start` once when the first byte of the frame has arrived.
+///
+/// Until then the reader is idle, waiting for a frame; from then on it is inside one, and
+/// everything else the frame needs (the rest of the header and the body) is already owed by the
+/// peer. `on_frame_start` is not called on clean EOF. The caller ends the frame's deadline when
+/// this function returns, whatever the result.
+pub fn read_message_with<T: DeserializeOwned>(
+    r: &mut impl Read,
+    on_frame_start: impl FnOnce(),
+) -> Result<Option<T>, FrameError> {
     let mut header = [0u8; HEADER_LEN];
-    match read_full(r, &mut header)? {
-        0 => return Ok(None),
-        HEADER_LEN => {}
-        received => {
-            return Err(FrameError::Truncated {
-                expected: HEADER_LEN,
-                received,
-            })
-        }
+    let first = read_some(r, &mut header)?;
+    if first == 0 {
+        return Ok(None);
+    }
+    on_frame_start();
+    let received = first + read_full(r, &mut header[first..])?;
+    if received != HEADER_LEN {
+        return Err(FrameError::Truncated {
+            expected: HEADER_LEN,
+            received,
+        });
     }
     let len = u32::from_le_bytes(header);
     let limit = MAX_MESSAGE_BYTES as usize;
@@ -226,14 +244,22 @@ fn read_body(r: &mut impl Read, len: u32) -> Result<Vec<u8>, FrameError> {
 fn read_full(r: &mut impl Read, buf: &mut [u8]) -> io::Result<usize> {
     let mut filled = 0;
     while filled < buf.len() {
-        match r.read(&mut buf[filled..]) {
-            Ok(0) => break,
-            Ok(n) => filled += n,
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-            Err(e) => return Err(e),
+        match read_some(r, &mut buf[filled..])? {
+            0 => break,
+            n => filled += n,
         }
     }
     Ok(filled)
+}
+
+/// One `read` call, retried on `Interrupted`. Returns 0 only at EOF (or for an empty `buf`).
+fn read_some(r: &mut impl Read, buf: &mut [u8]) -> io::Result<usize> {
+    loop {
+        match r.read(buf) {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            res => return res,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -653,6 +679,54 @@ mod tests {
             Err(FrameError::Io(e)) => assert_eq!(e.kind(), io::ErrorKind::ConnectionReset),
             other => panic!("expected Io(ConnectionReset), got {other:?}"),
         }
+    }
+
+    // ---- Frame start hook --------------------------------------------------------------------
+
+    #[test]
+    fn frame_start_is_reported_once_per_frame_and_not_on_clean_eof() {
+        let mut buf = encode(&UiToAgent::Quit);
+        buf.extend(encode(&UiToAgent::OpenSettings));
+        for one_byte in [false, true] {
+            let mut starts = 0;
+            let mut trickle = Trickle::new(&buf);
+            let mut whole = &buf[..];
+            let r: &mut dyn Read = if one_byte { &mut trickle } else { &mut whole };
+            let mut r = r;
+            let mut got = Vec::new();
+            while let Some(m) = read_message_with::<UiToAgent>(&mut r, || starts += 1).unwrap() {
+                got.push(m);
+            }
+            assert_eq!(got, vec![UiToAgent::Quit, UiToAgent::OpenSettings]);
+            assert_eq!(starts, 2, "one_byte={one_byte}");
+        }
+    }
+
+    #[test]
+    fn frame_start_is_reported_before_a_partial_header_or_body_fails() {
+        let full = encode(&UiToAgent::Quit);
+        for cut in [1, HEADER_LEN - 1, HEADER_LEN, full.len() - 1] {
+            let mut started = false;
+            let res = read_message_with::<UiToAgent>(&mut &full[..cut], || started = true);
+            assert!(
+                matches!(res, Err(FrameError::Truncated { .. })),
+                "{cut}: {res:?}"
+            );
+            assert!(started, "cut at {cut}");
+        }
+    }
+
+    #[test]
+    fn interrupted_before_the_first_byte_is_not_a_frame_start_or_eof() {
+        let full = encode(&UiToAgent::Quit);
+        let mut r = Trickle::new(&full);
+        // Every second call is interrupted, starting with the first.
+        r.interrupt_every = 2;
+        r.calls = 1;
+        let mut starts = 0;
+        let got = read_message_with::<UiToAgent>(&mut r, || starts += 1).unwrap();
+        assert_eq!(got, Some(UiToAgent::Quit));
+        assert_eq!(starts, 1);
     }
 
     // ---- EOF and truncation ------------------------------------------------------------------

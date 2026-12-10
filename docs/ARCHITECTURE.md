@@ -116,10 +116,16 @@ Single writer rule: **only the agent reads/writes the settings file.** The UI se
     Commands are still delivered within the budget, so the agent can answer them with
     `err-protocol-mismatch`. The documented exceptions use no budget: the launcher's
     `OpenSettings`, and the agent's `Error` reply on the UI side.
-  - Each end also gives the peer `HANDSHAKE_DEADLINE` (5 s) to complete the handshake. Reads
-    block, so a `Watchdog` thread calls `Stream::shutdown`, which unblocks the read, and is
-    disarmed when the handshake completes. A silent connection holds one of the agent's four
-    client slots for at most that long.
+  - Each end also gives the peer `HANDSHAKE_DEADLINE` (5 s) to complete the handshake, and
+    `FRAME_DEADLINE` (2 s) to complete each frame once its first byte has arrived
+    (`framing::read_message_with` reports that byte). Waiting for the next frame has no
+    deadline: an idle connection is legitimate, a frame stalled halfway is not. Reads block,
+    so one `Watchdog` thread per connection waits for the earliest armed deadline and calls
+    `Stream::shutdown`, which unblocks the read; `read_loop` then returns
+    `Reason::HandshakeDeadline` or `Reason::FrameDeadline`. With no deadline armed the thread
+    sleeps without a timeout, so an idle connection costs no wakeups. A silent connection, or
+    one that sends a partial header or body and stops, holds one of the agent's four client
+    slots for at most one of these deadlines.
   - After the handshake, recoverable errors are skipped, so one bad message does not drop the
     connection, but at most `MAX_CONSECUTIVE_ERRORS` (16) in a row; a valid message resets the
     count. A mismatched `Hello` closes the session again.
@@ -328,7 +334,11 @@ shows a warning (`warn-settings-unreadable` or `warn-settings-unwritable`). Bad 
   - each IPC client: 64 messages. Frames and gestures are dropped when a client lags, and a
     client that stops reading control messages is disconnected; it reconnects and gets a
     fresh `Welcome`;
-  - IPC: at most 4 clients, and each message is at most 1 MiB.
+  - IPC: at most 4 clients, and each message is at most 1 MiB. A client must complete the
+    handshake within 5 s and every frame within 2 s of its first byte, or the agent closes the
+    connection and frees its slot; an idle client between frames keeps it (§2, IPC decode
+    errors). The named-pipe transport must implement `Stream::shutdown` for these deadlines
+    to hold on Windows (P3).
 - Single instance per session: the named mutex is held for the agent's lifetime. A second
   launch forwards `OpenSettings`, which focuses the existing window (`AgentToUi::Activate`)
   or starts one.

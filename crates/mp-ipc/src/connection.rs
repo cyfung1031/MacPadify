@@ -11,23 +11,32 @@
 //! - **After the handshake** recoverable decode errors are skipped, but at most
 //!   [`MAX_CONSECUTIVE_ERRORS`] in a row; any valid message resets the count. A mismatched
 //!   handshake message closes the session again.
+//! - **Every frame**, once its first byte has arrived, must be complete within
+//!   [`FRAME_DEADLINE`]. Waiting for the next frame is not bounded: an idle connection is
+//!   legitimate, a frame stalled halfway is not.
 //! - Every fatal stream error ends the connection.
 //!
-//! [`read_loop`] runs that policy over a reader; [`Watchdog`] enforces the deadline on a blocking
-//! read by calling a shutdown function. Both ends use them, so a peer that never handshakes, or
-//! that sends garbage forever, holds a connection slot and a thread for a bounded time only.
+//! [`read_loop`] runs that policy over a reader; [`Watchdog`] enforces the deadlines on a blocking
+//! read by calling a shutdown function. Both ends use them, so a peer that never handshakes, that
+//! sends garbage forever, or that stops in the middle of a frame, holds a connection slot and a
+//! thread for a bounded time only.
 
 use std::io::Read;
-use std::sync::mpsc::{self, RecvTimeoutError, Sender};
-use std::time::Duration;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use serde::de::DeserializeOwned;
 
-use crate::framing::{read_message, DecodeErrorPolicy, FrameError, ReadAction};
+use crate::framing::{read_message_with, DecodeErrorPolicy, FrameError, ReadAction};
 use crate::protocol::{AgentToUi, UiToAgent, PROTOCOL_VERSION};
 
 /// Time a new connection has to complete the handshake.
 pub const HANDSHAKE_DEADLINE: Duration = Duration::from_secs(5);
+
+/// Time a frame has, from its first byte, to arrive in full. A frame is written with one
+/// `write_all` of at most [`MAX_MESSAGE_BYTES`](crate::MAX_MESSAGE_BYTES) on a local stream, so
+/// a live peer needs milliseconds; only a stalled or hostile one comes near this.
+pub const FRAME_DEADLINE: Duration = Duration::from_secs(2);
 
 /// Invalid frames plus refused messages tolerated before the handshake. The next one ends the
 /// connection.
@@ -107,6 +116,20 @@ pub enum Reason {
     ConsecutiveErrors,
     /// The receiver stopped taking messages.
     ReceiverGone,
+    /// The handshake did not complete within its deadline; the [`Watchdog`] shut the stream down.
+    HandshakeDeadline,
+    /// A frame started but did not complete within [`FRAME_DEADLINE`]; the [`Watchdog`] shut the
+    /// stream down.
+    FrameDeadline,
+}
+
+impl From<Expired> for Reason {
+    fn from(e: Expired) -> Self {
+        match e {
+            Expired::Handshake => Reason::HandshakeDeadline,
+            Expired::Frame => Reason::FrameDeadline,
+        }
+    }
 }
 
 /// Session state of one connection. No allocation.
@@ -168,24 +191,28 @@ impl ConnectionPolicy {
 /// Reads messages until the connection should end, and says why.
 ///
 /// `deliver` receives each message the policy delivers; returning `false` stops the loop
-/// ([`Reason::ReceiverGone`]). `on_handshake` runs once, when the handshake first completes (to
-/// stop a [`Watchdog`]). `on_skip` receives skipped decode errors that should be logged.
+/// ([`Reason::ReceiverGone`]). `deadlines` hears when the handshake completes and when each frame
+/// starts and ends (a [`Watchdog`], or `&()` for none); if it reports an expired deadline when the
+/// stream ends, that is the reason returned. `on_skip` receives skipped decode errors that should
+/// be logged.
 pub fn read_loop<T: DeserializeOwned + Classify>(
     r: &mut impl Read,
     mut deliver: impl FnMut(T) -> bool,
-    mut on_handshake: impl FnMut(),
+    deadlines: &impl Deadlines,
     mut on_skip: impl FnMut(&FrameError, u64),
 ) -> Reason {
     let mut policy = ConnectionPolicy::default();
     let mut handshaken = false;
     loop {
-        let verdict = match read_message::<T>(r) {
-            Ok(None) => return Reason::Closed,
+        let read = read_message_with::<T>(r, || deadlines.frame_started());
+        deadlines.frame_finished();
+        let verdict = match read {
+            Ok(None) => Verdict::Disconnect(Reason::Closed),
             Ok(Some(msg)) => match policy.on_message(msg.handshake()) {
                 Verdict::Deliver => {
                     if policy.established() && !handshaken {
                         handshaken = true;
-                        on_handshake();
+                        deadlines.handshake_complete();
                     }
                     if !deliver(msg) {
                         return Reason::ReceiverGone;
@@ -203,52 +230,188 @@ pub fn read_loop<T: DeserializeOwned + Classify>(
             },
         };
         match verdict {
-            Verdict::Disconnect(reason) => return reason,
+            // A shutdown by the watchdog reads as EOF or an error: name the real cause.
+            Verdict::Disconnect(reason) => return deadlines.expired().map_or(reason, Reason::from),
             Verdict::Deliver | Verdict::Skip(_) => {}
         }
     }
 }
 
-/// Ends a connection that has not completed its handshake within a deadline.
+/// Which deadline a [`Watchdog`] enforced.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Expired {
+    /// The handshake did not complete in time.
+    Handshake,
+    /// A frame started and did not complete in time.
+    Frame,
+}
+
+/// What [`read_loop`] reports to whoever enforces its deadlines. `()` ignores everything.
+pub trait Deadlines {
+    /// The handshake completed (the first time).
+    fn handshake_complete(&self) {}
+    /// The first byte of a frame has arrived.
+    fn frame_started(&self) {}
+    /// The read of the current frame (or of nothing, at EOF) has returned.
+    fn frame_finished(&self) {}
+    /// The deadline that expired, if one did.
+    fn expired(&self) -> Option<Expired> {
+        None
+    }
+}
+
+impl Deadlines for () {}
+
+/// Enforces a connection's deadlines on a blocking read.
 ///
 /// Reads block, so the loop cannot check a clock itself. The watchdog thread waits for the
-/// deadline and then calls `shutdown`, which must make the blocked read return (a Unix socket's
-/// `shutdown`, a named pipe's `CancelSynchronousIo`/`DisconnectNamedPipe`). Calling
-/// [`Watchdog::disarm`] or dropping the watchdog before the deadline cancels it.
+/// earliest armed deadline and then calls `shutdown`, which must make the blocked read return (a
+/// Unix socket's `shutdown`, a named pipe's `CancelSynchronousIo`/`DisconnectNamedPipe`). Two
+/// deadlines:
+///
+/// - the handshake, armed at [`Watchdog::start`] and cleared by
+///   [`Deadlines::handshake_complete`];
+/// - the current frame, armed by [`Deadlines::frame_started`] and cleared by
+///   [`Deadlines::frame_finished`].
+///
+/// With nothing armed the thread waits without a timeout, so an idle connection costs no wakeups,
+/// and a stream of frames costs about one wakeup per frame deadline, not one per frame. Dropping
+/// the watchdog stops the thread without calling `shutdown`.
 #[derive(Debug)]
 pub struct Watchdog {
-    disarm: Sender<()>,
+    shared: Arc<Shared>,
+    frame_deadline: Duration,
+}
+
+#[derive(Debug, Default)]
+struct Shared {
+    timers: Mutex<Timers>,
+    wake: Condvar,
+}
+
+#[derive(Debug, Default)]
+struct Timers {
+    handshake: Option<Instant>,
+    frame: Option<Instant>,
+    /// The deadline the thread is sleeping until (`None`: no timeout). A new deadline wakes it only
+    /// if it is earlier.
+    sleeping_until: Option<Instant>,
+    expired: Option<Expired>,
+    dropped: bool,
+}
+
+impl Timers {
+    fn next(&self) -> Option<(Instant, Expired)> {
+        let h = self.handshake.map(|t| (t, Expired::Handshake));
+        let f = self.frame.map(|t| (t, Expired::Frame));
+        match (h, f) {
+            (Some(h), Some(f)) => Some(if f.0 < h.0 { f } else { h }),
+            (h, f) => h.or(f),
+        }
+    }
+}
+
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, Timers> {
+        self.timers.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 impl Watchdog {
-    /// Starts the watchdog thread.
-    pub fn arm(
-        deadline: Duration,
-        shutdown: impl FnOnce() + Send + 'static,
+    /// Starts the watchdog thread with the handshake deadline running. `frame` is the time each
+    /// frame gets ([`FRAME_DEADLINE`] in production). `shutdown` runs at most once, on the watchdog
+    /// thread, with the deadline that expired.
+    pub fn start(
+        handshake: Duration,
+        frame: Duration,
+        shutdown: impl FnOnce(Expired) + Send + 'static,
     ) -> std::io::Result<Self> {
-        let (tx, rx) = mpsc::channel::<()>();
+        let shared = Arc::new(Shared::default());
+        shared.lock().handshake = Some(Instant::now() + handshake);
+        let thread_shared = shared.clone();
         std::thread::Builder::new()
-            .name("ipc-handshake-watchdog".into())
+            .name("ipc-watchdog".into())
             .spawn(move || {
-                if rx.recv_timeout(deadline) == Err(RecvTimeoutError::Timeout) {
-                    shutdown();
+                if let Some(which) = watch(&thread_shared) {
+                    shutdown(which);
                 }
             })?;
-        Ok(Watchdog { disarm: tx })
+        Ok(Watchdog {
+            shared,
+            frame_deadline: frame,
+        })
     }
 
-    /// Cancels the deadline.
+    /// Cancels the handshake deadline (same as [`Deadlines::handshake_complete`]).
     pub fn disarm(&self) {
-        let _ = self.disarm.send(());
+        self.shared.lock().handshake = None;
+    }
+}
+
+/// The watchdog thread: returns the expired deadline, or `None` once the watchdog is dropped.
+fn watch(shared: &Shared) -> Option<Expired> {
+    let mut t = shared.lock();
+    loop {
+        if t.dropped {
+            return None;
+        }
+        let Some((at, which)) = t.next() else {
+            t.sleeping_until = None;
+            t = shared.wake.wait(t).unwrap_or_else(PoisonError::into_inner);
+            continue;
+        };
+        let now = Instant::now();
+        if now >= at {
+            t.expired = Some(which);
+            return Some(which);
+        }
+        t.sleeping_until = Some(at);
+        t = shared
+            .wake
+            .wait_timeout(t, at - now)
+            .unwrap_or_else(PoisonError::into_inner)
+            .0;
+    }
+}
+
+impl Deadlines for Watchdog {
+    fn handshake_complete(&self) {
+        self.disarm();
+    }
+
+    fn frame_started(&self) {
+        let at = Instant::now() + self.frame_deadline;
+        let mut t = self.shared.lock();
+        t.frame = Some(at);
+        if t.sleeping_until.is_none_or(|s| at < s) {
+            t.sleeping_until = Some(at);
+            self.shared.wake.notify_one();
+        }
+    }
+
+    fn frame_finished(&self) {
+        // No wakeup: a thread sleeping until this frame's deadline wakes then and finds it gone.
+        self.shared.lock().frame = None;
+    }
+
+    fn expired(&self) -> Option<Expired> {
+        self.shared.lock().expired
+    }
+}
+
+impl Drop for Watchdog {
+    fn drop(&mut self) {
+        self.shared.lock().dropped = true;
+        self.shared.wake.notify_one();
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
     use std::io::Cursor;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::Arc;
-    use std::time::Instant;
+    use std::sync::mpsc;
 
     use super::*;
     use crate::framing::write_message;
@@ -284,20 +447,44 @@ mod tests {
         Cursor::new(buf)
     }
 
+    /// Records what the loop reports to its deadlines.
+    #[derive(Default)]
+    struct Recorder {
+        handshakes: Cell<u32>,
+        started: Cell<u32>,
+        finished: Cell<u32>,
+        expired: Cell<Option<Expired>>,
+    }
+
+    impl Deadlines for Recorder {
+        fn handshake_complete(&self) {
+            self.handshakes.set(self.handshakes.get() + 1);
+        }
+        fn frame_started(&self) {
+            self.started.set(self.started.get() + 1);
+        }
+        fn frame_finished(&self) {
+            self.finished.set(self.finished.get() + 1);
+        }
+        fn expired(&self) -> Option<Expired> {
+            self.expired.get()
+        }
+    }
+
     /// Runs the loop; returns the delivered messages, the handshake count and the reason.
     fn run(frames: &[Option<UiToAgent>]) -> (Vec<UiToAgent>, u32, Reason) {
         let mut got = Vec::new();
-        let mut handshakes = 0;
+        let rec = Recorder::default();
         let reason = read_loop::<UiToAgent>(
             &mut stream(frames),
             |m| {
                 got.push(m);
                 true
             },
-            || handshakes += 1,
+            &rec,
             |_, _| {},
         );
-        (got, handshakes, reason)
+        (got, rec.handshakes.get(), reason)
     }
 
     #[test]
@@ -391,7 +578,7 @@ mod tests {
         let mut s = stream(&[Some(hello())]).into_inner();
         s.extend_from_slice(&3u32.to_le_bytes());
         s.push(b'{');
-        let reason = read_loop::<UiToAgent>(&mut Cursor::new(s), |_| true, || {}, |_, _| {});
+        let reason = read_loop::<UiToAgent>(&mut Cursor::new(s), |_| true, &(), |_, _| {});
         assert_eq!(reason, Reason::Fatal);
     }
 
@@ -400,7 +587,7 @@ mod tests {
         let reason = read_loop::<UiToAgent>(
             &mut stream(&[Some(hello()), Some(paused())]),
             |_| false,
-            || {},
+            &(),
             |_, _| {},
         );
         assert_eq!(reason, Reason::ReceiverGone);
@@ -411,7 +598,7 @@ mod tests {
         let mut frames = vec![Some(hello())];
         frames.extend(vec![None; 8]);
         let mut logged = Vec::new();
-        read_loop::<UiToAgent>(&mut stream(&frames), |_| true, || {}, |_, n| logged.push(n));
+        read_loop::<UiToAgent>(&mut stream(&frames), |_| true, &(), |_, n| logged.push(n));
         assert_eq!(logged, vec![1, 2, 4, 8]);
     }
 
@@ -442,26 +629,71 @@ mod tests {
     }
 
     #[test]
-    fn the_watchdog_fires_after_the_deadline() {
+    fn every_read_is_bracketed_by_frame_start_and_finish() {
+        let rec = Recorder::default();
+        let reason = read_loop::<UiToAgent>(
+            &mut stream(&[Some(hello()), None, Some(paused())]),
+            |_| true,
+            &rec,
+            |_, _| {},
+        );
+        assert_eq!(reason, Reason::Closed);
+        assert_eq!(rec.started.get(), 3, "the final EOF is not a frame");
+        assert_eq!(
+            rec.finished.get(),
+            4,
+            "every read, EOF included, ends the frame"
+        );
+    }
+
+    #[test]
+    fn an_expired_deadline_names_the_disconnect() {
+        // The watchdog's shutdown reads as EOF (or truncation mid-frame): the loop reports why.
+        for (bytes, expired, want) in [
+            (Vec::new(), Expired::Handshake, Reason::HandshakeDeadline),
+            (
+                vec![9, 0, 0, 0, b'{'],
+                Expired::Frame,
+                Reason::FrameDeadline,
+            ),
+        ] {
+            let rec = Recorder::default();
+            rec.expired.set(Some(expired));
+            let reason = read_loop::<UiToAgent>(&mut Cursor::new(bytes), |_| true, &rec, |_, _| {});
+            assert_eq!(reason, want);
+        }
+    }
+
+    const LONG: Duration = Duration::from_secs(60);
+
+    #[test]
+    fn the_handshake_deadline_fires() {
         let fired = Arc::new(AtomicBool::new(false));
         let f = fired.clone();
         let (tx, rx) = mpsc::channel();
         let start = Instant::now();
-        let _w = Watchdog::arm(Duration::from_millis(20), move || {
+        let w = Watchdog::start(Duration::from_millis(20), LONG, move |which| {
             f.store(true, Ordering::SeqCst);
-            tx.send(()).unwrap();
+            tx.send(which).unwrap();
         })
         .unwrap();
-        rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(10)),
+            Ok(Expired::Handshake)
+        );
         assert!(fired.load(Ordering::SeqCst));
         assert!(start.elapsed() >= Duration::from_millis(20));
+        assert_eq!(w.expired(), Some(Expired::Handshake));
     }
 
     #[test]
     fn a_disarmed_or_dropped_watchdog_never_fires() {
         for drop_it in [false, true] {
-            let (tx, rx) = mpsc::channel::<()>();
-            let w = Watchdog::arm(Duration::from_millis(50), move || tx.send(()).unwrap()).unwrap();
+            let (tx, rx) = mpsc::channel();
+            let w = Watchdog::start(Duration::from_millis(50), LONG, move |e| {
+                tx.send(e).unwrap()
+            })
+            .unwrap();
             if drop_it {
                 drop(w);
             } else {
@@ -469,5 +701,53 @@ mod tests {
             }
             assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
         }
+    }
+
+    #[test]
+    fn a_started_frame_that_does_not_finish_fires_the_frame_deadline() {
+        let (tx, rx) = mpsc::channel();
+        let w = Watchdog::start(LONG, Duration::from_millis(30), move |e| {
+            tx.send(e).unwrap()
+        })
+        .unwrap();
+        w.handshake_complete();
+        // Idle for longer than the frame deadline: nothing fires.
+        assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
+        assert_eq!(w.expired(), None);
+        let start = Instant::now();
+        w.frame_started();
+        assert_eq!(rx.recv_timeout(Duration::from_secs(10)), Ok(Expired::Frame));
+        assert!(start.elapsed() >= Duration::from_millis(30));
+        assert_eq!(w.expired(), Some(Expired::Frame));
+    }
+
+    #[test]
+    fn the_frame_deadline_fires_before_a_later_handshake_deadline() {
+        let (tx, rx) = mpsc::channel();
+        let w = Watchdog::start(LONG, Duration::from_millis(30), move |e| {
+            tx.send(e).unwrap()
+        })
+        .unwrap();
+        w.frame_started();
+        assert_eq!(rx.recv_timeout(Duration::from_secs(10)), Ok(Expired::Frame));
+    }
+
+    #[test]
+    fn frames_that_finish_in_time_never_fire() {
+        let (tx, rx) = mpsc::channel();
+        let w = Watchdog::start(LONG, Duration::from_millis(40), move |e| {
+            tx.send(e).unwrap()
+        })
+        .unwrap();
+        w.handshake_complete();
+        // A steady stream of quick frames, spanning several frame deadlines.
+        let until = Instant::now() + Duration::from_millis(200);
+        while Instant::now() < until {
+            w.frame_started();
+            std::thread::sleep(Duration::from_millis(2));
+            w.frame_finished();
+        }
+        assert!(rx.recv_timeout(Duration::from_millis(150)).is_err());
+        assert_eq!(w.expired(), None);
     }
 }

@@ -4,7 +4,8 @@ use std::time::Duration;
 
 use crossbeam_channel::{unbounded, Receiver, Sender};
 use mp_ipc::{
-    read_loop, write_message, AgentToUi, UiToAgent, Watchdog, HANDSHAKE_DEADLINE, PROTOCOL_VERSION,
+    read_loop, write_message, AgentToUi, Expired, UiToAgent, Watchdog, FRAME_DEADLINE,
+    HANDSHAKE_DEADLINE, PROTOCOL_VERSION,
 };
 use mp_platform::ipc::{connect, endpoint_name, Stream};
 
@@ -46,10 +47,16 @@ fn session(stream: Box<dyn Stream>, rx: &Receiver<UiToAgent>, on_incoming: &impl
         }
     };
     let mut reader = stream;
-    // An agent that does not answer the Hello in time is treated as gone (review IPC-04).
+    // An agent that does not answer the Hello in time, or that stops in the middle of a frame,
+    // is treated as gone (review IPC-04).
     let watchdog = match reader.try_clone_box().and_then(|shutter| {
-        Watchdog::arm(HANDSHAKE_DEADLINE, move || {
-            log::warn!("agent did not answer the Hello within the deadline");
+        Watchdog::start(HANDSHAKE_DEADLINE, FRAME_DEADLINE, move |which| {
+            match which {
+                Expired::Handshake => {
+                    log::warn!("agent did not answer the Hello within the deadline")
+                }
+                Expired::Frame => log::warn!("agent did not complete a frame within the deadline"),
+            }
             let _ = shutter.shutdown();
         })
     }) {
@@ -91,7 +98,7 @@ fn session(stream: Box<dyn Stream>, rx: &Receiver<UiToAgent>, on_incoming: &impl
             on_incoming(Incoming::Message(msg));
             true
         },
-        || watchdog.disarm(),
+        &watchdog,
         |e, n| log::warn!("ipc read skipped an invalid message ({e}); occurrence {n} of its kind"),
     );
     log::debug!("agent connection ended: {reason:?}");
