@@ -177,7 +177,7 @@ drops the oldest event in release builds, with an error logged.
 | `Rotate` | `rotate.rs` | 2 | `Rotate{deg}` discrete at threshold | 45 |
 | `Swipe` | `swipe.rs` | 3,4 | `Swipe{fingers, dir}` discrete | 60 |
 | `EdgeSwipe` | `edge.rs` | 2 from right edge | `EdgeSwipe{Right}` | 80 |
-| `ThumbPinch` | `thumb_pinch.rs` | thumb+3 | `ThumbPinch{In|Out}` | 70 |
+| `ThumbPinch` | `thumb_pinch.rs` | thumb+3 (3 fingers, thumb excluded; `accepts_count(3)`) | `ThumbPinch{In|Out}` ([P5] stub, never emits) | 70 |
 | `ThreeFingerDrag` | `drag.rs` | 3 (→2) | `Drag{Begin|Move{dx,dy}|End}` | 75 |
 
 ### 4.1 ThreeFingerDrag state machine (port of reference `ThreeFingerDrag.cs` + `FingerCounter.cs`)
@@ -261,9 +261,10 @@ and still cancels it, and so does a settled finger lifting.
 - Discrete gestures (Swipe, EdgeSwipe, ThumbPinch, Tap, Rotate) end immediately after Begin.
   A `Begin` whose events carry `Phase::Discrete` is one-shot: the arbiter emits it, owns nothing,
   and starts a `gesture_cooldown_ms` window for the gesture's own finger count (from the event,
-  e.g. `Tap { fingers }`, not the frame it fired on). Swipes (`Swipe`, `PageSwipe`,
-  `EdgeSwipeFromRight`) of that count are dropped during the window; taps, other counts and
-  continuous gestures are unaffected.
+  e.g. `Tap { fingers }`, not the frame it fired on). `ThumbPinch` counts as 3, the thumb
+  excluded, the same unit as `Swipe { fingers }`. Swipes (`Swipe`, `PageSwipe`,
+  `EdgeSwipeFromRight`) of that count are dropped during the window. Taps, `ThumbPinch`,
+  `Rotate`, other counts and continuous gestures are unaffected: only swipes are debounced.
 - Touch session: one touch (first finger down to finger count 0, or to `TouchState::new_touch`
   when a hand lands around a resting thumb) fires at most one discrete gesture from touch
   frames. Recognizers are reset after a discrete win, so the arbiter marks the session spent and
