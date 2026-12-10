@@ -32,21 +32,28 @@ use cli::{Command, Mode};
 const MAX_RESTARTS: u32 = 3;
 
 fn main() {
-    let run = match cli::parse(std::env::args().skip(1)) {
-        Ok(Command::Run(run)) => run,
-        Ok(Command::Help) => {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let command = match cli::parse(&args) {
+        Ok(command) => command,
+        Err(e) => {
+            // Logging has not started, so the failure goes to the CLI error log and to the user.
+            let message = format!("{e}\n\nRun `macpadify --help` for the options.");
+            let dialog = cli::error_shows_dialog(&args);
+            notify::fatal(Paths::resolve().map(|p| p.logs()), &message, dialog);
+            std::process::exit(2);
+        }
+    };
+    // Taken before `command` is matched: a background run must not get a dialog.
+    let dialog = cli::should_show_dialog(&command);
+    let run = match command {
+        Command::Run(run) => run,
+        Command::Help => {
             notify::info(cli::USAGE);
             std::process::exit(0);
         }
-        Ok(Command::Version) => {
+        Command::Version => {
             notify::info(&format!("macpadify {}", env!("CARGO_PKG_VERSION")));
             std::process::exit(0);
-        }
-        Err(e) => {
-            // Logging has not started, so the failure goes to the agent log and to the user here.
-            let message = format!("{e}\n\nRun `macpadify --help` for the options.");
-            notify::fatal(Paths::resolve().map(|p| p.logs()), &message);
-            std::process::exit(2);
         }
     };
 
@@ -63,6 +70,7 @@ fn main() {
         notify::fatal(
             None,
             "no folder for settings: set APPDATA or create MacPadifyData next to the exe",
+            dialog,
         );
         std::process::exit(1);
     };

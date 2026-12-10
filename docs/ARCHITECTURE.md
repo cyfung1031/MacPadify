@@ -93,9 +93,12 @@ Why one executable (decision record):
   `--background` (autostart), `--settings`, and the maintenance commands `--restore-windows`
   and `--uninstall`, the portable app's uninstaller. `--help` and `--version` print and exit.
   The command line is parsed by `crates/macpadify/src/cli.rs` (a pure function, so every rule is
-  unit-tested): an invalid line is rejected before logging starts, and the error goes to
-  `logs/agent.log` and to the user (console, or a message box in the Windows release build,
-  which has no console), then the process exits with code 2.
+  unit-tested): an invalid line is rejected before logging starts. The error is appended to
+  `logs/cli-errors.log` when a logs folder can be resolved, so a second process never rotates the
+  agent's `agent.log`. It is then shown to the user: on the console, or in a message box in the
+  Windows release build (which has no console), except for a `--background` run, which only logs,
+  since no one is watching an autostart. The process then exits with code 2. The same rule decides
+  the dialog for a missing data folder.
 
 Single writer rule: **only the agent reads/writes the settings file.** The UI sends
 `SetSettings` and receives the validated result. There is no file watching.
@@ -295,6 +298,7 @@ Data folder (`mp_config::Paths::resolve`), first match wins:
 | `settings.toml` | Human-readable; preserving comments is a non-goal. Atomic write + fsync. |
 | `windows-originals.toml` | Windows values before MacPadify changed them; written durably *before* the first change, deleted after restore. |
 | `logs/agent.log`, `logs/settings.log` | Capped at 1 MiB, one rotation (`*.1.log`): at most 4 MiB total. Level from `MACPADIFY_LOG`, later `general.log_level`. |
+| `logs/cli-errors.log` | Command-line errors (rejected before logging starts). Same cap and rotation as above, at most 2 MiB. |
 | `recordings/*.mprec` | Only when the user records a gesture. |
 
 If the folder is read-only or the file can't be read, the agent runs on defaults in memory and

@@ -64,8 +64,9 @@ macpadify --mock [--script f.mprec] [--loop]    mock platform, see docs/TESTING.
 At most one of `--settings`, `--restore-windows`, `--uninstall`, `--help` and `--version` may be
 given, and none of them takes `--background`, `--mock`, `--script` or `--loop`. `--script` needs
 `--mock`, and `--loop` needs `--script`. Each option may be given once. A wrong command line exits
-with code 2 and says what is wrong: on the console, in a message box in the Windows release build,
-and in `logs/agent.log`.
+with code 2, and, when a logs folder can be resolved, the message is appended to
+`logs/cli-errors.log`. The message is shown on the console, or in a message box in the Windows
+release build; a `--background` run only logs it, since nobody is watching a background run.
 
 ## Develop (macOS/Linux or Windows)
 

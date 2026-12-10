@@ -7,18 +7,29 @@ use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use log::{LevelFilter, Log, Metadata, Record};
 
 const MAX_BYTES: u64 = 1 << 20;
+
+/// After a rotation fails, the next attempt waits this long (or for another `max_bytes` of growth).
+const ROTATE_RETRY: Duration = Duration::from_secs(60);
 
 struct FileLog {
     dir: Option<PathBuf>,
     name: &'static str,
     /// The current file is rotated once it reaches this size (`MAX_BYTES`; tests use less).
     max_bytes: u64,
+    state: Mutex<State>,
+}
+
+#[derive(Default)]
+struct State {
     /// The open file and its size in bytes; `None` until the first write.
-    file: Mutex<Option<(File, u64)>>,
+    file: Option<(File, u64)>,
+    /// Set when a rename failed: the file's size then, and when.
+    rotation_failed: Option<(u64, Instant)>,
 }
 
 pub fn init(dir: Option<PathBuf>, name: &'static str) {
@@ -32,11 +43,11 @@ pub fn init(dir: Option<PathBuf>, name: &'static str) {
     }
 }
 
-/// Appends one ERROR line to `<dir>/agent.log` without installing the logger. For failures before
-/// logging starts (a bad command line), which would otherwise leave no trace. Does nothing when
-/// there is no logs folder.
+/// Appends one ERROR line to `<dir>/cli-errors.log` without installing the logger. For failures
+/// before logging starts (a bad command line). It has its own file, so a second process never
+/// rotates the running agent's `agent.log`. Does nothing when there is no logs folder.
 pub fn record_error(dir: Option<PathBuf>, message: &str) {
-    FileLog::new(dir, "agent").write_line(&format_line(
+    FileLog::new(dir, "cli-errors").write_line(&format_line(
         log::Level::Error,
         "macpadify",
         format_args!("{message}"),
@@ -56,7 +67,7 @@ impl FileLog {
             dir,
             name,
             max_bytes: MAX_BYTES,
-            file: Mutex::new(None),
+            state: Mutex::new(State::default()),
         }
     }
 
@@ -86,27 +97,49 @@ impl FileLog {
         if cfg!(debug_assertions) {
             eprint!("{line}");
         }
-        let Ok(mut guard) = self.file.lock() else {
+        let Ok(mut guard) = self.state.lock() else {
             return;
         };
-        if guard.is_none() {
-            *guard = self.open();
+        let state = &mut *guard;
+        if state.file.is_none() {
+            state.file = self.open();
         }
-        if guard
-            .as_ref()
-            .is_some_and(|(_, len)| *len >= self.max_bytes)
-        {
-            // Close before renaming: Windows cannot rename an open file.
-            *guard = None;
-            if let (Some(cur), Some(old)) = (self.path(""), self.path(".1")) {
-                let _ = std::fs::rename(cur, old);
+        if let Some(len) = state.file.as_ref().map(|(_, len)| *len) {
+            if rotation_due(len, self.max_bytes, state.rotation_failed, Instant::now()) {
+                // Close before renaming: Windows cannot rename an open file.
+                state.file = None;
+                let renamed = match (self.path(""), self.path(".1")) {
+                    (Some(cur), Some(old)) => std::fs::rename(cur, old).is_ok(),
+                    _ => false,
+                };
+                state.rotation_failed = if renamed {
+                    None
+                } else {
+                    Some((len, Instant::now()))
+                };
+                state.file = self.open();
             }
-            *guard = self.open();
         }
-        if let Some((file, len)) = guard.as_mut() {
+        if let Some((file, len)) = state.file.as_mut() {
             if file.write_all(line.as_bytes()).is_ok() {
                 *len += line.len() as u64;
             }
+        }
+    }
+}
+
+/// Whether a file of `len` bytes should be rotated now. After a failed rename (`failed` holds the
+/// size and time of the failure) it is retried only once the file has grown by another `max_bytes`
+/// or a minute has passed, so a rename that stays blocked is not retried on every line.
+fn rotation_due(len: u64, max_bytes: u64, failed: Option<(u64, Instant)>, now: Instant) -> bool {
+    if len < max_bytes {
+        return false;
+    }
+    match failed {
+        None => true,
+        Some((failed_len, failed_at)) => {
+            len >= failed_len.saturating_add(max_bytes)
+                || now.saturating_duration_since(failed_at) >= ROTATE_RETRY
         }
     }
 }
@@ -128,8 +161,8 @@ impl Log for FileLog {
     }
 
     fn flush(&self) {
-        if let Ok(mut guard) = self.file.lock() {
-            if let Some((file, _)) = guard.as_mut() {
+        if let Ok(mut guard) = self.state.lock() {
+            if let Some((file, _)) = guard.file.as_mut() {
                 let _ = file.flush();
             }
         }
@@ -285,12 +318,15 @@ mod tests {
     }
 
     #[test]
-    fn record_error_appends_an_error_line_to_agent_log() {
+    fn record_error_appends_to_cli_errors_and_leaves_agent_log_alone() {
         let tmp = TempDir::new("record-error");
+        std::fs::write(tmp.0.join("agent.log"), "the running agent\n").unwrap();
+
         record_error(Some(tmp.0.clone()), "unknown argument `--x`");
         record_error(Some(tmp.0.clone()), "second failure");
 
-        let text = read(&tmp.0.join("agent.log"));
+        assert_eq!(read(&tmp.0.join("agent.log")), "the running agent\n");
+        let text = read(&tmp.0.join("cli-errors.log"));
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines.len(), 2);
         assert!(
@@ -308,6 +344,64 @@ mod tests {
     #[test]
     fn record_error_without_a_logs_folder_does_nothing() {
         record_error(None, "no folder");
+    }
+
+    #[test]
+    fn a_blocked_rotation_keeps_every_line_and_is_not_retried_on_each_line() {
+        let tmp = TempDir::new("blocked-rotation");
+        let limit = 100;
+        std::fs::write(tmp.0.join("agent.log"), vec![b'x'; limit as usize]).unwrap();
+        // A directory where the rotated file should go makes the rename fail.
+        std::fs::create_dir(tmp.0.join("agent.1.log")).unwrap();
+        let log = file_log(&tmp.0, limit);
+
+        info(&log, "while blocked");
+        std::fs::remove_dir(tmp.0.join("agent.1.log")).unwrap();
+        // Less than another limit's worth of growth, and well under a minute: no retry yet.
+        info(&log, "still growing");
+        assert!(
+            !tmp.0.join("agent.1.log").exists(),
+            "rotation retried before the file grew by a limit's worth"
+        );
+        let text = read(&tmp.0.join("agent.log"));
+        assert!(text.contains("while blocked") && text.contains("still growing"));
+
+        // Once the file has grown by a limit's worth, the rotation happens. Later rotations would
+        // overwrite the rotated file, so the size is checked at the first one.
+        let mut i = 0;
+        while !tmp.0.join("agent.1.log").exists() {
+            assert!(i < 20, "no rotation after {i} more lines");
+            info(&log, &format!("filler {i:02} {}", "-".repeat(20)));
+            i += 1;
+        }
+        let rotated = std::fs::metadata(tmp.0.join("agent.1.log")).expect("rotated file");
+        assert!(
+            rotated.len() >= limit + limit,
+            "rotated only after growing by a limit, got {} bytes",
+            rotated.len()
+        );
+    }
+
+    #[test]
+    fn rotation_waits_for_a_limit_of_growth_or_a_minute_after_a_failure() {
+        let t0 = Instant::now();
+        let minute = ROTATE_RETRY;
+        let failed = Some((100, t0));
+        // Below the limit nothing is due, whatever the history.
+        assert!(!rotation_due(99, 100, None, t0 + minute * 2));
+        // A file at the limit with no earlier failure is rotated at once.
+        assert!(rotation_due(100, 100, None, t0));
+        // After a failure at 100 bytes: not again until 200 bytes, or a minute.
+        assert!(!rotation_due(150, 100, failed, t0));
+        assert!(!rotation_due(
+            199,
+            100,
+            failed,
+            t0 + Duration::from_secs(59)
+        ));
+        assert!(rotation_due(200, 100, failed, t0));
+        assert!(rotation_due(150, 100, failed, t0 + minute));
+        assert!(rotation_due(150, 100, failed, t0 + minute * 3));
     }
 
     #[test]

@@ -239,6 +239,29 @@ pub fn parse<S: AsRef<str>>(args: impl IntoIterator<Item = S>) -> Result<Command
     Ok(Command::Run(run))
 }
 
+/// Whether a failure while running `command` may open a message box in the Windows release build.
+/// A background run (autostart, or the panic hook's restart) has nobody watching it, so a dialog
+/// would sit on screen at every logon: it logs only. Every other run was started by a person, or by
+/// the agent for a person (settings, maintenance, UAC elevation), and may show one.
+pub fn should_show_dialog(command: &Command) -> bool {
+    !matches!(
+        command,
+        Command::Run(Run {
+            mode: Mode::Agent,
+            open_settings: false,
+            ..
+        })
+    )
+}
+
+/// The same decision for a command line that did not parse, so there is no `Command`. A line with
+/// `--background` in it is a background launch.
+pub fn error_shows_dialog(args: &[String]) -> bool {
+    !args
+        .iter()
+        .any(|arg| arg.split('=').next() == Some("--background"))
+}
+
 /// The canonical name of an option, or `None` if it is not one.
 fn canonical(name: &str) -> Option<&'static str> {
     Some(match name {
@@ -638,6 +661,56 @@ mod tests {
         for case in cases {
             assert!(!message(case).contains('\n'), "{case:?}");
         }
+    }
+
+    /// The dialog decision for a parsed command line.
+    fn dialog(args: &[&str]) -> bool {
+        should_show_dialog(&parse(args).expect("valid command line"))
+    }
+
+    #[test]
+    fn background_runs_never_show_a_dialog() {
+        assert!(!dialog(&["--background"]));
+        assert!(!dialog(&["--background", "--restarts=2"]));
+        assert!(!dialog(&["--mock", "--background"]));
+    }
+
+    #[test]
+    fn interactive_runs_may_show_a_dialog() {
+        assert!(dialog(&[]), "a plain launch");
+        assert!(dialog(&["--mock"]), "a plain mock launch");
+        assert!(dialog(&["--settings"]));
+        assert!(dialog(&["--restore-windows"]));
+        assert!(dialog(&["--uninstall"]));
+        assert!(dialog(&["--apply-elevation=on"]));
+        assert!(dialog(&["--help"]));
+        assert!(dialog(&["--version"]));
+    }
+
+    #[test]
+    fn a_failed_background_command_line_logs_only() {
+        let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<String>>();
+        assert!(!error_shows_dialog(&args(&[
+            "--background",
+            "--frobnicate"
+        ])));
+        assert!(!error_shows_dialog(&args(&["--background=1"])));
+        assert!(!error_shows_dialog(&args(&[
+            "--restarts=q",
+            "--background"
+        ])));
+    }
+
+    #[test]
+    fn a_failed_interactive_command_line_may_show_a_dialog() {
+        let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<String>>();
+        assert!(error_shows_dialog(&args(&[])));
+        assert!(error_shows_dialog(&args(&["--settings", "--frobnicate"])));
+        assert!(error_shows_dialog(&args(&["--backgroundx"])));
+        assert!(error_shows_dialog(&args(&[
+            "--script",
+            "--background-file"
+        ])));
     }
 
     #[test]
