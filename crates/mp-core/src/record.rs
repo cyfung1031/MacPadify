@@ -679,4 +679,165 @@ mod tests {
         assert!(longest * 8 < MAX_LINE_BYTES, "{longest} bytes");
         assert_eq!(read(data.as_slice()).unwrap().reports.len(), 1);
     }
+
+    /// Damaged recordings: random mutations, truncations and extreme numbers of a valid file, run
+    /// through the reader and the assembler. Deterministic (seeded), so a failure reproduces.
+    mod fuzz {
+        use super::*;
+        use crate::testkit::{self, XorShift64};
+        use crate::{FrameAssembler, LIFT_SILENCE};
+
+        const ITERATIONS: u64 = 3_000;
+        /// Largest single heap request a damaged input may cause. The line buffer is capped at
+        /// `MAX_LINE_BYTES`, so it can grow to about twice that by doubling. This bound is about
+        /// the line cap, not the input size. The junk line is 16 × `MAX_LINE_BYTES` (1 MiB), well
+        /// above this limit, so a reader that buffers whole lines fails the assertion below.
+        const ALLOC_LIMIT: usize = 4 * MAX_LINE_BYTES;
+        const INTERESTING: &[u8] = b"{}[]\":,\\-+.eE0 \n\r\t\0\xff";
+        const EXTREMES: &[&str] = &[
+            "18446744073709551615",
+            "18446744073709551616",
+            "-9223372036854775809",
+            "4294967296",
+            "-2147483649",
+            "65536",
+            "-1",
+            "1e400",
+            "1e308",
+            "-0.0",
+            "0.0000000000000000001",
+            "340282366920938463463374607431768211456",
+            "null",
+            "true",
+            "[]",
+            "{}",
+        ];
+
+        fn valid_recording() -> Vec<u8> {
+            let reports: Vec<RawReport> = (0..12u64)
+                .map(|i| RawReport {
+                    button: i % 5 == 0,
+                    scan_time: (i % 3 != 0).then_some(i as u16 * 100),
+                    contact_count: (i % 4 != 3).then_some(2),
+                    ..report(i * 10, &[contact(0), contact(1)])
+                })
+                .collect();
+            file(&reports)
+        }
+
+        /// Applies one random damage operation in place.
+        fn mutate(rng: &mut XorShift64, data: &mut Vec<u8>) {
+            let len = data.len();
+            if len == 0 {
+                return;
+            }
+            let at = rng.below(len as u64) as usize;
+            match rng.below(8) {
+                0 => data[at] ^= 1 << rng.below(8),
+                1 => data[at] = rng.next_u64() as u8,
+                2 => data.insert(at, rng.pick(INTERESTING)),
+                3 => {
+                    let n = (1 + rng.below(16) as usize).min(len - at);
+                    data.drain(at..at + n);
+                }
+                4 => data.truncate(at),
+                5 => {
+                    let n = (1 + rng.below(200) as usize).min(len - at);
+                    let chunk = data[at..at + n].to_vec();
+                    let to = rng.below(len as u64) as usize;
+                    data.splice(to..to, chunk);
+                }
+                6 => {
+                    // Replace the digit run at a random digit with an extreme number.
+                    let digits: Vec<usize> =
+                        (0..len).filter(|&i| data[i].is_ascii_digit()).collect();
+                    if let Some(&start) = digits.get(rng.below(digits.len().max(1) as u64) as usize)
+                    {
+                        let mut end = start;
+                        while end < len && data[end].is_ascii_digit() {
+                            end += 1;
+                        }
+                        data.splice(start..end, rng.pick(EXTREMES).bytes());
+                    }
+                }
+                _ => {
+                    // A damaged line far over the cap: it must fail, and the reader must not
+                    // buffer it whole. Copied in bulk: element-wise splicing is slow in debug.
+                    let junk = vec![b'x'; 16 * MAX_LINE_BYTES];
+                    let mut rest = data.split_off(at);
+                    data.extend_from_slice(&junk);
+                    data.append(&mut rest);
+                }
+            }
+        }
+
+        /// Runs damaged bytes through the streaming reader, the whole-file reader and the
+        /// assembler. Returns whether the header parsed.
+        fn exercise(data: &[u8]) -> bool {
+            let _ = read(data);
+            let Ok(mut reader) = RecordReader::new(data) else {
+                return false;
+            };
+            let mut asm = FrameAssembler::new(reader.header().device.clone(), LIFT_SILENCE);
+            let mut out = Vec::new();
+            for item in reader.by_ref().take(1_000) {
+                let Ok(report) = item else {
+                    break;
+                };
+                asm.push(&report, &mut out);
+                asm.on_tick(report.t, &mut out);
+                if let Some(deadline) = asm.next_deadline() {
+                    asm.on_tick(deadline, &mut out);
+                }
+                for f in out.drain(..) {
+                    assert!(
+                        f.contacts
+                            .iter()
+                            .all(|c| c.pos.x.is_finite() && c.pos.y.is_finite()),
+                        "non-finite position from {report:?}"
+                    );
+                }
+            }
+            true
+        }
+
+        #[test]
+        fn damaged_recordings_never_panic_and_allocate_boundedly() {
+            let valid = valid_recording();
+            let mut rng = XorShift64::new(0x0000_006d_7072_6563);
+            let (mut parsed, mut rejected) = (0u64, 0u64);
+            for _ in 0..ITERATIONS {
+                let mut data = valid.clone();
+                for _ in 0..1 + rng.below(4) {
+                    mutate(&mut rng, &mut data);
+                }
+                if rng.chance(10) {
+                    data.truncate(rng.below(data.len() as u64 + 1) as usize);
+                }
+                testkit::reset_largest();
+                if exercise(&data) {
+                    parsed += 1;
+                } else {
+                    rejected += 1;
+                }
+                let largest = testkit::largest();
+                assert!(
+                    largest <= ALLOC_LIMIT,
+                    "one {largest}-byte allocation from a {}-byte input",
+                    data.len()
+                );
+            }
+            assert!(
+                parsed > 0 && rejected > 0,
+                "parsed {parsed}, rejected {rejected}"
+            );
+        }
+
+        #[test]
+        fn intact_recording_is_read_completely_by_the_fuzz_harness() {
+            let valid = valid_recording();
+            assert!(exercise(&valid));
+            assert_eq!(read(valid.as_slice()).unwrap().reports.len(), 12);
+        }
+    }
 }

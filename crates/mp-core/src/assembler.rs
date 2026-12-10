@@ -10,13 +10,22 @@ use crate::time::Micros;
 
 /// HID Scan Time unit (0x0D/0x56): 100 µs.
 const SCAN_UNIT_US: u64 = 100;
-/// A 16-bit scan-time step of at least half the range is read as "went backwards" (out of order).
+/// A 16-bit scan-time step of at least half the range is read as a step backwards.
 const SCAN_HALF_RANGE: u32 = 0x8000;
 /// Furthest a scan-time frame time may run ahead of the host arrival time of its report. Device
 /// time may lag host time (reports buffered and delivered in a burst) but never legitimately
 /// leads it by more than clock skew; a larger lead means a corrupt scan jump, and the clock is
 /// rebased on host time so frame times stay in the host deadline domain.
 const MAX_SCAN_LEAD: Micros = Micros(50_000);
+/// Largest backward scan-time step read as a reordered report: 500 units, 50 ms. A reordered
+/// report is only a few report intervals (about 10 ms each) behind the last one accepted, so 50 ms
+/// is five intervals of room. A larger step back is a restart of the device clock, and the clock
+/// is rebased on host time, as for a lead. The value is a judgement, not a measurement: VERIFY on
+/// hardware, as for [`LIFT_SILENCE`]. A missed restart smaller than this bound holds the clock for
+/// at most this long, so frame time lags host time by at most this much (the lead bound's twin).
+/// The flip side: a genuine report more than 50 ms out of order is also treated as a restart and
+/// rebased on host time. That is to be checked on hardware too.
+const SCAN_REORDER_UNITS: u32 = 500;
 
 /// Silence after which a device's contacts are all lifted (lift detection for devices that do
 /// not report tip switch 0, and for lost reports). A device-liveness policy, deliberately not
@@ -54,7 +63,9 @@ struct ScanRef {
 /// - Silence of `silence` (or more) lifts every remaining contact (`on_tick` or the next report)
 ///   and releases the physical button.
 /// - Frame times come from Scan Time where the device reports it, and never go backwards. Scan
-///   time never runs more than 50 ms ahead of host time (a corrupt scan jump is rebased).
+///   time never runs more than 50 ms ahead of host time (a corrupt scan jump is rebased). Scan
+///   time that steps back more than 50 ms is a device clock restart and is rebased on host time;
+///   a smaller step back is a reordered report and keeps the clock.
 ///
 /// Every emitted [`Frame`] is a complete snapshot: it lists every contact still touching. A
 /// contact that was touching in the previous frame of the device and is absent from the next one
@@ -72,7 +83,6 @@ pub struct FrameAssembler {
     pending_button: bool,
     /// Touching contacts of the last emitted frame, in millimetres.
     last: Contacts,
-    last_button: bool,
     /// Button state of the last emitted frame: a change emits a frame even without contacts.
     emitted_button: bool,
     /// Host time of the last accepted report.
@@ -96,7 +106,6 @@ impl FrameAssembler {
             pending_t: Micros::ZERO,
             pending_button: false,
             last: Contacts::new(),
-            last_button: false,
             emitted_button: false,
             last_t: Micros::ZERO,
             frame_t: Micros::ZERO,
@@ -182,7 +191,6 @@ impl FrameAssembler {
                 }
             }
         }
-        self.last_button = report.button;
         self.last_t = self.last_t.max(report.t);
     }
 
@@ -218,7 +226,6 @@ impl FrameAssembler {
         self.pending = RawContacts::new();
         self.pending_target = None;
         self.last.clear();
-        self.last_button = false;
         self.emitted_button = false;
         self.last_t = Micros::ZERO;
         self.scan = None;
@@ -245,7 +252,9 @@ impl FrameAssembler {
     /// handled); the first value after inactivity is only a base. Without scan time, host time,
     /// and the scan base is dropped so a later scan value starts a fresh base instead of being
     /// read against a stale one. A scan time more than `MAX_SCAN_LEAD` ahead of host time is a
-    /// corrupt jump: the clock is rebased on host time.
+    /// corrupt jump: the clock is rebased on host time. A step back of up to `SCAN_REORDER_UNITS`
+    /// is a reordered report and keeps the clock; a larger step back is a device clock restart,
+    /// and the clock is rebased on host time the same way.
     fn report_time(&mut self, report: &RawReport) -> Micros {
         match (report.scan_time, self.scan) {
             (Some(s), Some(base)) => {
@@ -258,9 +267,18 @@ impl FrameAssembler {
                     }
                     self.scan = Some(ScanRef { scan: s, t });
                     t
-                } else {
-                    // Scan time went backwards: out-of-order report. Keep the reference.
+                } else if 0x1_0000 - delta <= SCAN_REORDER_UNITS {
+                    // Out of order by less than the reorder bound: keep the reference.
                     base.t
+                } else {
+                    // Too far back to be a reordered report: the device clock restarted, so the
+                    // old base says nothing about this report. Start a new base on host time.
+                    log::debug!("scan time went back past the reorder bound, clock restarted");
+                    self.scan = Some(ScanRef {
+                        scan: s,
+                        t: report.t,
+                    });
+                    report.t
                 }
             }
             (Some(s), None) => {
@@ -334,7 +352,6 @@ impl FrameAssembler {
         self.pending = RawContacts::new();
         self.pending_target = None;
         self.scan = None;
-        self.last_button = false;
         self.commit(Contacts::new(), at, false, out);
     }
 
@@ -445,39 +462,6 @@ mod tests {
     use super::*;
     use crate::device::DeviceId;
     use crate::frame::RawContact;
-
-    /// Counts heap allocations made by the current thread (inline, no allocation itself).
-    mod counting {
-        use std::alloc::{GlobalAlloc, Layout, System};
-        use std::cell::Cell;
-
-        thread_local! {
-            static ALLOCS: Cell<usize> = const { Cell::new(0) };
-        }
-
-        pub struct Counting;
-
-        unsafe impl GlobalAlloc for Counting {
-            unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-                let _ = ALLOCS.try_with(|c| c.set(c.get() + 1));
-                System.alloc(layout)
-            }
-            unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-                System.dealloc(ptr, layout)
-            }
-            unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-                let _ = ALLOCS.try_with(|c| c.set(c.get() + 1));
-                System.realloc(ptr, layout, new_size)
-            }
-        }
-
-        pub fn allocations() -> usize {
-            ALLOCS.with(|c| c.get())
-        }
-    }
-
-    #[global_allocator]
-    static GLOBAL: counting::Counting = counting::Counting;
 
     fn asm() -> FrameAssembler {
         FrameAssembler::new(DeviceInfo::mock(), LIFT_SILENCE)
@@ -1146,13 +1130,104 @@ mod tests {
         feed(&mut a, &scanned(0, 1000, Some(1), &[rc(0, 1, 1)]));
         let out = feed(&mut a, &scanned(5, 1500, Some(1), &[rc(0, 1, 1)]));
         assert_eq!(out[0].t, Micros(500 * 100), "forward 500 units from 1000");
-        // Scan 900 after 1500 is a 600-unit rewind, i.e. a 64 936-unit forward step: not a wrap.
-        let out = feed(&mut a, &scanned(6, 900, Some(1), &[rc(0, 1, 1)]));
+        // Scan 1200 after 1500 is a 300-unit rewind (30 ms), i.e. a 65 236-unit forward step: not a
+        // wrap, and within the reorder bound, so not a restart. (A 600-unit rewind is a restart.)
+        let out = feed(&mut a, &scanned(6, 1200, Some(1), &[rc(0, 1, 1)]));
         assert_eq!(
             out[0].t,
             Micros(500 * 100),
-            "rewound report keeps the last frame time"
+            "reordered report keeps the last frame time"
         );
+    }
+
+    /// The device scan clock restarts at zero while the finger stays down, reporting every 10 ms.
+    /// The base is 20 000 units (2 s). The old rule read each report of the next 2 s as a
+    /// backwards step and stamped them all with the stale base, so frame time then stayed 2 s
+    /// behind host time for the rest of the touch.
+    #[test]
+    fn scan_clock_restart_to_zero_rebases_on_host_time() {
+        let mut a = asm();
+        let mut out = Vec::new();
+        a.push(
+            &scanned(2_000_000, 20_000, Some(1), &[rc(0, 1, 1)]),
+            &mut out,
+        );
+        for k in 1..=400u64 {
+            let scan = (100 * (k - 1)) as u16;
+            let host = 2_000_000 + 10_000 * k;
+            a.push(&scanned(host, scan, Some(1), &[rc(0, 1, 1)]), &mut out);
+        }
+        assert_eq!(out.len(), 401);
+        for (k, f) in out.iter().enumerate().skip(1) {
+            assert_eq!(
+                f.t,
+                Micros(2_000_000 + 10_000 * k as u64),
+                "report {k} after the restart"
+            );
+        }
+    }
+
+    /// The restart's backward step crosses the 16-bit wrap: the base is 964 units (after the wrap)
+    /// and the clock restarts at 65 000, 150 ms back. It is a restart, not a wrap, and frame time
+    /// must follow host time after it, including when the restarted clock wraps again.
+    #[test]
+    fn scan_restart_across_the_16_bit_wrap_rebases_on_host_time() {
+        let mut a = asm();
+        let mut out = Vec::new();
+        let base = 1_000_000u64;
+        for k in 0..=10u64 {
+            let scan = (65_500 + 100 * k) % 65_536;
+            a.push(
+                &scanned(base + 10_000 * k, scan as u16, Some(1), &[rc(0, 1, 1)]),
+                &mut out,
+            );
+        }
+        let restart = base + 110_000;
+        for j in 0..=30u64 {
+            let scan = (65_000 + 100 * j) % 65_536;
+            a.push(
+                &scanned(restart + 10_000 * j, scan as u16, Some(1), &[rc(0, 1, 1)]),
+                &mut out,
+            );
+        }
+        let after = &out[11..];
+        assert_eq!(after.len(), 31);
+        for (j, f) in after.iter().enumerate() {
+            assert_eq!(
+                f.t,
+                Micros(restart + 10_000 * j as u64),
+                "report {j} after the restart"
+            );
+        }
+    }
+
+    /// Backward steps up to 500 units (50 ms) are reordered reports: the clock holds. One unit
+    /// more is a restart, so the report takes host time.
+    #[test]
+    fn scan_step_back_of_50_ms_is_reordering_and_one_unit_more_is_a_restart() {
+        let mut a = asm();
+        feed(&mut a, &scanned(0, 10_000, Some(1), &[rc(0, 1, 1)]));
+        let held = feed(&mut a, &scanned(20_000, 9_500, Some(1), &[rc(0, 1, 1)]));
+        assert_eq!(held[0].t, Micros(0), "500 units back: out of order");
+
+        let mut a = asm();
+        feed(&mut a, &scanned(0, 10_000, Some(1), &[rc(0, 1, 1)]));
+        let restarted = feed(&mut a, &scanned(20_000, 9_499, Some(1), &[rc(0, 1, 1)]));
+        assert_eq!(restarted[0].t, Micros(20_000), "501 units back: restart");
+    }
+
+    /// A reordered report keeps the clock, and the next in-order report continues from the same
+    /// base, so the reorder costs no frame time.
+    #[test]
+    fn small_reorder_keeps_the_clock_and_frame_times_stay_monotonic() {
+        let mut a = asm();
+        let mut out = Vec::new();
+        a.push(&scanned(0, 1_000, Some(1), &[rc(0, 1, 1)]), &mut out);
+        a.push(&scanned(10_000, 1_100, Some(1), &[rc(0, 1, 1)]), &mut out);
+        a.push(&scanned(11_000, 1_050, Some(1), &[rc(0, 1, 1)]), &mut out);
+        a.push(&scanned(12_000, 1_200, Some(1), &[rc(0, 1, 1)]), &mut out);
+        let times: Vec<u64> = out.iter().map(|f| f.t.0).collect();
+        assert_eq!(times, vec![0, 10_000, 10_000, 20_000]);
     }
 
     #[test]
@@ -1537,21 +1612,21 @@ mod tests {
         let frames = steady_state_reports();
         let mut a = asm();
         let mut out = Vec::with_capacity(64);
-        let before = counting::allocations();
+        let before = crate::testkit::allocations();
         // Sanity: the counter sees ordinary allocations, so a zero below means something.
         drop(std::hint::black_box(Vec::<u8>::with_capacity(16)));
         assert!(
-            counting::allocations() > before,
+            crate::testkit::allocations() > before,
             "counting allocator is not active"
         );
-        let before = counting::allocations();
+        let before = crate::testkit::allocations();
         for r in &frames {
             out.clear();
             a.push(r, &mut out);
             a.on_tick(r.t, &mut out);
         }
         assert_eq!(
-            counting::allocations() - before,
+            crate::testkit::allocations() - before,
             0,
             "hot path must not allocate"
         );
@@ -1625,5 +1700,308 @@ mod tests {
             new_formatted, 0,
             "hot-path log records with formatting arguments"
         );
+    }
+
+    /// Property tests over random hostile input. Deterministic: each sequence derives from its
+    /// seed, and every failure message names the seed and step.
+    mod property {
+        use super::*;
+        use crate::device::DeviceId;
+        use crate::frame::RawContact;
+        use crate::testkit::XorShift64;
+        use arrayvec::ArrayVec;
+        use std::collections::BTreeSet;
+
+        const SEQUENCES: u64 = 2_000;
+        const STEPS: usize = 80;
+
+        /// Where a check ran, for failure messages. Formatted only when an assertion fails, so the
+        /// checks themselves allocate nothing for it.
+        #[derive(Clone, Copy)]
+        struct Where {
+            seed: u64,
+            step: usize,
+            hybrid: bool,
+        }
+
+        impl std::fmt::Display for Where {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                write!(
+                    f,
+                    "seed {} step {} hybrid {}",
+                    self.seed, self.step, self.hybrid
+                )
+            }
+        }
+
+        /// Checks the frame stream of one device against the assembler contract.
+        #[derive(Default)]
+        struct Checker {
+            /// Ids touching in the last frame emitted: the device's contact set. At most one
+            /// frame's worth, so it lives inline (the checks allocate only for `seen`).
+            touching: ArrayVec<u32, MAX_CONTACTS>,
+            /// Every id any report has carried. Frames may only name these.
+            seen: BTreeSet<u32>,
+            last_t: Micros,
+            downs: usize,
+            ups: usize,
+            /// Touches ended by absence from a full frame, where the `Up` had no room.
+            implicit: usize,
+        }
+
+        impl Checker {
+            fn frame(&mut self, f: &Frame, ctx: Where) {
+                assert_eq!(f.device, DeviceId(1), "{ctx}");
+                assert!(
+                    f.t >= self.last_t,
+                    "{ctx}: frame time {:?} after {:?}",
+                    f.t,
+                    self.last_t
+                );
+                self.last_t = f.t;
+
+                for (i, c) in f.contacts.iter().enumerate() {
+                    assert!(
+                        !f.contacts[..i].iter().any(|d| d.id == c.id),
+                        "{ctx}: id {} twice in one frame",
+                        c.id
+                    );
+                    assert!(self.seen.contains(&c.id), "{ctx}: invented id {}", c.id);
+                    let touching = self.touching.contains(&c.id);
+                    match c.phase {
+                        ContactPhase::Down => {
+                            assert!(!touching, "{ctx}: Down for touching id {}", c.id);
+                            self.downs += 1;
+                        }
+                        ContactPhase::Move => {
+                            assert!(touching, "{ctx}: Move for non-touching id {}", c.id);
+                        }
+                        ContactPhase::Up => {
+                            assert!(touching, "{ctx}: Up for non-touching id {}", c.id);
+                            self.ups += 1;
+                        }
+                    }
+                }
+
+                let mut next = ArrayVec::<u32, MAX_CONTACTS>::new();
+                for c in f.contacts.iter().filter(|c| c.phase != ContactPhase::Up) {
+                    next.push(c.id);
+                }
+                for &id in &self.touching {
+                    if next.contains(&id) {
+                        continue;
+                    }
+                    let lifted = f
+                        .contacts
+                        .iter()
+                        .any(|c| c.id == id && c.phase == ContactPhase::Up);
+                    if !lifted {
+                        // Documented exception: a lift that does not fit a full frame is implicit.
+                        assert_eq!(
+                            f.contacts.len(),
+                            MAX_CONTACTS,
+                            "{ctx}: touching id {id} left a frame with room and no Up"
+                        );
+                        self.implicit += 1;
+                    }
+                }
+                self.touching = next;
+            }
+        }
+
+        /// Device clock pair for one sequence: host time (mostly forward, sometimes stepping
+        /// back) and the 16-bit scan clock (100 µs units, following host time with jitter, and
+        /// sometimes restarting or stepping back).
+        struct Clock {
+            host: u64,
+            scan: u16,
+        }
+
+        impl Clock {
+            fn advance(&mut self, rng: &mut XorShift64) {
+                let gap = match rng.below(100) {
+                    0..=69 => rng.below(15_000),
+                    70..=89 => rng.below(50_000),
+                    90..=94 => 40_000 + rng.below(160_000),
+                    _ => 0,
+                };
+                self.host += gap;
+                if rng.chance(3) {
+                    self.host = self.host.saturating_sub(rng.below(20_000));
+                }
+                self.scan = self.scan.wrapping_add((gap / 100) as u16);
+                match rng.below(100) {
+                    0..=2 => self.scan = rng.next_u64() as u16,
+                    3..=7 => self.scan = self.scan.wrapping_sub(rng.below(800) as u16),
+                    _ => {}
+                }
+            }
+        }
+
+        fn coordinate(rng: &mut XorShift64) -> i32 {
+            match rng.below(50) {
+                0 => i32::MIN,
+                1 => i32::MAX,
+                _ => rng.below(3_000) as i32 - 1_000,
+            }
+        }
+
+        fn raw_contact(rng: &mut XorShift64) -> RawContact {
+            let id = match rng.below(100) {
+                0..=84 => rng.below(8) as u32,
+                85..=97 => rng.next_u64() as u32,
+                _ => u32::MAX,
+            };
+            let width = rng.chance(30).then(|| coordinate(rng));
+            let height = rng.chance(30).then(|| coordinate(rng));
+            RawContact {
+                id,
+                x: coordinate(rng),
+                y: coordinate(rng),
+                tip: rng.chance(85),
+                confidence: rng.chance(90),
+                width,
+                height,
+            }
+        }
+
+        /// The reports that carry one frame's contacts. Parallel mode is one complete report.
+        /// Hybrid mode splits the frame: a first part announcing the count, then continuations
+        /// announcing 0. The announced count is sometimes wrong, out of range or absent, and a
+        /// continuation is sometimes lost or repeated.
+        fn frame_parts(
+            rng: &mut XorShift64,
+            contacts: &[RawContact],
+            hybrid: bool,
+        ) -> Vec<(Option<u32>, Vec<RawContact>)> {
+            let n = contacts.len() as u32;
+            let announced = match rng.below(100) {
+                0..=86 => Some(n),
+                87..=92 => Some(n + 1 + rng.below(3) as u32),
+                93..=94 => Some(MAX_CONTACTS as u32 + 1 + rng.below(30) as u32),
+                95..=97 => None,
+                _ => Some(rng.below(3) as u32),
+            };
+            if !hybrid || contacts.len() < 2 {
+                return vec![(announced, contacts.to_vec())];
+            }
+            let cut = 1 + rng.below(contacts.len() as u64 - 1) as usize;
+            let mut parts = vec![(announced, contacts[..cut].to_vec())];
+            for chunk in contacts[cut..].chunks(2) {
+                if rng.chance(8) {
+                    continue;
+                }
+                parts.push((Some(0), chunk.to_vec()));
+                if rng.chance(5) {
+                    parts.push((Some(0), chunk.to_vec()));
+                }
+            }
+            parts
+        }
+
+        /// One random hostile stream against a fresh assembler. Returns the downs, ups and
+        /// implicit lifts it produced, so the caller can check that the test is not vacuous.
+        fn run_sequence(seed: u64) -> (usize, usize, usize) {
+            let mut rng = XorShift64::new(seed);
+            let hybrid = rng.chance(50);
+            let mut clock = Clock {
+                host: rng.below(1_000_000),
+                scan: rng.next_u64() as u16,
+            };
+            let mut a = FrameAssembler::new(DeviceInfo::mock(), LIFT_SILENCE);
+            let mut check = Checker::default();
+            let mut out = Vec::new();
+
+            for step in 0..STEPS {
+                let ctx = Where { seed, step, hybrid };
+                clock.advance(&mut rng);
+                out.clear();
+                match rng.below(100) {
+                    0..=69 => {
+                        let n = rng.below(MAX_CONTACTS as u64 + 1) as usize;
+                        let contacts: Vec<RawContact> =
+                            (0..n).map(|_| raw_contact(&mut rng)).collect();
+                        for (count, part) in frame_parts(&mut rng, &contacts, hybrid) {
+                            clock.host += rng.below(300);
+                            let report = RawReport {
+                                device: DeviceId(1),
+                                t: Micros(clock.host),
+                                scan_time: rng.chance(80).then_some(clock.scan),
+                                contact_count: count,
+                                contacts: part.iter().copied().collect(),
+                                button: rng.chance(10),
+                            };
+                            check.seen.extend(part.iter().map(|c| c.id));
+                            a.push(&report, &mut out);
+                        }
+                    }
+                    70..=84 => {
+                        // A lone report whose count and contacts need not agree.
+                        let n = rng.below(MAX_CONTACTS as u64 + 1) as usize;
+                        let contacts: Vec<RawContact> =
+                            (0..n).map(|_| raw_contact(&mut rng)).collect();
+                        let report = RawReport {
+                            device: DeviceId(1),
+                            t: Micros(clock.host),
+                            scan_time: rng.chance(80).then_some(clock.scan),
+                            contact_count: Some(rng.below(20) as u32),
+                            contacts: contacts.iter().copied().collect(),
+                            button: rng.chance(10),
+                        };
+                        check.seen.extend(contacts.iter().map(|c| c.id));
+                        a.push(&report, &mut out);
+                    }
+                    _ => {
+                        let now = Micros(clock.host + rng.below(60_000));
+                        a.on_tick(now, &mut out);
+                    }
+                }
+                for f in &out {
+                    check.frame(f, ctx);
+                }
+            }
+
+            // Silence elapses: every touch must end, and no contact may stay down.
+            let ctx = Where {
+                seed,
+                step: STEPS,
+                hybrid,
+            };
+            let mut ticks = 0;
+            while let Some(deadline) = a.next_deadline() {
+                out.clear();
+                a.on_tick(deadline, &mut out);
+                for f in &out {
+                    check.frame(f, ctx);
+                }
+                ticks += 1;
+                assert!(ticks <= 2, "{ctx}: still active after the silence deadline");
+            }
+            assert!(
+                check.touching.is_empty(),
+                "{ctx}: still touching {:?}",
+                check.touching
+            );
+            assert_eq!(
+                check.downs,
+                check.ups + check.implicit,
+                "{ctx}: a Down without its Up or an implicit lift"
+            );
+            (check.downs, check.ups, check.implicit)
+        }
+
+        #[test]
+        fn random_hostile_streams_keep_the_frame_contract() {
+            let (mut downs, mut ups, mut implicit) = (0, 0, 0);
+            for seed in 1..=SEQUENCES {
+                let (d, u, i) = run_sequence(seed);
+                downs += d;
+                ups += u;
+                implicit += i;
+            }
+            // The generator must reach every path, or the checks above prove little.
+            assert!(downs > 10_000 && ups > 10_000, "downs {downs}, ups {ups}");
+            assert!(implicit > 0, "no full-frame implicit lift was exercised");
+        }
     }
 }
