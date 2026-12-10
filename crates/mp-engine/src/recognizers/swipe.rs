@@ -4,7 +4,7 @@
 //!
 //! Decisions (the spec leaves these open):
 //! - Anchor: the gesture starts when the touching set has a finger count listed in
-//!   `cfg.swipe_fingers` and every contact is settled. Motion is measured from the anchor
+//!   `cfg.swipe_fingers` and all fingers settled. Motion is measured from the anchor
 //!   centroid, so landing motion is never counted.
 //! - Direction lock: the first frame whose displacement from the anchor satisfies both rules fixes
 //!   the direction. The swipe emits once, at that frame, and the attempt is then spent.
