@@ -163,7 +163,9 @@ binding key is dropped from its rule, not the whole rule (both logged only).
 
 1. `dragging.style = three_finger` ⇒ every `FingerChoice` set to `three` becomes `four`;
    `swipe_between_pages = three | two_or_three` becomes `two_finger_scroll`;
-   `look_up = three_finger_tap` stays (taps don't conflict with drag).
+   `look_up = three_finger_tap` stays (taps don't conflict with drag). Custom `swipe_*_three`
+   bindings are not changed here, but the engine does not listen to three fingers for them under
+   this style, so they are inert (GESTURE_ENGINE.md §4.2).
 2. Two gestures may not claim the same (fingers, direction). The only possible clash is
    3-finger horizontal: `swipe_between_desktops = three` wins and `swipe_between_pages` falls
    back to `two_finger_scroll`. (Mission Control = up and App Exposé = down never collide.)
