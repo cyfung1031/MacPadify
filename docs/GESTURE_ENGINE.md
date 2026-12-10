@@ -252,6 +252,17 @@ re-anchor: any other count change cancels the swipe, including a settled contact
 promotion (a palm turning into a finger, review SEM-04). A finger that lands mid-swipe is unsettled
 and still cancels it, and so does a settled finger lifting.
 
+Rule: a finger count change cancels the touch's swipe for the rest of the touch. The
+fingers that remain do not start a new swipe until every contact has lifted. This holds from the
+moment the swipe anchors (all listened contacts settled), whether or not the fingers have moved,
+so a hand that rests on four fingers, loses one, and then swipes three does not swipe. A swipe
+that has fired is spent the same way (§5 touch session). A new swipe from the remaining fingers
+would be a re-anchor, which the rule above forbids. Changing this rule means changing that
+sentence and the tests below. Tests:
+`recognizers::swipe::tests::anchored_count_change_fails_and_the_touch_never_re_anchors` and
+`mp-actions/tests/pipeline.rs` `count_change_on_an_anchored_swipe_cancels_it_for_the_whole_touch`,
+`committed_swipe_is_not_switched_by_a_later_count_change`.
+
 ## 5. Arbiter (`mp-engine/src/arbiter.rs`)
 
 - While no owner: feed all enabled recognizers; collect `Begin` proposals; highest priority
