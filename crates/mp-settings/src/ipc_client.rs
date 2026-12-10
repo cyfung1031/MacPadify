@@ -25,6 +25,7 @@ pub fn start(on_incoming: impl Fn(Incoming) + Send + 'static) -> Sender<UiToAgen
         .spawn(move || loop {
             match connect(&endpoint_name()) {
                 Ok(stream) => {
+                    discard_queued(&rx);
                     on_incoming(Incoming::Connected);
                     session(stream, &rx, &on_incoming);
                     on_incoming(Incoming::Disconnected);
@@ -35,6 +36,13 @@ pub fn start(on_incoming: impl Fn(Incoming) + Send + 'static) -> Sender<UiToAgen
         })
         .expect("spawn ipc client");
     tx
+}
+
+/// Drops messages queued before this connection opened. The window showed itself offline while
+/// they were queued, so replaying them would apply edits the user could not make on screen and
+/// could overwrite the agent's settings file with stale values (UI_DESIGN.md §7).
+fn discard_queued<T>(rx: &Receiver<T>) -> usize {
+    rx.try_iter().count()
 }
 
 fn session(stream: Box<dyn Stream>, rx: &Receiver<UiToAgent>, on_incoming: &impl Fn(Incoming)) {
@@ -98,4 +106,21 @@ fn session(stream: Box<dyn Stream>, rx: &Receiver<UiToAgent>, on_incoming: &impl
     let _ = reader.shutdown();
     let _ = stop_tx.send(());
     let _ = writer_thread.join();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn messages_queued_while_offline_are_discarded_and_later_ones_kept() {
+        let (tx, rx) = unbounded::<u32>();
+        tx.send(1).unwrap();
+        tx.send(2).unwrap();
+        assert_eq!(discard_queued(&rx), 2);
+
+        tx.send(3).unwrap();
+        assert_eq!(rx.try_recv(), Ok(3));
+        assert!(rx.try_recv().is_err());
+    }
 }

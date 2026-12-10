@@ -130,13 +130,26 @@ fractions), taps, pressed, start-at-right-edge, caption. Looping 2.4 s. Respect 
 ## 7. State flow (MVVM)
 
 ```
-Agent ─(Settings, Devices, Status, Frames, GestureEvents)─► ipc client thread
+Agent ─(Welcome, Settings, Devices, Status, Frames, GestureEvents)─► ipc client thread
       ─► vm.rs (AppVm: owns Settings copy, warnings, device list)
       ─► Slint globals (SettingsBridge) via slint::invoke_from_event_loop
-User edits ─► Slint callback ─► vm.apply(Edit) ─► SetSettings ─► agent reply replaces copy
+User edits ─► Slint callback ─► vm.read (window's current values) ─► SetSettings
 ```
 The UI never computes conflicts itself; it renders `warnings` returned by the agent.
-Offline (agent not running): banner "MacPadify isn't running — Start", all controls disabled.
+
+- **Loaded gate.** The window edits nothing until `Welcome` delivers the agent's settings on the
+  current connection (`Bridge.loaded`, `edit_gate.rs`). Every settings control is disabled until
+  then, and an edit that reaches Rust anyway is refused and the agent's state is shown again. Until
+  `Welcome` the controls show built-in placeholder values, disabled; they are never sent.
+- **Snapshots.** Every `SetSettings` is built from the values on screen, so an edit never drops a
+  control the user just moved. Bindings are read the same way.
+- **Replies.** The agent answers each `SetSettings` with one `SettingsApplied`. While newer edits
+  are in flight, earlier replies are not shown, so a stale reply cannot move a control back under
+  the user. The reply to the newest edit is shown once nothing is in flight.
+- **Reconnect.** Messages queued while the agent was away are discarded, not re-sent (`ipc_client.rs`).
+  After a reconnect the window shows the agent's `Welcome` state; it never replays old edits.
+- **Offline** (agent not running): banner "MacPadify isn't running — Start", all settings controls
+  disabled and the last loaded values shown.
 
 ## 8. Accessibility & i18n
 

@@ -78,8 +78,9 @@ Why two processes (decision record):
   into its own process (and its own threads) removes that class of bug entirely.
 - The agent can run elevated (to inject into elevated windows, see UIPI in
   `WINDOWS_INTEGRATION.md`) while the UI runs as a normal user.
-- A UI crash never stops gestures; an agent restart never loses unsaved UI state (the UI
-  reconnects and re-sends).
+- A UI crash never stops gestures. After an agent restart the UI reconnects and shows the agent's
+  `Welcome` state; it does not re-send edits from the earlier connection, so a stale queue can't
+  overwrite newer settings (UI_DESIGN.md §7).
 - The UI's memory (renderer, fonts, models) is only paid while the window is open: the
   settings process exits when its window closes.
 

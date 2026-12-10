@@ -1,6 +1,7 @@
 //! Settings mode of `macpadify.exe` (`--settings`): Slint UI, thin client of the agent
 //! (UI_DESIGN.md §7). The process exits when the window closes, so it costs no memory otherwise.
 
+mod edit_gate;
 mod ipc_client;
 mod previews;
 mod vm;
@@ -9,6 +10,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use crossbeam_channel::Sender;
+use edit_gate::{EditGate, Reply};
 use mp_config::{Settings, Warning};
 use mp_ipc::{AgentToUi, UiToAgent};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
@@ -17,10 +19,14 @@ use ipc_client::Incoming;
 
 slint::include_modules!();
 
-/// UI-thread state (in `STATE`). The agent's reply is authoritative: every `SettingsApplied` replaces it.
+/// UI-thread state (in `STATE`).
 #[derive(Default)]
 struct State {
+    /// What the window shows and edits from: the agent's last reply, plus the window's own edits
+    /// sent since. Edits are refused until `gate` has loaded the agent's settings, so this never
+    /// holds the built-in defaults when it is used as the base of an edit.
     settings: Settings,
+    gate: EditGate,
     warnings: Vec<Warning>,
     devices: Vec<mp_core::DeviceInfo>,
     /// Bound once to the Bridge and updated in place (no new model per frame).
@@ -50,6 +56,7 @@ fn run_window() -> Result<(), slint::PlatformError> {
         bridge.set_live_contacts(ModelRc::from(s.live_contacts.clone()));
         bridge.set_gesture_log(ModelRc::from(s.gesture_log.clone()));
     });
+    // Placeholders until `Welcome`: `loaded` is false, so the controls show them disabled.
     STATE.with(|s| vm::write(&bridge, &s.borrow().settings));
     bridge.set_preview("".into());
 
@@ -68,28 +75,31 @@ fn run_window() -> Result<(), slint::PlatformError> {
         let weak = ui.as_weak();
         bridge.on_edited(move || {
             let Some(ui) = weak.upgrade() else { return };
-            let settings = STATE.with(|s| vm::read(&ui.global::<Bridge>(), &s.borrow().settings));
-            let _ = tx.send(UiToAgent::SetSettings {
-                settings: Box::new(settings),
+            STATE.with(|s| {
+                let st = &mut *s.borrow_mut();
+                let settings = vm::read(&ui.global::<Bridge>(), &st.settings);
+                send_edit(&ui, &tx, st, settings);
             });
         });
     }
     {
         let tx = tx.clone();
+        let weak = ui.as_weak();
         bridge.on_set_binding(move |key, index| {
+            let Some(ui) = weak.upgrade() else { return };
             let Some(action) = vm::action_from_index(index) else {
                 log::info!("custom action editor not implemented yet [P3]");
                 return;
             };
-            let settings = STATE.with(|s| {
-                let mut st = s.borrow().settings.clone();
-                if let Some(slot) = vm::binding_mut(&mut st.bindings, &key) {
+            STATE.with(|s| {
+                let st = &mut *s.borrow_mut();
+                // Read the window's values too: a slider moved just before the pick is not in
+                // `st.settings` until the agent replies.
+                let mut settings = vm::read(&ui.global::<Bridge>(), &st.settings);
+                if let Some(slot) = vm::binding_mut(&mut settings.bindings, &key) {
                     *slot = action;
                 }
-                st
-            });
-            let _ = tx.send(UiToAgent::SetSettings {
-                settings: Box::new(settings),
+                send_edit(&ui, &tx, st, settings);
             });
         });
     }
@@ -155,30 +165,58 @@ thread_local! {
     static STATE: RefCell<State> = RefCell::new(State::default());
 }
 
+/// Sends `settings` as the new state. Refused while the agent's settings are not loaded: the
+/// window then shows the agent's state again instead of an edit the agent never saw.
+fn send_edit(ui: &AppWindow, tx: &Sender<UiToAgent>, st: &mut State, settings: Settings) {
+    if !st.gate.begin_edit() {
+        log::warn!("settings edit refused: the agent's settings are not loaded");
+        refresh(&ui.global::<Bridge>(), st);
+        return;
+    }
+    st.settings = settings.clone();
+    let _ = tx.send(UiToAgent::SetSettings {
+        settings: Box::new(settings),
+    });
+}
+
 fn on_incoming(ui: &AppWindow, st: &mut State, incoming: Incoming) {
     let b = ui.global::<Bridge>();
     match incoming {
-        Incoming::Connected => b.set_connected(true),
-        Incoming::Disconnected => b.set_connected(false),
+        Incoming::Connected => {
+            st.gate.reset();
+            b.set_connected(true);
+            b.set_loaded(false);
+        }
+        Incoming::Disconnected => {
+            st.gate.reset();
+            b.set_connected(false);
+            b.set_loaded(false);
+        }
         Incoming::Message(msg) => match msg {
             AgentToUi::Welcome { state, .. } => {
                 st.settings = state.settings;
                 st.warnings = state.warnings;
                 st.devices = state.devices;
+                st.gate.welcomed();
+                b.set_loaded(st.gate.loaded());
                 b.set_cap_haptics(state.capabilities.haptics);
                 b.set_cap_click_force(state.capabilities.click_force);
                 apply_status(&b, &state.status);
                 refresh(&b, st);
             }
             AgentToUi::SettingsApplied { settings, warnings } => {
-                st.settings = *settings;
-                st.warnings = warnings;
-                refresh(&b, st);
+                // A reply to an older edit would move the controls back under the user's hand.
+                // Only the reply to the newest edit is shown.
+                if st.gate.replied() == Reply::Show {
+                    st.settings = *settings;
+                    st.warnings = warnings;
+                    refresh(&b, st);
+                }
             }
             AgentToUi::Status { status } => apply_status(&b, &status),
             AgentToUi::Devices { devices } => {
                 st.devices = devices;
-                refresh(&b, st);
+                refresh_devices(&b, st);
             }
             AgentToUi::Frame { frame } => {
                 let size = st
@@ -226,6 +264,11 @@ fn on_incoming(ui: &AppWindow, st: &mut State, incoming: Incoming) {
 
 fn refresh(b: &Bridge, st: &State) {
     vm::write(b, &st.settings);
+    refresh_devices(b, st);
+    b.set_warnings_serial(b.get_warnings_serial().wrapping_add(1));
+}
+
+fn refresh_devices(b: &Bridge, st: &State) {
     let names: Vec<SharedString> = st
         .devices
         .iter()
@@ -239,7 +282,6 @@ fn refresh(b: &Bridge, st: &State) {
         })
         .collect();
     b.set_devices(ModelRc::new(VecModel::from(names)));
-    b.set_warnings_serial(b.get_warnings_serial().wrapping_add(1));
 }
 
 fn apply_status(b: &Bridge, s: &mp_ipc::AgentStatus) {
