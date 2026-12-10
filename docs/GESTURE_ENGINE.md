@@ -108,7 +108,9 @@ Classification
     - Promotion can happen after a gesture has begun. Such a gesture decides for itself what the
       promotion means. A resting thumb that was on the pad when a three-finger drag began (§4.1)
       does not end or degrade that drag: the drag keeps counting the fingers it began with, and a
-      contact that was not present at `Begin` still counts as a finger.
+      contact that was not present at `Begin` still counts as a finger. The exemption covers only
+      thumbs resting at `Begin`. A thumb that lands after `Begin` and is later promoted is a new
+      contact: it counts as a finger and follows §4.1.
   - Pinch thumb, any time while `Open`: the lowest contact in the zone with ≥3 touching
     contacts, moving against the others at ≥0.02 mm/ms on both. It is `Thumb{promotable: false}`.
   - The promotion threshold is at most half of `drag_start_mm` for every value in the
@@ -204,7 +206,9 @@ Decisions (recognizer `drag.rs`):
 - **The drag's own count** (§3): once `Begin` fires, the drag does not
   read `session_max_count` any more. At `Begin` it records the ids of the thumbs touching then. Its
   *drag count* is the number of touching fingers, leaving out those recorded thumbs, whether or not
-  the tracker has since promoted them. Its *peak* is the largest drag count since the touch began, and
+  the tracker has since promoted them. Identity is per contact lifetime, not per id: a recorded thumb
+  is forgotten as soon as it lifts, because HID contact ids are reused. A later contact that takes
+  the same id is a new contact and counts as a finger. Its *peak* is the largest drag count since the touch began, and
   it starts at 3. So a resting thumb promoted after `Begin` does not change the drag count, and the
   drag continues as it would have with the thumb still resting. A contact that was not present at
   `Begin` is counted as soon as it touches down, so a real fourth finger landing mid-drag makes the

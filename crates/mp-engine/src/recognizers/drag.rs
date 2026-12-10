@@ -180,7 +180,9 @@ pub enum DragState {
 struct DragOrigin {
     /// Thumbs touching at `Begin`. A resting thumb is not one of the three fingers the drag began
     /// with, so it does not count toward the drag even if the tracker promotes it later (§3). A
-    /// contact that was not present at `Begin` always counts.
+    /// contact that was not present at `Begin` always counts. Identity is per contact lifetime, not
+    /// per id: HID contact ids are reused, so an entry is dropped as soon as its thumb lifts (see
+    /// `ThreeFingerDragRecognizer::track`), and a later contact with the same id counts.
     thumbs: ArrayVec<u32, MAX_CONTACTS>,
     /// Largest drag finger count (`drag_count`) since the touch began. Starts at 3, the origin.
     peak: u8,
@@ -230,11 +232,15 @@ impl ThreeFingerDragRecognizer {
     }
 
     /// Counts this frame toward the origin's peak and returns the drag count. A new touch
-    /// (`TouchState::new_touch`) starts a new origin, as the tracker's session does.
+    /// (`TouchState::new_touch`) starts a new origin, as the tracker's session does. A recorded
+    /// thumb that is no longer touching is forgotten first, so its id can come back as a finger.
     fn track(&mut self, s: &TouchState) -> u8 {
         if s.new_touch {
             self.origin = DragOrigin::default();
         }
+        self.origin
+            .thumbs
+            .retain(|id| s.touching().any(|c| c.id == *id));
         let n = self.drag_count(s);
         self.origin.peak = self.origin.peak.max(n);
         n
@@ -2114,5 +2120,45 @@ mod tests {
             "no drag events: {:?}",
             events.iter().map(|e| e.phase).collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn thumb_lifts_and_its_id_is_reused_by_a_fourth_finger() {
+        // The resting thumb (id 3) lifts at 296 ms. At 400 ms a real fourth finger lands with the
+        // same id: HID contact ids are reused, so the drag must not treat it as the old thumb.
+        let mut frames = vec![report(
+            0,
+            &[
+                (0, Vec2::new(20.0, 30.0), ContactPhase::Down),
+                (1, Vec2::new(35.0, 30.0), ContactPhase::Down),
+                (2, Vec2::new(50.0, 30.0), ContactPhase::Down),
+                (3, Vec2::new(40.0, 60.0), ContactPhase::Down),
+            ],
+        )];
+        for ms in (FRAME_MS..=HAND_LIFT_MS).step_by(FRAME_MS as usize) {
+            let fingers = 0.4 * (ms / FRAME_MS) as f32;
+            let phase = if ms == HAND_LIFT_MS {
+                ContactPhase::Up
+            } else {
+                ContactPhase::Move
+            };
+            let mut contacts = vec![
+                (0, Vec2::new(20.0 + fingers, 30.0), phase),
+                (1, Vec2::new(35.0 + fingers, 30.0), phase),
+                (2, Vec2::new(50.0 + fingers, 30.0), phase),
+            ];
+            if ms < 296 {
+                contacts.push((3, Vec2::new(40.0, 60.0), ContactPhase::Move));
+            } else if ms == 296 {
+                contacts.push((3, Vec2::new(40.0, 60.0), ContactPhase::Up));
+            } else if ms == 400 {
+                contacts.push((3, Vec2::new(80.0, 20.0), ContactPhase::Down));
+            } else if ms > 400 {
+                contacts.push((3, Vec2::new(80.0, 20.0), phase));
+            }
+            frames.push(report(ms, &contacts));
+        }
+        let events = run_engine(&frames);
+        assert_one_continuous_drag(&events, 400);
     }
 }
