@@ -202,4 +202,6 @@ jobs:
         uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
         with:
           arguments: --all-features --locked
+          # The action's container otherwise runs the Rust 1.85 image; stable reads the lock file
+          # with the toolchain the other jobs use.
           rust-version: stable
