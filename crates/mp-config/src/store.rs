@@ -1005,6 +1005,33 @@ mod tests {
     }
 
     #[test]
+    fn load_sweeps_stale_temp_files_of_other_processes() {
+        // A crashed save strands `settings.toml.<pid>.<n>.tmp`. Load must clear it once it is old
+        // enough. Removing the sweep call in `load_with` makes this test fail.
+        let (dir, store) = fixture("sweep");
+        write_raw(&store, &format!("version = {CURRENT_VERSION}\n"));
+        let stale = store.path().with_file_name(format!(
+            "settings.toml.{}.0.tmp",
+            std::process::id().wrapping_add(1)
+        ));
+        fs::write(&stale, "partial write").unwrap();
+        let an_hour_ago = SystemTime::now() - std::time::Duration::from_secs(3600);
+        fs::File::options()
+            .write(true)
+            .open(&stale)
+            .unwrap()
+            .set_modified(an_hour_ago)
+            .unwrap();
+        store.load();
+        assert!(
+            !stale.exists(),
+            "stale temp file survived load: {}",
+            stale.display()
+        );
+        cleanup(dir);
+    }
+
+    #[test]
     fn save_writes_the_spec_spelling_for_drag_button() {
         let (dir, store) = fixture("dragspell");
         let mut s = Settings::default();
@@ -1197,7 +1224,7 @@ mod tests {
     }
 
     #[test]
-    fn migration_rewrites_the_file_at_the_new_version() {
+    fn migration_rewrite_stamps_the_current_version_and_drops_the_old_key() {
         let (dir, store) = fixture("migrate");
         write_raw(&store, "version = 1\n[dragging]\nrelease_ms = 123\n");
         let (s, w) = store.load_with(migrate_v1_to_v2);
