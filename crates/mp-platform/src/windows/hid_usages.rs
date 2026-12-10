@@ -1,5 +1,5 @@
 //! HID usages for Windows Precision Touchpad input reports.
-//! https://learn.microsoft.com/windows-hardware/design/component-guidelines/windows-precision-touchpad-required-hid-top-level-collections
+//! <https://learn.microsoft.com/windows-hardware/design/component-guidelines/windows-precision-touchpad-required-hid-top-level-collections>
 
 pub const PAGE_GENERIC_DESKTOP: u16 = 0x01;
 pub const PAGE_DIGITIZER: u16 = 0x0D;
