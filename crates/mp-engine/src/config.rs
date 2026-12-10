@@ -56,7 +56,9 @@ pub struct EngineConfig {
 }
 
 /// Finger counts that have at least one custom swipe binding (`swipe_<dir>_three|four`) that
-/// is not `None`, globally or in any app rule.
+/// is not `None`, globally or in any app rule. Three fingers are left out under the
+/// three-finger drag: a three-finger swipe starts a drag there, so the binding could never fire
+/// (GESTURE_ENGINE.md §4.2).
 fn custom_swipe_fingers(s: &Settings) -> impl Iterator<Item = u8> {
     use mp_config::Action;
     let b = &s.bindings;
@@ -81,6 +83,7 @@ fn custom_swipe_fingers(s: &Settings) -> impl Iterator<Item = u8> {
         })
     };
     let three = three || per_app("_three");
+    let three = three && s.dragging.style != DragStyle::ThreeFinger;
     let four = four || per_app("_four");
     [(three, 3u8), (four, 4u8)]
         .into_iter()
@@ -216,11 +219,44 @@ mod tests {
             .into_iter()
             .collect(),
         });
+        // Under the three-finger drag the three-finger count is the drag's (see the test below),
+        // so the app-only binding is only reachable with the drag off.
+        per_app.dragging.style = DragStyle::Off;
         let c = EngineConfig::compile(&per_app, &DeviceInfo::mock());
         assert_eq!(
             c.swipe_fingers,
             vec![3],
             "app-only custom binding is reachable"
         );
+    }
+
+    #[test]
+    fn three_finger_drag_keeps_custom_three_finger_swipes_out() {
+        // Review E-03: under the three-finger drag, a three-finger swipe starts a drag, so a
+        // custom three-finger binding could never fire (GESTURE_ENGINE §4.2). Only four fingers
+        // listen, globally or in an app rule.
+        use mp_config::{Action, AppRule, SystemAction};
+        let mut s = Settings::default();
+        assert_eq!(s.dragging.style, DragStyle::ThreeFinger);
+        s.bindings.swipe_up_three = Action::system(SystemAction::NextDesktop);
+        let c = EngineConfig::compile(&s, &DeviceInfo::mock());
+        assert_eq!(c.swipe_fingers, vec![4]);
+
+        s.app_rules.push(AppRule {
+            process: "x.exe".into(),
+            disable_all: false,
+            bindings: [(
+                "swipe_down_three".to_string(),
+                Action::system(SystemAction::NextDesktop),
+            )]
+            .into_iter()
+            .collect(),
+        });
+        let c = EngineConfig::compile(&s, &DeviceInfo::mock());
+        assert_eq!(c.swipe_fingers, vec![4]);
+
+        s.dragging.style = DragStyle::Off;
+        let c = EngineConfig::compile(&s, &DeviceInfo::mock());
+        assert_eq!(c.swipe_fingers, vec![3, 4], "no drag, so three is free");
     }
 }
