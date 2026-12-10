@@ -6,8 +6,8 @@
 //! processed; otherwise a late tick moves the engine clock past a lift that was due earlier and the
 //! gesture is misjudged. [`DevicePipeline::run_due`] is that order. mp-replay and the pipeline
 //! tests drive a device through this type, so an offline run sees the events the agent produces.
-//! The agent's engine thread (`mp-agent/src/engine_thread.rs`) has its own copy of the same loop
-//! and should switch to this type once it can be shared without conflicts.
+//! The agent's engine thread (`mp-agent/src/engine_thread.rs`) keeps its own copy of the same loop
+//! for now and switches to this type in a follow-up.
 
 use mp_core::{DeviceInfo, Frame, FrameAssembler, Micros, RawReport, LIFT_SILENCE};
 
@@ -31,11 +31,37 @@ impl std::fmt::Display for DeadlineLimit {
 impl std::error::Error for DeadlineLimit {}
 
 /// The assembler and engine of one device.
+///
+/// Feeding a report, frame or tick straight into either field skips the deadlines that fall due
+/// before it. Use [`push_report`](Self::push_report) and [`run_due`](Self::run_due) for that.
 pub struct DevicePipeline {
-    /// Frame assembly. Its silence lift is a deadline of the pipeline.
+    /// Frame assembly. Its silence lift is a deadline of the pipeline. Pushing a report into it
+    /// directly skips the deadlines due before that report.
     pub assembler: FrameAssembler,
     /// Gesture recognition. Its tap, cooldown and release deadlines are deadlines of the pipeline.
+    /// Ticking it directly skips the assembler's deadlines.
     pub engine: Engine,
+}
+
+/// The next deadline to fire, and which component it belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Due {
+    Assembler(Micros),
+    Engine(Micros),
+}
+
+/// Picks the deadline to fire next among an assembler and an engine deadline, both bounded by
+/// `until`. When they fall at the same instant the assembler goes first, so the lift is seen by
+/// the engine before any engine timer at that instant.
+fn select_due(asm: Option<Micros>, eng: Option<Micros>, until: Micros) -> Option<Due> {
+    let asm = asm.filter(|d| *d <= until);
+    let eng = eng.filter(|d| *d <= until);
+    match (asm, eng) {
+        (None, None) => None,
+        (Some(a), Some(e)) if e < a => Some(Due::Engine(e)),
+        (Some(a), _) => Some(Due::Assembler(a)),
+        (None, Some(e)) => Some(Due::Engine(e)),
+    }
 }
 
 impl DevicePipeline {
@@ -59,8 +85,8 @@ impl DevicePipeline {
     /// then the report is assembled and its frames go to the engine. Frames are appended to
     /// `frames` and events to `events`; the caller clears them.
     ///
-    /// The report is processed even when the deadlines hit the limit. The error says they did not
-    /// all clear.
+    /// If those deadlines hit the step limit, the report is still processed and the error is
+    /// returned afterwards.
     pub fn push_report(
         &mut self,
         report: &RawReport,
@@ -77,8 +103,13 @@ impl DevicePipeline {
     }
 
     /// Fires every assembler and engine deadline up to and including `until`, earliest first, each
-    /// at its own time. An assembler deadline that is due at the same time as an engine deadline
-    /// goes first. Frames the assembler produces are fed to the engine as they appear.
+    /// at its own time. An assembler deadline due at the same instant as an engine deadline goes
+    /// first. Frames the assembler produces are fed to the engine as they appear, and events are
+    /// appended to `events`.
+    ///
+    /// At most [`MAX_DUE_STEPS`] deadlines fire. If some are still due after that many steps, the
+    /// loop stops, leaves them pending and returns `Err(DeadlineLimit)`. The caller decides what
+    /// that means: the agent logs it and carries on, mp-replay reports it as an error.
     pub fn run_due(
         &mut self,
         until: Micros,
@@ -88,9 +119,12 @@ impl DevicePipeline {
         self.run_due_bounded(until, MAX_DUE_STEPS, frames, events)
     }
 
-    /// End of input: runs every remaining deadline in the same order, however far ahead it is.
-    /// This is what the agent does when no more input arrives: the silence lifts the contacts,
-    /// then the engine's release and cooldown deadlines expire at their times.
+    /// End of input: fires every remaining deadline, however far ahead it is, in the same order as
+    /// [`run_due`](Self::run_due). When the input stops, the silence lifts the contacts first, and
+    /// the engine's release and cooldown deadlines then expire at their own times.
+    ///
+    /// Same step limit as `run_due`: after [`MAX_DUE_STEPS`] steps it stops and returns
+    /// `Err(DeadlineLimit)` with the deadlines still pending.
     pub fn drain(
         &mut self,
         frames: &mut Vec<Frame>,
@@ -108,13 +142,14 @@ impl DevicePipeline {
         events: &mut Vec<GestureEvent>,
     ) -> Result<(), DeadlineLimit> {
         for _ in 0..max_steps {
-            let asm = self.assembler.next_deadline().filter(|d| *d <= until);
-            let eng = self.engine.next_deadline().filter(|d| *d <= until);
-            match (asm, eng) {
-                (None, None) => return Ok(()),
-                (Some(a), Some(e)) if e < a => self.engine.on_tick(e, events),
-                (None, Some(e)) => self.engine.on_tick(e, events),
-                (Some(a), _) => {
+            match select_due(
+                self.assembler.next_deadline(),
+                self.engine.next_deadline(),
+                until,
+            ) {
+                None => return Ok(()),
+                Some(Due::Engine(e)) => self.engine.on_tick(e, events),
+                Some(Due::Assembler(a)) => {
                     let start = frames.len();
                     self.assembler.on_tick(a, frames);
                     for f in &frames[start..] {
@@ -179,6 +214,43 @@ mod tests {
         assert_eq!(p.assembler.next_deadline(), Some(Micros::from_ms(140)));
         assert_eq!(p.engine.next_deadline(), Some(Micros::from_ms(422)));
         p
+    }
+
+    /// An assembler and an engine deadline at the same instant: the assembler's lift fires first.
+    /// Swapping the tie rule would let an engine timer see the contacts before they are lifted.
+    #[test]
+    fn equal_instant_assembler_deadline_goes_first() {
+        let at = Some(Micros::from_ms(140));
+        assert_eq!(
+            select_due(at, at, Micros(u64::MAX)),
+            Some(Due::Assembler(Micros::from_ms(140)))
+        );
+    }
+
+    /// An engine deadline strictly earlier than the assembler's goes first.
+    #[test]
+    fn earlier_engine_deadline_goes_first() {
+        assert_eq!(
+            select_due(
+                Some(Micros::from_ms(140)),
+                Some(Micros::from_ms(120)),
+                Micros(u64::MAX)
+            ),
+            Some(Due::Engine(Micros::from_ms(120)))
+        );
+    }
+
+    /// Deadlines after `until` are not selected, and with none left there is nothing to fire.
+    #[test]
+    fn nothing_is_selected_after_until() {
+        assert_eq!(
+            select_due(
+                Some(Micros::from_ms(140)),
+                Some(Micros::from_ms(422)),
+                Micros::from_ms(139)
+            ),
+            None
+        );
     }
 
     /// The bound stops `run_due` after the given number of steps and reports it, with the rest

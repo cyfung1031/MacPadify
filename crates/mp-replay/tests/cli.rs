@@ -10,8 +10,7 @@ use common::twelve_report_recording;
 use mp_core::record::{write_header, write_report, RecordHeader, FORMAT_VERSION};
 use mp_core::DeviceInfo;
 
-/// Writes the synthetic recording into a fresh directory and returns its path. The directory is
-/// removed by the caller.
+/// Writes the synthetic recording into `dir` and returns its path.
 fn write_recording(dir: &Path) -> PathBuf {
     let path = dir.join("touch.mprec");
     let header = RecordHeader {
@@ -41,16 +40,31 @@ fn stdout(out: &Output) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
+/// A fresh directory under the system temp dir, removed when dropped, also when a test panics.
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(name: &str) -> Self {
+        let path = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&path).expect("temp dir");
+        TempDir(path)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 #[test]
 fn info_and_run_on_a_synthetic_recording() {
-    let dir = std::env::temp_dir().join(format!("macpadify-replay-smoke-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("temp dir");
-    let path = write_recording(&dir);
+    let dir = TempDir::new("macpadify-replay-smoke");
+    let path = write_recording(&dir.0);
     let path_str = path.to_str().expect("utf-8 temp path");
 
     let info = cli(&["info", path_str]);
     let run = cli(&["run", path_str]);
-    let _ = std::fs::remove_dir_all(&dir);
 
     assert!(info.status.success(), "info failed: {info:?}");
     let info_out = stdout(&info);
