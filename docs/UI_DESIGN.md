@@ -153,11 +153,20 @@ The UI never computes conflicts itself; it renders `warnings` returned by the ag
     in flight. Otherwise it is held; the reply to its newest edit comes later and supersedes it,
     because the agent answers in the order it processed the edits.
 
-  So a window never moves a control back while it has an edit pending, whichever window's edit
-  the agent processed last. Two windows (a double tray click, or `--settings`) therefore cannot
-  revert each other's controls.
-- **Link.** The IPC thread clears a link flag the moment the agent connection drops, before the
-  window hears `Disconnected`. An edit made while the flag is clear is refused, not sent.
+  This keeps a window's own controls from moving back under the user while its edits are pending.
+  It does not make two windows safe to run together, so the agent allows only one (next bullet).
+- **One settings window.** `Hello` carries `window: true` from the settings window. The agent
+  refuses a second such `Hello` with `err-settings-open`, brings the open window to the front, and
+  drops the refused connection; the refused process exits. One-shot launchers (`Quit` on take-over)
+  send `window: false` and are never refused. `OpenSettings` focuses the connected window, or starts
+  one only if none is connected and no start is still waiting to connect (10 s). Two windows must
+  never coexist: each full-replace `SetSettings` is built from one window's state, so a second
+  window with stale fields would overwrite the first window's edit.
+- **Link.** The IPC thread numbers each connection and stores the number in a link while it is
+  open; the link is cleared the moment the agent connection drops, before the window hears
+  `Disconnected`. The window records the connection number at `Welcome`, and sends an edit only
+  while the live link still equals that number. So an edit built from settings loaded on a dropped
+  connection is never sent on a replacement connection before that connection's own `Welcome`.
 - **Reconnect.** Messages queued while the agent was away are discarded, not re-sent (`ipc_client.rs`).
   After a reconnect the window shows the agent's `Welcome` state; it never replays old edits.
 - **Offline** (agent not running): banner "MacPadify isn't running — Start", all settings controls

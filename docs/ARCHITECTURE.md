@@ -356,7 +356,11 @@ shows a warning (`warn-settings-unreadable` or `warn-settings-unwritable`). Bad 
 ## 10. Versioning
 
 - `Settings.version` (u32) with forward migrations in `mp-config::migrate`.
-- `mp-ipc::PROTOCOL_VERSION`; `Hello` handshake rejects mismatches with a user-visible
+- `mp-ipc::PROTOCOL_VERSION` is 2. Protocol 2 added the edit reply correlation (`SetSettings.seq`,
+  `SettingsApplied.reply_to`) and `Hello.window` (one settings window at a time). A protocol 1
+  UI is refused with the same "Restart MacPadify to finish updating" path, because its replies
+  cannot be told apart from another window's.
+- `Hello` handshake rejects mismatches with a user-visible
   "Restart MacPadify to finish updating" message. The agent enforces it per connection
   (`mp-agent/src/session.rs`): until a `Hello` with the exact version arrives, every command
   except the one-shot launcher's `OpenSettings` is refused with `err-protocol-mismatch`, and no

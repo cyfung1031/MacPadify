@@ -18,7 +18,7 @@ use mp_core::{DeviceInfo, Frame};
 use serde::{Deserialize, Serialize};
 
 /// Protocol version spoken by this build. Exact match is required; there is no range negotiation.
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 
 /// Requests from the settings UI to the agent.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -28,6 +28,11 @@ pub enum UiToAgent {
     Hello {
         /// The UI's protocol version.
         protocol: u32,
+        /// `true` from the settings window, `false` from a one-shot launcher (`Quit` on
+        /// take-over). The agent shows one settings window at a time and refuses a second one
+        /// (UI_DESIGN.md §7).
+        #[serde(default)]
+        window: bool,
     },
     /// Replace settings. Agent validates, persists, applies, replies `SettingsApplied`.
     SetSettings {
@@ -246,6 +251,13 @@ mod tests {
         assert!(check_protocol(u32::MAX).is_err());
     }
 
+    /// Protocol 2 added `Hello.window` and the edit reply correlation. A protocol 1 peer has
+    /// neither, so it must get the "restart to finish updating" refusal rather than a session.
+    #[test]
+    fn a_protocol_1_peer_is_refused() {
+        assert!(check_protocol(1).is_err());
+    }
+
     #[test]
     fn hello_handshake_over_framing_accepts_match_and_rejects_mismatch() {
         use crate::framing::{read_message, write_message};
@@ -255,6 +267,7 @@ mod tests {
             &mut wire,
             &UiToAgent::Hello {
                 protocol: PROTOCOL_VERSION,
+                window: true,
             },
         )
         .unwrap();
@@ -262,17 +275,18 @@ mod tests {
             &mut wire,
             &UiToAgent::Hello {
                 protocol: PROTOCOL_VERSION + 1,
+                window: false,
             },
         )
         .unwrap();
         let mut r = wire.as_slice();
 
-        let UiToAgent::Hello { protocol } = read_message(&mut r).unwrap().unwrap() else {
+        let UiToAgent::Hello { protocol, .. } = read_message(&mut r).unwrap().unwrap() else {
             panic!("expected Hello");
         };
         assert_eq!(check_protocol(protocol), Ok(()));
 
-        let UiToAgent::Hello { protocol } = read_message(&mut r).unwrap().unwrap() else {
+        let UiToAgent::Hello { protocol, .. } = read_message(&mut r).unwrap().unwrap() else {
             panic!("expected Hello");
         };
         assert_eq!(
@@ -345,6 +359,11 @@ mod tests {
 
         // A reply from an agent that does not echo `seq` has no `reply_to` field at all.
         let mut v = serde_json::to_value(&reply).unwrap();
+        assert_eq!(
+            v["reply_to"],
+            serde_json::json!(7),
+            "the key is written when set"
+        );
         v.as_object_mut().unwrap().remove("reply_to");
         let old: AgentToUi = serde_json::from_value(v).unwrap();
         assert_eq!(

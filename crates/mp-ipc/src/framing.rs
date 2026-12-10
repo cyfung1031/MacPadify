@@ -347,6 +347,7 @@ mod tests {
         vec![
             UiToAgent::Hello {
                 protocol: PROTOCOL_VERSION,
+                window: true,
             },
             UiToAgent::SetSettings {
                 settings: Box::new(settings),
@@ -1033,8 +1034,12 @@ mod tests {
 
     #[test]
     fn hello_wire_shape_is_stable() {
-        let v = serde_json::to_value(UiToAgent::Hello { protocol: 1 }).unwrap();
-        assert_eq!(v, json!({"type": "hello", "protocol": 1}));
+        let v = serde_json::to_value(UiToAgent::Hello {
+            protocol: 2,
+            window: true,
+        })
+        .unwrap();
+        assert_eq!(v, json!({"type": "hello", "protocol": 2, "window": true}));
     }
 
     // ---- fuzz-style robustness (deterministic) -----------------------------------------------
@@ -1253,7 +1258,14 @@ mod tests {
         bytes.extend_from_slice(b"{x}");
         bytes.extend_from_slice(&0u32.to_le_bytes());
         let mut good = Vec::new();
-        write_message(&mut good, &UiToAgent::Hello { protocol: 1 }).unwrap();
+        write_message(
+            &mut good,
+            &UiToAgent::Hello {
+                protocol: 2,
+                window: false,
+            },
+        )
+        .unwrap();
         bytes.extend_from_slice(&good);
         let mut r = bytes.as_slice();
         let mut policy = DecodeErrorPolicy::default();
@@ -1268,6 +1280,12 @@ mod tests {
                 Err(e) => assert!(matches!(policy.on_error(&e), ReadAction::Continue(_))),
             }
         }
-        assert_eq!(decoded, Some(UiToAgent::Hello { protocol: 1 }));
+        assert_eq!(
+            decoded,
+            Some(UiToAgent::Hello {
+                protocol: 2,
+                window: false
+            })
+        );
     }
 }

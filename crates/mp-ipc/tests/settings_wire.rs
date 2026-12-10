@@ -1,4 +1,4 @@
-//! Protocol v1 wire shape of `Settings` (review CFG-01). The settings file's spellings
+//! Wire shape of `Settings` in protocol 2 (review CFG-01). The settings file's spellings
 //! (`pause_hotkey = "none"`, `button = "primary"`) live in `mp_config::disk` and must not leak
 //! into the JSON embedded in `Welcome` / `SetSettings`.
 
@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 
 #[test]
 fn v1_wire_spells_no_hotkey_as_null_and_buttons_as_mouse_buttons() {
-    assert_eq!(PROTOCOL_VERSION, 1, "wire shape below is protocol v1");
+    assert_eq!(PROTOCOL_VERSION, 2, "wire shape below is protocol 2");
     let mut s = Settings::default();
     s.general.pause_hotkey = None;
     s.dragging.button = MouseButton::Right;

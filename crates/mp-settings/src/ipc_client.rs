@@ -1,6 +1,6 @@
 //! Connection to the agent. Reconnects every 2 s; incoming messages are applied on the UI thread.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -10,52 +10,71 @@ use mp_ipc::{
 };
 use mp_platform::ipc::{connect, endpoint_name, Stream};
 
+/// Value of the link while no connection is open. Connections are numbered from 1.
+pub const NO_LINK: u64 = 0;
+
 // Wraps `AgentToUi` unboxed: frames arrive per frame and boxing would allocate on every one.
 #[allow(clippy::large_enum_variant)]
 pub enum Incoming {
-    Connected,
+    /// A connection opened; the number identifies it for as long as the link stays up.
+    Connected(u64),
     Disconnected,
     Message(AgentToUi),
 }
 
-/// Returns the outgoing sender and the link flag, which is `true` while a session is open. The
-/// IPC thread clears the flag the moment the agent is gone, before the window hears about it, so
-/// the window can refuse an edit that would go nowhere. `on_incoming` runs on the IPC thread; it
-/// must hop to the UI thread itself (main.rs uses `slint::invoke_from_event_loop`).
+/// Returns the outgoing sender and the link. The link holds the number of the open connection, or
+/// [`NO_LINK`]. The IPC thread changes it the moment the agent connection opens or drops, before
+/// the window hears about it, so the window can refuse an edit that would go to a connection it
+/// has not been welcomed on. `on_incoming` runs on the IPC thread; it must hop to the UI thread
+/// itself (main.rs uses `slint::invoke_from_event_loop`).
 pub fn start(
     on_incoming: impl Fn(Incoming) + Send + 'static,
-) -> (Sender<UiToAgent>, Arc<AtomicBool>) {
+) -> (Sender<UiToAgent>, Arc<AtomicU64>) {
     let (tx, rx) = unbounded::<UiToAgent>();
-    let link_up = Arc::new(AtomicBool::new(false));
-    let thread_link = link_up.clone();
+    let link = Arc::new(AtomicU64::new(NO_LINK));
+    let thread_link = link.clone();
     std::thread::Builder::new()
         .name("ipc-client".into())
-        .spawn(move || loop {
-            match connect(&endpoint_name()) {
-                Ok(stream) => connection(&rx, &thread_link, stream, &on_incoming, session),
-                Err(e) => log::debug!("agent not reachable: {e}"),
+        .spawn(move || {
+            let mut connections = 0u64;
+            loop {
+                match connect(&endpoint_name()) {
+                    Ok(stream) => {
+                        connections += 1;
+                        connection(
+                            &rx,
+                            &thread_link,
+                            connections,
+                            stream,
+                            &on_incoming,
+                            session,
+                        );
+                    }
+                    Err(e) => log::debug!("agent not reachable: {e}"),
+                }
+                std::thread::sleep(Duration::from_secs(2));
             }
-            std::thread::sleep(Duration::from_secs(2));
         })
         .expect("spawn ipc client");
-    (tx, link_up)
+    (tx, link)
 }
 
 /// One connection from open to close. Edits queued before it opened are dropped first, so they
-/// are never replayed, and the window hears `Connected` only after that. The link flag is
-/// cleared before `Disconnected`, so no edit is sent into a dead session once the window knows.
+/// are never replayed, and the window hears `Connected` only after that. The link is cleared
+/// before `Disconnected`, so no edit is sent into a dead session once the window knows.
 fn connection<S>(
     rx: &Receiver<UiToAgent>,
-    link_up: &AtomicBool,
+    link: &AtomicU64,
+    id: u64,
     stream: S,
     on_incoming: &dyn Fn(Incoming),
-    session: impl FnOnce(S, &Receiver<UiToAgent>, &AtomicBool, &dyn Fn(Incoming)),
+    session: impl FnOnce(S, &Receiver<UiToAgent>, &AtomicU64, &dyn Fn(Incoming)),
 ) {
     discard_queued(rx);
-    link_up.store(true, Ordering::SeqCst);
-    on_incoming(Incoming::Connected);
-    session(stream, rx, link_up, on_incoming);
-    link_up.store(false, Ordering::SeqCst);
+    link.store(id, Ordering::SeqCst);
+    on_incoming(Incoming::Connected(id));
+    session(stream, rx, link, on_incoming);
+    link.store(NO_LINK, Ordering::SeqCst);
     on_incoming(Incoming::Disconnected);
 }
 
@@ -69,7 +88,7 @@ fn discard_queued<T>(rx: &Receiver<T>) -> usize {
 fn session(
     stream: Box<dyn Stream>,
     rx: &Receiver<UiToAgent>,
-    link_up: &AtomicBool,
+    link: &AtomicU64,
     on_incoming: &dyn Fn(Incoming),
 ) {
     let mut writer = match stream.try_clone_box() {
@@ -97,6 +116,7 @@ fn session(
         &mut writer,
         &UiToAgent::Hello {
             protocol: PROTOCOL_VERSION,
+            window: true,
         },
     )
     .is_err()
@@ -128,8 +148,8 @@ fn session(
         || watchdog.disarm(),
         |e, n| log::warn!("ipc read skipped an invalid message ({e}); occurrence {n} of its kind"),
     );
-    // The drop itself: from here no edit may be counted as sent to this agent.
-    link_up.store(false, Ordering::SeqCst);
+    // The drop itself: from here no edit may be sent on this connection.
+    link.store(NO_LINK, Ordering::SeqCst);
     log::debug!("agent connection ended: {reason:?}");
     let _ = reader.shutdown();
     let _ = stop_tx.send(());
@@ -157,17 +177,19 @@ mod tests {
         use std::cell::RefCell;
 
         let (tx, rx) = unbounded::<UiToAgent>();
-        let link_up = AtomicBool::new(false);
+        let link = AtomicU64::new(NO_LINK);
         // Queued while the agent was away: must not be replayed on this connection.
         tx.send(UiToAgent::SetPaused { paused: true }).unwrap();
         let events = RefCell::new(Vec::new());
         connection(
             &rx,
-            &link_up,
+            &link,
+            7,
             (),
             &|e| {
                 events.borrow_mut().push(match e {
-                    Incoming::Connected => "connected",
+                    Incoming::Connected(7) => "connected",
+                    Incoming::Connected(_) => "connected-other",
                     Incoming::Disconnected => "disconnected",
                     Incoming::Message(_) => "message",
                 })
@@ -177,16 +199,18 @@ mod tests {
                     rx.is_empty(),
                     "stale edits must be dropped before the session"
                 );
-                assert!(
+                assert_eq!(
                     link.load(Ordering::SeqCst),
-                    "the link is up during the session"
+                    7,
+                    "the link names this connection during the session"
                 );
                 events.borrow_mut().push("session");
             },
         );
         assert_eq!(*events.borrow(), ["connected", "session", "disconnected"]);
-        assert!(
-            !link_up.load(Ordering::SeqCst),
+        assert_eq!(
+            link.load(Ordering::SeqCst),
+            NO_LINK,
             "the link is down once the window hears Disconnected"
         );
     }

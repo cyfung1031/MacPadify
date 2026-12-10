@@ -23,6 +23,9 @@ const SAVE_DEBOUNCE: Duration = Duration::from_millis(500);
 /// Per-client outgoing queue. Streaming messages (frames, gestures) are dropped when it is full;
 /// a client that cannot take a control message is disconnected and reconnects to a fresh `Welcome`.
 pub(crate) const CLIENT_QUEUE: usize = 64;
+/// How long a started settings window may take to connect before another may be started. A
+/// window that never connects (the process failed) must not block the tray for ever.
+const SETTINGS_START_WAIT: Duration = Duration::from_secs(10);
 /// Engine → output thread. Backpressure instead of unbounded growth if `SendInput` stalls.
 const OUTPUT_QUEUE: usize = 256;
 
@@ -57,6 +60,10 @@ pub struct App {
     status: AgentStatus,
     capabilities: Capabilities,
     clients: HashMap<ClientId, Client>,
+    /// A settings window was started and has not connected yet, until this instant.
+    settings_launch_until: Option<Instant>,
+    /// Starts a settings window process (`launch_settings_ui`). A field so tests can count.
+    launch_settings: fn(),
     engine: Sender<EngineCtl>,
     /// Engine first, then output: joined in that order so the final release-all is sent.
     threads: Vec<JoinHandle<()>>,
@@ -164,6 +171,8 @@ impl App {
             status,
             capabilities,
             clients: HashMap::new(),
+            settings_launch_until: None,
+            launch_settings: crate::launch_settings_ui,
             engine: ctl_tx,
             threads: vec![engine_thread, output_thread],
             applied: None,
@@ -288,12 +297,23 @@ impl App {
             return true;
         }
         match msg {
-            UiToAgent::Hello { protocol } => {
-                let ok = self.clients.get_mut(&client).is_some_and(|c| {
-                    let ok = c.session.hello(protocol);
-                    c.window = ok;
-                    ok
-                });
+            UiToAgent::Hello { protocol, window } => {
+                let ok = self
+                    .clients
+                    .get_mut(&client)
+                    .is_some_and(|c| c.session.hello(protocol));
+                if ok && window {
+                    if let Some(open) = self.window_except(Some(client)) {
+                        self.refuse_second_window(client, open);
+                        return true;
+                    }
+                }
+                if let Some(c) = self.clients.get_mut(&client) {
+                    c.window = ok && window;
+                }
+                if ok && window {
+                    self.settings_launch_until = None;
+                }
                 let reply = if ok {
                     AgentToUi::Welcome {
                         protocol: PROTOCOL_VERSION,
@@ -356,20 +376,44 @@ impl App {
         true
     }
 
-    /// One settings window per session: focus the open one, else start one.
-    fn open_settings(&mut self) {
-        let windows: Vec<ClientId> = self
-            .clients
+    /// One settings window at a time: focus the connected one. Otherwise start one, unless a start
+    /// is still waiting to connect; a second process would be refused and would only steal focus.
+    pub(crate) fn open_settings(&mut self) {
+        if let Some(open) = self.window_except(None) {
+            self.send(open, AgentToUi::Activate);
+            return;
+        }
+        let now = Instant::now();
+        if self.settings_launch_until.is_some_and(|until| now < until) {
+            log::info!("a settings window is already starting");
+            return;
+        }
+        self.settings_launch_until = Some(now + SETTINGS_START_WAIT);
+        (self.launch_settings)();
+    }
+
+    /// The connected settings window, other than `except`.
+    fn window_except(&self, except: Option<ClientId>) -> Option<ClientId> {
+        self.clients
             .iter()
-            .filter(|(_, c)| c.window)
+            .find(|(id, c)| c.window && Some(**id) != except)
             .map(|(id, _)| *id)
-            .collect();
-        if windows.is_empty() {
-            crate::launch_settings_ui();
-        }
-        for id in windows {
-            self.send(id, AgentToUi::Activate);
-        }
+    }
+
+    /// A second settings window is refused: it gets an error, its connection is dropped, and the
+    /// window already open is brought to the front. The queued error is still sent before the
+    /// connection closes, because the writer drains its queue after the client is removed.
+    fn refuse_second_window(&mut self, client: ClientId, open: ClientId) {
+        log::info!("ipc client {client}: a settings window is already open; refused");
+        self.send(
+            client,
+            AgentToUi::Error {
+                message_id: "err-settings-open".into(),
+                detail: "a settings window is already open".into(),
+            },
+        );
+        self.clients.remove(&client);
+        self.send(open, AgentToUi::Activate);
     }
 
     /// `seq` is the sender's correlation id. It is echoed to every client, because the reply is
@@ -559,5 +603,180 @@ impl App {
         }
         let _ = self.suppressor.set_policy(SuppressPolicy::default());
         let _ = self.tray.show(false);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crossbeam_channel::{bounded, unbounded, Receiver};
+    use mp_config::Paths;
+    use mp_ipc::PROTOCOL_VERSION;
+    use mp_platform::mock::MockOptions;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static LAUNCHES: AtomicUsize = AtomicUsize::new(0);
+
+    fn count_launch() {
+        LAUNCHES.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// An `App` with the mock OS parts and no threads, engine or IPC server: enough to drive
+    /// `on_msg` and `on_ui` directly.
+    fn test_app(name: &str) -> App {
+        let paths = Paths {
+            root: std::env::temp_dir().join(format!("mp-agent-app-{}-{name}", std::process::id())),
+            portable: false,
+        };
+        let p = mp_platform::mock::platform(&MockOptions::default());
+        let (tray_tx, _tray_rx) = bounded(1);
+        let tray = (p.tray_factory)(tray_tx).expect("mock tray");
+        // The engine's receiver is dropped: sends to it fail, and `App` ignores those.
+        let (engine, _engine_rx) = unbounded();
+        App {
+            store: SettingsStore::new(paths.settings()),
+            originals: Originals::load(&paths),
+            settings: Arc::new(Settings::default()),
+            warnings: Vec::new(),
+            devices: Vec::new(),
+            status: AgentStatus::default(),
+            capabilities: Capabilities::default(),
+            clients: HashMap::new(),
+            settings_launch_until: None,
+            launch_settings: count_launch,
+            engine,
+            threads: Vec::new(),
+            applied: None,
+            save_due: None,
+            system_touchpad: p.system_touchpad,
+            autostart: p.autostart,
+            elevation: p.elevation,
+            suppressor: p.suppressor,
+            hotkeys: p.hotkeys,
+            tray,
+            input: None,
+            _instance: p.instance,
+        }
+    }
+
+    /// Connects `client` and returns the channel the agent writes its replies to.
+    fn connect(app: &mut App, client: ClientId) -> Receiver<AgentToUi> {
+        let (tx, rx) = bounded(CLIENT_QUEUE);
+        app.on_msg(AgentMsg::ClientConnected { client, tx });
+        rx
+    }
+
+    fn hello(app: &mut App, client: ClientId, window: bool) {
+        app.on_msg(AgentMsg::Ui {
+            client,
+            msg: UiToAgent::Hello {
+                protocol: PROTOCOL_VERSION,
+                window,
+            },
+        });
+    }
+
+    fn drain(rx: &Receiver<AgentToUi>) -> Vec<AgentToUi> {
+        rx.try_iter().collect()
+    }
+
+    #[test]
+    fn set_settings_echoes_the_edits_seq_as_reply_to() {
+        let mut app = test_app("echo");
+        let rx = connect(&mut app, 1);
+        hello(&mut app, 1, true);
+        drain(&rx);
+
+        app.set_settings(Settings::default(), Some(42));
+        app.set_settings(Settings::default(), None);
+
+        let replies: Vec<Option<u64>> = drain(&rx)
+            .into_iter()
+            .filter_map(|m| match m {
+                AgentToUi::SettingsApplied { reply_to, .. } => Some(reply_to),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(replies, vec![Some(42), None]);
+    }
+
+    #[test]
+    fn a_second_settings_window_is_refused_and_the_first_is_brought_to_front() {
+        let mut app = test_app("second");
+        let first = connect(&mut app, 1);
+        hello(&mut app, 1, true);
+        let second = connect(&mut app, 2);
+        hello(&mut app, 2, true);
+
+        let first_msgs = drain(&first);
+        assert!(
+            matches!(
+                first_msgs.as_slice(),
+                [AgentToUi::Welcome { .. }, AgentToUi::Activate]
+            ),
+            "the open window is focused: {first_msgs:?}"
+        );
+        let second_msgs = drain(&second);
+        assert!(
+            second_msgs.iter().any(|m| matches!(
+                m,
+                AgentToUi::Error { message_id, .. } if message_id.as_str() == "err-settings-open"
+            )),
+            "the refused window is told why: {second_msgs:?}"
+        );
+        assert!(
+            !app.clients.contains_key(&2),
+            "the refused window is dropped"
+        );
+        assert!(app.clients.contains_key(&1), "the open window stays");
+    }
+
+    #[test]
+    fn a_launcher_may_take_over_while_a_settings_window_is_open() {
+        let mut app = test_app("launcher");
+        let _window = connect(&mut app, 1);
+        hello(&mut app, 1, true);
+        let launcher = connect(&mut app, 2);
+        hello(&mut app, 2, false);
+
+        assert!(
+            matches!(drain(&launcher).as_slice(), [AgentToUi::Welcome { .. }]),
+            "a one-shot Quit launcher is not a second window"
+        );
+        assert!(app.clients.contains_key(&2));
+    }
+
+    #[test]
+    fn a_settings_window_is_started_once_and_not_while_one_is_open_or_starting() {
+        let mut app = test_app("open");
+        let before = LAUNCHES.load(Ordering::SeqCst);
+
+        app.open_settings();
+        app.open_settings();
+        assert_eq!(
+            LAUNCHES.load(Ordering::SeqCst) - before,
+            1,
+            "still starting"
+        );
+
+        let window = connect(&mut app, 1);
+        hello(&mut app, 1, true);
+        app.open_settings();
+        assert_eq!(
+            LAUNCHES.load(Ordering::SeqCst) - before,
+            1,
+            "one is connected"
+        );
+        assert!(drain(&window)
+            .iter()
+            .any(|m| matches!(m, AgentToUi::Activate)));
+
+        app.on_msg(AgentMsg::ClientGone { client: 1 });
+        app.open_settings();
+        assert_eq!(
+            LAUNCHES.load(Ordering::SeqCst) - before,
+            2,
+            "closed, so a new one may start"
+        );
     }
 }

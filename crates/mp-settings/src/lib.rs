@@ -8,7 +8,7 @@ mod vm;
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use crossbeam_channel::Sender;
@@ -30,7 +30,12 @@ struct State {
     settings: Settings,
     gate: EditGate,
     /// Set by the IPC thread; `false` as soon as the agent connection is gone.
-    link_up: Arc<AtomicBool>,
+    link: Arc<AtomicU64>,
+    /// Number of the connection the window last heard `Connected` for; `NO_LINK` when none.
+    connection: u64,
+    /// The connection the agent's settings were loaded on (`Welcome`); `NO_LINK` when none. An
+    /// edit is sent only while the live link is this same connection.
+    loaded_on: u64,
     warnings: Vec<Warning>,
     devices: Vec<mp_core::DeviceInfo>,
     /// Bound once to the Bridge and updated in place (no new model per frame).
@@ -39,6 +44,8 @@ struct State {
 }
 
 const GESTURE_LOG_LEN: usize = 20;
+/// `message_id` the agent sends when a second settings window is refused (mp-agent `app.rs`).
+const SETTINGS_OPEN_ERROR: &str = "err-settings-open";
 
 /// Show the window until it is closed. Returns the process exit code.
 pub fn run() -> i32 {
@@ -65,7 +72,7 @@ fn run_window() -> Result<(), slint::PlatformError> {
     bridge.set_preview("".into());
 
     let weak = ui.as_weak();
-    let (tx, link_up): (Sender<UiToAgent>, Arc<AtomicBool>) = ipc_client::start(move |incoming| {
+    let (tx, link): (Sender<UiToAgent>, Arc<AtomicU64>) = ipc_client::start(move |incoming| {
         let weak = weak.clone();
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(ui) = weak.upgrade() {
@@ -73,7 +80,7 @@ fn run_window() -> Result<(), slint::PlatformError> {
             }
         });
     });
-    STATE.with(|s| s.borrow_mut().link_up = link_up);
+    STATE.with(|s| s.borrow_mut().link = link);
 
     {
         let tx = tx.clone();
@@ -176,7 +183,8 @@ thread_local! {
 fn send_edit(ui: &AppWindow, tx: &Sender<UiToAgent>, st: &mut State, settings: Settings) {
     let sent = try_send_edit(
         &mut st.gate,
-        &st.link_up,
+        &st.link,
+        st.loaded_on,
         &mut |msg| {
             let _ = tx.send(msg);
         },
@@ -192,17 +200,19 @@ fn send_edit(ui: &AppWindow, tx: &Sender<UiToAgent>, st: &mut State, settings: S
 }
 
 /// The only place a `SetSettings` is built. Sends `settings` with a fresh `seq` and records it as
-/// the window's state, unless the link is down or the gate refuses; then nothing is sent and
-/// `current` is left alone. Returns whether the edit was sent.
+/// the window's state, unless the gate refuses or the live connection is not the one the settings
+/// were loaded on; then nothing is sent and `current` is left alone. Returns whether it was sent.
 fn try_send_edit(
     gate: &mut EditGate,
-    link_up: &AtomicBool,
+    link: &AtomicU64,
+    loaded_on: u64,
     send: &mut impl FnMut(UiToAgent),
     current: &mut Settings,
     settings: Settings,
 ) -> bool {
-    // Checked before the gate, so an edit refused for a dead link never counts as in flight.
-    if !link_up.load(Ordering::SeqCst) {
+    // Checked before the gate, so an edit refused for a dead or replaced connection never counts
+    // as in flight. `loaded_on` is `NO_LINK` until `Welcome`, so it never matches an idle link.
+    if loaded_on == ipc_client::NO_LINK || link.load(Ordering::SeqCst) != loaded_on {
         return false;
     }
     let Some(seq) = gate.begin_edit() else {
@@ -219,13 +229,17 @@ fn try_send_edit(
 fn on_incoming(ui: &AppWindow, st: &mut State, incoming: Incoming) {
     let b = ui.global::<Bridge>();
     match incoming {
-        Incoming::Connected => {
+        Incoming::Connected(connection) => {
             st.gate.reset();
+            st.connection = connection;
+            st.loaded_on = ipc_client::NO_LINK;
             b.set_connected(true);
             b.set_loaded(false);
         }
         Incoming::Disconnected => {
             st.gate.reset();
+            st.connection = ipc_client::NO_LINK;
+            st.loaded_on = ipc_client::NO_LINK;
             b.set_connected(false);
             b.set_loaded(false);
         }
@@ -234,6 +248,7 @@ fn on_incoming(ui: &AppWindow, st: &mut State, incoming: Incoming) {
                 st.settings = state.settings;
                 st.warnings = state.warnings;
                 st.devices = state.devices;
+                st.loaded_on = st.connection;
                 st.gate.welcomed();
                 b.set_loaded(st.gate.loaded());
                 b.set_cap_haptics(state.capabilities.haptics);
@@ -293,7 +308,13 @@ fn on_incoming(ui: &AppWindow, st: &mut State, incoming: Incoming) {
             AgentToUi::RecordingSaved { path } => log::info!("recording saved to {path}"),
             AgentToUi::Error { message_id, detail } => {
                 log::warn!("agent error {message_id}: {detail}");
-                b.set_status_text(format!("{message_id}: {detail}").into());
+                if message_id == SETTINGS_OPEN_ERROR {
+                    // The agent has the one settings window open and focused it. This process is
+                    // a duplicate and only exits (UI_DESIGN.md §7).
+                    let _ = slint::quit_event_loop();
+                } else {
+                    b.set_status_text(format!("{message_id}: {detail}").into());
+                }
             }
             AgentToUi::Activate => {
                 // TODO [P3]: restore if minimised and SetForegroundWindow (winit `focus_window`).
@@ -356,12 +377,20 @@ mod tests {
     /// Runs `try_send_edit` against a fake channel. Returns whether it sent, and what it sent.
     fn attempt(
         gate: &mut EditGate,
-        link_up: &AtomicBool,
+        link: &AtomicU64,
+        loaded_on: u64,
         current: &mut Settings,
         settings: Settings,
     ) -> (bool, Vec<UiToAgent>) {
         let mut sent = Vec::new();
-        let ok = try_send_edit(gate, link_up, &mut |m| sent.push(m), current, settings);
+        let ok = try_send_edit(
+            gate,
+            link,
+            loaded_on,
+            &mut |m| sent.push(m),
+            current,
+            settings,
+        );
         (ok, sent)
     }
 
@@ -376,13 +405,13 @@ mod tests {
     }
 
     #[test]
-    fn a_welcomed_window_on_a_live_link_sends_one_edit_with_a_seq_and_shows_it() {
+    fn a_welcomed_window_on_its_live_connection_sends_one_edit_with_a_seq_and_shows_it() {
         let mut gate = EditGate::default();
         gate.welcomed();
-        let link = AtomicBool::new(true);
+        let link = AtomicU64::new(7);
         let mut current = Settings::default();
 
-        let (ok, sent) = attempt(&mut gate, &link, &mut current, edited());
+        let (ok, sent) = attempt(&mut gate, &link, 7, &mut current, edited());
 
         assert!(ok);
         assert_eq!(sent.len(), 1);
@@ -397,10 +426,17 @@ mod tests {
     #[test]
     fn nothing_is_sent_before_the_agent_settings_are_loaded() {
         let mut gate = EditGate::default();
-        let link = AtomicBool::new(true);
+        let link = AtomicU64::new(7);
         let mut current = Settings::default();
 
-        let (ok, sent) = attempt(&mut gate, &link, &mut current, edited());
+        // Connected, but no Welcome yet: `loaded_on` is still `NO_LINK`.
+        let (ok, sent) = attempt(
+            &mut gate,
+            &link,
+            ipc_client::NO_LINK,
+            &mut current,
+            edited(),
+        );
 
         assert!(!ok);
         assert!(sent.is_empty(), "no edit is sent before Welcome");
@@ -415,10 +451,10 @@ mod tests {
     fn nothing_is_sent_on_a_link_that_is_down_even_when_loaded() {
         let mut gate = EditGate::default();
         gate.welcomed();
-        let link = AtomicBool::new(false);
+        let link = AtomicU64::new(ipc_client::NO_LINK);
         let mut current = Settings::default();
 
-        let (ok, sent) = attempt(&mut gate, &link, &mut current, edited());
+        let (ok, sent) = attempt(&mut gate, &link, 7, &mut current, edited());
 
         assert!(!ok);
         assert!(sent.is_empty(), "an edit into a dead session is never sent");
@@ -427,5 +463,46 @@ mod tests {
             Reply::Show,
             "a refused edit is not counted as in flight"
         );
+    }
+
+    /// The reviewer's stale-snapshot case: the window was welcomed on connection 7, which has
+    /// dropped, and connection 8 is up before the window has heard about either. An edit built
+    /// from connection 7's settings must not go out on connection 8, which has not sent its own
+    /// `Welcome` yet.
+    #[test]
+    fn nothing_is_sent_on_a_replaced_connection_before_its_welcome() {
+        let mut gate = EditGate::default();
+        gate.welcomed();
+        let link = AtomicU64::new(8);
+        let mut current = Settings::default();
+
+        let (ok, sent) = attempt(&mut gate, &link, 7, &mut current, edited());
+
+        assert!(!ok);
+        assert!(
+            sent.is_empty(),
+            "a stale snapshot must not reach a new connection"
+        );
+        assert_eq!(current, Settings::default());
+    }
+
+    #[test]
+    fn a_link_that_matches_but_was_never_welcomed_sends_nothing() {
+        let mut gate = EditGate::default();
+        gate.welcomed();
+        // Link 0 and loaded_on 0 are equal, but 0 means "no connection".
+        let link = AtomicU64::new(ipc_client::NO_LINK);
+        let mut current = Settings::default();
+
+        let (ok, sent) = attempt(
+            &mut gate,
+            &link,
+            ipc_client::NO_LINK,
+            &mut current,
+            edited(),
+        );
+
+        assert!(!ok);
+        assert!(sent.is_empty());
     }
 }

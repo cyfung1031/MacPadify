@@ -54,9 +54,9 @@ pub fn run(opts: AgentOptions, paths: Paths) -> i32 {
         }
     }
     match app::App::start(platform, paths) {
-        Ok((app, rx)) => {
+        Ok((mut app, rx)) => {
             if opts.open_settings {
-                launch_settings_ui();
+                app.open_settings();
             }
             app.run(rx);
             0
@@ -142,8 +142,10 @@ fn send_to_running_agent(msg: UiToAgent) {
     let name = mp_platform::ipc::endpoint_name();
     match mp_platform::ipc::connect(&name) {
         Ok(mut s) => {
+            // A launcher is never the settings window, so it may take over while one is open.
             let hello = UiToAgent::Hello {
                 protocol: mp_ipc::PROTOCOL_VERSION,
+                window: false,
             };
             let sent = if msg == UiToAgent::OpenSettings {
                 write_message(&mut s, &msg)
