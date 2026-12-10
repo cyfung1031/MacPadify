@@ -117,8 +117,8 @@ impl ArmHistory {
     fn travel(&self, now: &[Vec2; 3]) -> f32 {
         let mut best = 0.0_f32;
         for a in &self.samples[..self.len] {
-            for (k, &p) in now.iter().enumerate() {
-                let d = (p - a.pos[k]).length();
+            for (n, p) in now.iter().zip(a.pos.iter()) {
+                let d = (*n - *p).length();
                 if d.is_finite() && d > best {
                     best = d;
                 }
