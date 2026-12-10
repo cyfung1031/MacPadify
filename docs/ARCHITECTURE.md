@@ -359,14 +359,23 @@ shows a warning (`warn-settings-unreadable` or `warn-settings-unwritable`). Bad 
   - `<user>` is `$USER`. Unset or empty means `default`. Each character outside `[A-Za-z0-9_-]`
     becomes `_`, and only the first 32 characters are kept. If that changed the name, `-` and an
     8-hex-digit FNV-1a hash of the raw name are appended, so two raw names never share a directory.
-  - The temp dir must be sticky (mode `1000`) or owned by the current user. Otherwise nothing is
-    placed there.
+  - The temp dir must be sticky (mode `1000`), or owned by the current user and not writable by
+    group or others. Otherwise nothing is placed there. A world-writable temp dir that we own is
+    refused, because another user could rename the endpoint directory inside it. The temp dir is
+    not probed. Its owner is compared with the uid from the endpoint directory's probe.
   - The endpoint directory must be a real directory, not a symlink, with mode exactly 0700
     (setuid, setgid and sticky bits are refused too) and owned by the current user. Both ends
     refuse anything else, so a socket another local user plants in a shared directory is never
     used. Ownership is measured with a probe file, since std has no `geteuid`.
-  - `bind` replaces a stale socket only when a connect is refused. A live socket makes it fail
-    with `AddrInUse`. Any other file at the path is an error and is not removed.
+  - `bind` replaces a socket only when two connects, 50 ms apart, are both refused. A live socket
+    makes it fail with `AddrInUse`. Any other file at the path is an error and is not removed.
+    Connects retry when a signal interrupts them.
+  - Residuals of the stale check. On BSD-derived systems, macOS included, a listener whose accept
+    backlog is full refuses connects, so a busy live agent can look stale and its socket can be
+    orphaned. The 50 ms recheck narrows that window but does not close it. A bind that races
+    another agent's startup, in the gap between the probe and the bind, can still orphan a
+    listener. On Linux a blocking connect to a full backlog waits rather than failing. The agent
+    accepts continuously, so none of this is expected in practice.
   - The socket file is 0600.
   - The directory permissions are the peer check. std has no stable peer-credential API, and
     `unsafe` stays in `windows/`.

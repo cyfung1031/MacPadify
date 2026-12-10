@@ -47,6 +47,9 @@ mod unix {
     /// its stream down, which also ends the reader and frees the client slot (ARCHITECTURE.md §8).
     const WRITE_DEADLINE: Duration = Duration::from_secs(5);
 
+    /// Pause before the second probe of a socket whose connect was refused (see `is_stale`).
+    const STALE_RECHECK: Duration = Duration::from_millis(50);
+
     /// Endpoint of the agent for this user: `<temp dir>/macpadify-<user>/macpadify.sock`.
     ///
     /// The socket name is predictable, so the private directory is what keeps other local users
@@ -163,41 +166,36 @@ mod unix {
         ))
     }
 
-    /// Checks that `dir` is a private directory of the current user: see `private_dir_shape` and
-    /// `check_owner`. Creates it when `create` is set.
-    fn ensure_private_dir(dir: &Path, create: bool) -> io::Result<()> {
+    /// Checks that `dir` is a private directory of the current user (see `private_dir_shape` and
+    /// `check_owner`), and returns the current uid. Creates the directory when `create` is set.
+    fn ensure_private_dir(dir: &Path, create: bool) -> io::Result<u32> {
         let meta = private_dir_shape(dir, create)?;
         let me = probe_uid(dir)
             .map_err(|e| refused(dir, &format!("cannot be written by the current user ({e})")))?;
-        check_owner(dir, &meta, me)
+        check_owner(dir, &meta, me)?;
+        Ok(me)
     }
 
-    /// Whether a base directory may hold the endpoint: it is trusted when sticky (others cannot
-    /// remove or replace entries the owner made) or owned by `me`. `me` is asked for only when the
-    /// directory is not sticky.
-    fn base_is_trusted(
-        mode: u32,
-        owner: u32,
-        me: impl FnOnce() -> io::Result<u32>,
-    ) -> io::Result<bool> {
-        if mode & STICKY != 0 {
-            return Ok(true);
-        }
-        Ok(owner == me()?)
+    /// Whether a base directory may hold the endpoint. It is trusted when it is sticky (no one else
+    /// can remove or rename entries we own), or when it is owned by `me` and not writable by group
+    /// or others (no one else can create or rename entries in it). `mode` is the full st_mode, and
+    /// only its permission and sticky bits are read.
+    fn base_is_trusted(mode: u32, owner: u32, me: u32) -> bool {
+        mode & STICKY != 0 || (owner == me && mode & 0o022 == 0)
     }
 
-    /// The temp directory is the base of the endpoint. Another user must not be able to remove or
-    /// replace the endpoint directory inside it, so it has to be sticky or ours (m-1).
-    fn check_temp_base() -> io::Result<()> {
-        let base = std::env::temp_dir();
-        // Followed on purpose: the temp dir may be reached through a link (macOS /tmp).
-        let meta = fs::metadata(&base)?;
-        if base_is_trusted(meta.mode(), meta.uid(), || probe_uid(&base))? {
+    /// Refuses a base directory that `base_is_trusted` does not accept. Called after
+    /// `ensure_private_dir`, which supplies `me` from the endpoint directory's probe. The base
+    /// itself is never probed, so nothing is written into a directory that may be untrusted.
+    fn check_base(base: &Path, me: u32) -> io::Result<()> {
+        // Followed on purpose: the base may be reached through a link (macOS /tmp).
+        let meta = fs::metadata(base)?;
+        if base_is_trusted(meta.mode(), meta.uid(), me) {
             return Ok(());
         }
         Err(refused(
-            &base,
-            "is neither sticky nor owned by the current user, so no socket is placed there",
+            base,
+            "must be sticky, or owned by the current user and not writable by group or others",
         ))
     }
 
@@ -209,6 +207,35 @@ mod unix {
                 io::ErrorKind::InvalidInput,
                 format!("{} has no directory", path.display()),
             )),
+        }
+    }
+
+    /// `UnixStream::connect`, retried when a signal interrupts it (n-6).
+    fn connect_once(path: &Path) -> io::Result<UnixStream> {
+        loop {
+            match UnixStream::connect(path) {
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                result => return result,
+            }
+        }
+    }
+
+    /// Whether the socket at `path` is stale, which means nothing listens on it. A refused connect
+    /// is checked once more after `STALE_RECHECK`, so an agent that is starting, or briefly busy,
+    /// is not taken for a dead one (m-5). This narrows the window; it does not close it (see
+    /// ARCHITECTURE.md §9).
+    fn is_stale(path: &Path) -> io::Result<bool> {
+        match connect_once(path) {
+            Ok(_) => Ok(false),
+            Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => {
+                std::thread::sleep(STALE_RECHECK);
+                match connect_once(path) {
+                    Ok(_) => Ok(false),
+                    Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => Ok(true),
+                    Err(e) => Err(e),
+                }
+            }
+            Err(e) => Err(e),
         }
     }
 
@@ -225,47 +252,10 @@ mod unix {
     pub struct Listener(UnixListener);
 
     impl Listener {
-        /// Binds the listening socket at `name`, which must sit in a private directory (created
-        /// here if missing) under a trusted temp dir. A stale socket is replaced: one that no
-        /// listener answers. A socket with a live listener makes this fail with `AddrInUse`, and
-        /// anything else at the path is an error, never removed. The socket file is made
-        /// owner-only.
+        /// Binds the listening socket at `name` in the temp dir, which must be trusted. The socket
+        /// must sit in a private directory (created here if missing). See `bind_in`.
         pub fn bind(name: &str) -> io::Result<Self> {
-            let path = Path::new(name);
-            check_temp_base()?;
-            ensure_private_dir(parent(path)?, true)?;
-            match fs::symlink_metadata(path) {
-                Ok(m) if m.file_type().is_socket() => {
-                    // Only a socket that refuses the connection is stale. The probe is accepted
-                    // by the live agent and closed at once.
-                    match UnixStream::connect(path) {
-                        Ok(_) => {
-                            return Err(io::Error::new(
-                                io::ErrorKind::AddrInUse,
-                                format!("{} is in use by a running agent", path.display()),
-                            ))
-                        }
-                        Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => {
-                            fs::remove_file(path)?
-                        }
-                        Err(e) => return Err(e),
-                    }
-                }
-                Ok(_) => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::AlreadyExists,
-                        format!(
-                            "{} exists and is not a socket; not removing it",
-                            path.display()
-                        ),
-                    ))
-                }
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                Err(e) => return Err(e),
-            }
-            let listener = UnixListener::bind(path)?;
-            fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
-            Ok(Listener(listener))
+            bind_in(&std::env::temp_dir(), name)
         }
 
         /// Accepts one client. Its writes give up after `WRITE_DEADLINE` (5 s per syscall).
@@ -276,13 +266,54 @@ mod unix {
         }
     }
 
-    /// Connects to the agent at `name`. Refused unless the socket's directory is private and the
-    /// temp dir is trusted, so a socket another user planted in a shared directory is never used.
-    pub fn connect(name: &str) -> io::Result<Box<dyn Stream>> {
+    /// Binds the listening socket at `name`, a path inside a private directory, whose base
+    /// `base` must be trusted (`check_base`). A stale socket is replaced: one whose connect is
+    /// refused on both probes (`is_stale`). A socket with a live listener makes this fail with
+    /// `AddrInUse`. Anything else at the path is an error, and is never removed. The socket file
+    /// is made owner-only.
+    fn bind_in(base: &Path, name: &str) -> io::Result<Listener> {
         let path = Path::new(name);
-        check_temp_base()?;
-        ensure_private_dir(parent(path)?, false)?;
-        let stream = UnixStream::connect(path)?;
+        let me = ensure_private_dir(parent(path)?, true)?;
+        check_base(base, me)?;
+        match fs::symlink_metadata(path) {
+            Ok(m) if m.file_type().is_socket() => {
+                if !is_stale(path)? {
+                    return Err(io::Error::new(
+                        io::ErrorKind::AddrInUse,
+                        format!("{} is in use by a running agent", path.display()),
+                    ));
+                }
+                fs::remove_file(path)?;
+            }
+            Ok(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    format!(
+                        "{} exists and is not a socket; not removing it",
+                        path.display()
+                    ),
+                ))
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+        let listener = UnixListener::bind(path)?;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+        Ok(Listener(listener))
+    }
+
+    /// Connects to the agent at `name` in the temp dir. See `connect_in`.
+    pub fn connect(name: &str) -> io::Result<Box<dyn Stream>> {
+        connect_in(&std::env::temp_dir(), name)
+    }
+
+    /// Connects to the agent at `name`. Refused unless the socket's directory is private and the
+    /// base `base` is trusted, so a socket another user planted in a shared directory is never used.
+    fn connect_in(base: &Path, name: &str) -> io::Result<Box<dyn Stream>> {
+        let path = Path::new(name);
+        let me = ensure_private_dir(parent(path)?, false)?;
+        check_base(base, me)?;
+        let stream = connect_once(path)?;
         stream.set_write_timeout(Some(WRITE_DEADLINE))?;
         Ok(Box::new(stream))
     }
@@ -696,13 +727,62 @@ mod unix {
             );
         }
 
-        /// m-1: a sticky base is trusted whoever owns it. Otherwise only the current uid is.
+        /// m-1 and M7: a base is trusted when it is sticky, or when it is ours and not writable by
+        /// group or others. A world-writable base is refused even when we own it, because another
+        /// user could rename our endpoint directory inside it.
         #[test]
-        fn the_temp_base_must_be_sticky_or_ours() {
-            assert!(!base_is_trusted(0o777, 1000, || Ok(0)).unwrap());
-            assert!(base_is_trusted(0o1777, 1000, || Ok(0)).unwrap());
-            assert!(base_is_trusted(0o777, 0, || Ok(0)).unwrap());
-            assert!(check_temp_base().is_ok());
+        fn a_base_is_trusted_only_when_sticky_or_ours_and_not_writable_by_others() {
+            const ME: u32 = 1001;
+            const OTHER: u32 = 0;
+            // Sticky: trusted whoever owns it, even when world-writable.
+            assert!(base_is_trusted(0o1777, OTHER, ME));
+            assert!(base_is_trusted(0o1777, ME, ME));
+            // Ours and not writable by group or others.
+            assert!(base_is_trusted(0o755, ME, ME));
+            assert!(base_is_trusted(0o700, ME, ME));
+            assert!(base_is_trusted(0o555, ME, ME));
+            // M7: ours, but writable by group or others.
+            assert!(!base_is_trusted(0o777, ME, ME));
+            assert!(!base_is_trusted(0o775, ME, ME));
+            assert!(!base_is_trusted(0o757, ME, ME));
+            assert!(!base_is_trusted(0o722, ME, ME));
+            // Not ours and not sticky.
+            assert!(!base_is_trusted(0o755, OTHER, ME));
+            assert!(!base_is_trusted(0o700, OTHER, ME));
+            // The file-type bits of st_mode do not matter.
+            assert!(base_is_trusted(0o040755, ME, ME));
+            assert!(!base_is_trusted(0o040777, ME, ME));
+        }
+
+        /// M7, end to end, as any user: a world-writable base that we own is refused by bind and by
+        /// connect, even though the endpoint directory inside it is private.
+        #[test]
+        fn a_world_writable_base_we_own_is_refused() {
+            let base = TestDir::new("m7-base");
+            fs::set_permissions(&base, Permissions::from_mode(0o777)).unwrap();
+            let name = socket_in(&base.join("ep"));
+            let err = bind_in(&base, &name)
+                .err()
+                .expect("bind used a world-writable base");
+            assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+            let ep = base.join("ep-live");
+            DirBuilder::new().mode(0o700).create(&ep).unwrap();
+            let live = socket_in(&ep);
+            let _listener = UnixListener::bind(&live).unwrap();
+            let err = connect_in(&base, &live)
+                .err()
+                .expect("connect used a world-writable base");
+            assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        }
+
+        /// The base is a parameter, so bind and connect can be tested against any base. A private
+        /// base we own is accepted, and the socket works.
+        #[test]
+        fn bind_and_connect_accept_a_private_base() {
+            let base = TestDir::new("ok-base");
+            let name = socket_in(&base.join("ep"));
+            let _listener = bind_in(&base, &name).unwrap();
+            assert!(connect_in(&base, &name).is_ok());
         }
 
         /// m-3: the hash is FNV-1a, a fixed function (vector: FNV-1a 64 of "a" is 0xaf63dc4c8601ec8c).
