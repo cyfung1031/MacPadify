@@ -91,7 +91,11 @@ Why one executable (decision record):
 - Modes are chosen by the command line (`crates/macpadify/src/main.rs`): no arguments starts
   the agent and opens settings, or focuses the window of an agent that is already running;
   `--background` (autostart), `--settings`, and the maintenance commands `--restore-windows`
-  and `--uninstall`, the portable app's uninstaller.
+  and `--uninstall`, the portable app's uninstaller. `--help` and `--version` print and exit.
+  The command line is parsed by `crates/macpadify/src/cli.rs` (a pure function, so every rule is
+  unit-tested): an invalid line is rejected before logging starts, and the error goes to
+  `logs/agent.log` and to the user (console, or a message box in the Windows release build,
+  which has no console), then the process exits with code 2.
 
 Single writer rule: **only the agent reads/writes the settings file.** The UI sends
 `SetSettings` and receives the validated result. There is no file watching.
