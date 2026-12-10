@@ -20,6 +20,10 @@ use serde::{Deserialize, Serialize};
 /// Protocol version spoken by this build. Exact match is required; there is no range negotiation.
 pub const PROTOCOL_VERSION: u32 = 2;
 
+/// `message_id` of the `AgentToUi::Error` the agent sends a settings window it drops because it
+/// did not answer `Activate` in time. The window exits on it (UI_DESIGN.md §7 "Frozen window").
+pub const ERR_SETTINGS_UNRESPONSIVE: &str = "err-settings-unresponsive";
+
 /// Requests from the settings UI to the agent.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -33,6 +37,11 @@ pub enum UiToAgent {
         /// (UI_DESIGN.md §7). Required: a `Hello` without it does not decode, so a peer that
         /// forgets the flag is refused rather than taken for a launcher.
         window: bool,
+    },
+    /// The settings window's answer to `AgentToUi::Activate`, sent after it has shown itself.
+    Activated {
+        /// The `token` of the `Activate` this answers.
+        token: u64,
     },
     /// Replace settings. Agent validates, persists, applies, replies `SettingsApplied`.
     SetSettings {
@@ -148,8 +157,13 @@ pub enum AgentToUi {
         /// Technical detail for logs and diagnostics. Not shown to users verbatim.
         detail: String,
     },
-    /// Bring the window to the front (another launch asked for settings).
-    Activate,
+    /// Bring the window to the front (another launch asked for settings). The window answers
+    /// with `UiToAgent::Activated` carrying the same `token`, from its UI thread, once it has
+    /// shown itself. The agent drops a window that does not answer in time.
+    Activate {
+        /// Correlation id for this request; the agent ignores answers with any other value.
+        token: u64,
+    },
 }
 
 /// Full agent state, sent once in `AgentToUi::Welcome`.

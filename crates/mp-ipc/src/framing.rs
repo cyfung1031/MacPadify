@@ -349,6 +349,7 @@ mod tests {
                 protocol: PROTOCOL_VERSION,
                 window: true,
             },
+            UiToAgent::Activated { token: 42 },
             UiToAgent::SetSettings {
                 settings: Box::new(settings),
                 seq: Some(42),
@@ -437,7 +438,7 @@ mod tests {
                 message_id: "err-protocol-mismatch".into(),
                 detail: "agent 1, ui 2".into(),
             },
-            AgentToUi::Activate,
+            AgentToUi::Activate { token: 42 },
         ]
     }
 
@@ -985,6 +986,7 @@ mod tests {
     fn every_ui_to_agent_tag_is_pinned() {
         let expected = [
             ("hello", "Hello"),
+            ("activated", "Activated"),
             ("set_settings", "SetSettings"),
             ("subscribe_frames", "SubscribeFrames"),
             ("subscribe_gestures", "SubscribeGestures"),
@@ -1065,6 +1067,18 @@ mod tests {
                 protocol: 2,
                 window: false
             }
+        );
+    }
+
+    #[test]
+    fn activate_and_activated_wire_shapes_are_stable() {
+        assert_eq!(
+            serde_json::to_value(AgentToUi::Activate { token: 7 }).unwrap(),
+            json!({"type": "activate", "token": 7})
+        );
+        assert_eq!(
+            serde_json::to_value(UiToAgent::Activated { token: 7 }).unwrap(),
+            json!({"type": "activated", "token": 7})
         );
     }
 

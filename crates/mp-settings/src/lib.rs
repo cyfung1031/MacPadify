@@ -4,7 +4,6 @@
 mod edit_gate;
 mod ipc_client;
 mod previews;
-mod stall;
 mod vm;
 
 use std::cell::RefCell;
@@ -37,6 +36,8 @@ struct State {
     /// The connection the agent's settings were loaded on (`Welcome`); `NO_LINK` when none. An
     /// edit is sent only while the live link is this same connection.
     loaded_on: u64,
+    /// Sends to the agent; set once the IPC client is started. `Activate` is answered through it.
+    to_agent: Option<Sender<UiToAgent>>,
     warnings: Vec<Warning>,
     devices: Vec<mp_core::DeviceInfo>,
     /// Bound once to the Bridge and updated in place (no new model per frame).
@@ -81,7 +82,11 @@ fn run_window() -> Result<(), slint::PlatformError> {
             }
         });
     });
-    STATE.with(|s| s.borrow_mut().link = link);
+    STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        s.link = link;
+        s.to_agent = Some(tx.clone());
+    });
 
     {
         let tx = tx.clone();
@@ -171,24 +176,6 @@ fn run_window() -> Result<(), slint::PlatformError> {
     bridge.on_set_device(|i| log::info!("device {i} selected; per-device overrides are [P5]"));
     bridge.on_start_agent(start_agent);
 
-    // Frozen-window guard (UI_DESIGN.md §7): the Slint timer bumps a tick counter on the UI thread,
-    // and the watchdog ends the process once the counter stops moving for several checks. The timer
-    // lives until `ui.run()` returns, so it is held in a local here.
-    let heartbeat = Arc::new(AtomicU64::new(0));
-    let _heartbeat_timer = {
-        let beat = heartbeat.clone();
-        let timer = slint::Timer::default();
-        timer.start(
-            slint::TimerMode::Repeated,
-            std::time::Duration::from_secs(1),
-            move || {
-                beat.fetch_add(1, Ordering::Relaxed);
-            },
-        );
-        timer
-    };
-    stall::end_when_ui_stalls(heartbeat);
-
     ui.run()
 }
 
@@ -197,6 +184,11 @@ fn run_window() -> Result<(), slint::PlatformError> {
 /// front, so this process only exits (UI_DESIGN.md §7).
 fn quits_on_agent_error(message_id: &str) -> bool {
     message_id == SETTINGS_OPEN_ERROR
+}
+
+/// The answer to `AgentToUi::Activate`. The agent matches it by `token`.
+fn activated_reply(token: u64) -> UiToAgent {
+    UiToAgent::Activated { token }
 }
 
 thread_local! {
@@ -340,9 +332,14 @@ fn on_incoming(ui: &AppWindow, st: &mut State, incoming: Incoming) {
                     b.set_status_text(format!("{message_id}: {detail}").into());
                 }
             }
-            AgentToUi::Activate => {
+            AgentToUi::Activate { token } => {
                 // TODO [P3]: restore if minimised and SetForegroundWindow (winit `focus_window`).
+                // This runs on the UI thread, so a frozen window never gets here and the agent drops
+                // it (UI_DESIGN.md §7 "Frozen window"). The reply goes out only after the show.
                 let _ = ui.window().show();
+                if let Some(tx) = &st.to_agent {
+                    let _ = tx.send(activated_reply(token));
+                }
             }
         },
     }
@@ -528,6 +525,11 @@ mod tests {
 
         assert!(!ok);
         assert!(sent.is_empty());
+    }
+
+    #[test]
+    fn the_window_answers_activate_with_the_same_token() {
+        assert_eq!(activated_reply(9), UiToAgent::Activated { token: 9 });
     }
 
     #[test]

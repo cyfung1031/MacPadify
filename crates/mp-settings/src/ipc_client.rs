@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crossbeam_channel::{unbounded, Receiver, Sender};
+use mp_ipc::protocol::ERR_SETTINGS_UNRESPONSIVE;
 use mp_ipc::{
     read_loop, write_message, AgentToUi, UiToAgent, Watchdog, HANDSHAKE_DEADLINE, PROTOCOL_VERSION,
 };
@@ -12,6 +13,12 @@ use mp_platform::ipc::{connect, endpoint_name, Stream};
 
 /// Value of the link while no connection is open. Connections are numbered from 1.
 pub const NO_LINK: u64 = 0;
+
+/// Whether an agent message ends this window. The agent drops a window that did not answer
+/// `Activate` and sends `ERR_SETTINGS_UNRESPONSIVE` first (UI_DESIGN.md §7 "Frozen window").
+pub fn ends_the_window(msg: &AgentToUi) -> bool {
+    matches!(msg, AgentToUi::Error { message_id, .. } if message_id == ERR_SETTINGS_UNRESPONSIVE)
+}
 
 // Wraps `AgentToUi` unboxed: frames arrive per frame and boxing would allocate on every one.
 #[allow(clippy::large_enum_variant)]
@@ -142,6 +149,13 @@ fn session(
     let reason = read_loop::<AgentToUi>(
         &mut reader,
         |msg| {
+            if ends_the_window(&msg) {
+                // Exit here on the IPC thread: the UI thread may be the frozen one. The log is
+                // flushed first, because `process::exit` skips the normal shutdown.
+                log::error!("the agent dropped this settings window as unresponsive; exiting");
+                log::logger().flush();
+                std::process::exit(3);
+            }
             on_incoming(Incoming::Message(msg));
             true
         },
@@ -159,6 +173,17 @@ fn session(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_agents_unresponsive_error_ends_the_window() {
+        let error = |id: &str| AgentToUi::Error {
+            message_id: id.into(),
+            detail: String::new(),
+        };
+        assert!(ends_the_window(&error(ERR_SETTINGS_UNRESPONSIVE)));
+        assert!(!ends_the_window(&error("err-settings-open")));
+        assert!(!ends_the_window(&AgentToUi::Activate { token: 1 }));
+    }
 
     #[test]
     fn messages_queued_while_offline_are_discarded_and_later_ones_kept() {

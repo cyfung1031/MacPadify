@@ -372,6 +372,11 @@ shows a warning (`warn-settings-unreadable` or `warn-settings-unwritable`). Bad 
   `Hello` with `err-protocol-mismatch` and never sees the `Quit`, so the command cannot stop it
   and reports "the running MacPadify agent did not quit" after 5 s. Quit the old agent first
   (tray menu, or end the task), then run the maintenance command.
+- **Window liveness messages** (protocol 2, unreleased, so no bump). `AgentToUi::Activate` carries
+  `token: u64`; the settings window answers `UiToAgent::Activated { token }` from its UI thread.
+  The agent drops a window that does not answer within 3 s, sending it
+  `AgentToUi::Error { message_id: "err-settings-unresponsive" }` first; that window exits the
+  process (UI_DESIGN.md §7 "Frozen window"). The check runs only on a user's Open Settings request.
 - `.mprec` header carries its own format version.
 
 ---

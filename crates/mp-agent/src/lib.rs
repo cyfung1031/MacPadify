@@ -1,6 +1,7 @@
 //! Agent mode of `macpadify.exe` — ARCHITECTURE.md §2. Entry points are called by
 //! `crates/macpadify/src/main.rs`, which parses the command line.
 
+mod activate;
 mod app;
 mod engine_thread;
 mod ipc_server;

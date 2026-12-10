@@ -169,16 +169,24 @@ The UI never computes conflicts itself; it renders `warnings` returned by the ag
   connection is never sent on a replacement connection before that connection's own `Welcome`.
 - **Reconnect.** Messages queued while the agent was away are discarded, not re-sent (`ipc_client.rs`).
   After a reconnect the window shows the agent's `Welcome` state; it never replays old edits.
-- **Frozen window** (UI thread hung, connection alive). The Slint timer bumps a tick counter every
-  second (`stall.rs`). The IPC reader is a separate thread, so a frozen window keeps its connection
-  open, and the agent would send every tray click to it: Settings could never reopen. A watchdog
-  thread checks the counter once a second. It counts consecutive checks on which the counter did
-  not move (`next_missed`), and ends the process at `UI_STALL_CHECKS` (10), about ten seconds.
-  The count uses only checks the watchdog ran and never reads a clock, so a laptop sleep or
-  hibernate is at most one unchanged check, and the counter moving again resets it. Exiting closes
-  the connection, so the agent sees `ClientGone` and frees its window slot, and the next click
-  starts a fresh window. The process never reconnects, because it is gone. The decision is covered
-  by tests (`stalled`, `next_missed`, and a sleep-gap case).
+- **Frozen window** (UI thread hung, connection alive). A window whose UI thread hangs keeps its
+  IPC connection open, so the agent would send every tray click to it and Settings could never
+  reopen. The agent therefore checks liveness on demand, and only when the user asks for Settings
+  while a window is connected (`activate.rs`):
+  1. The agent sends `Activate { token }` and waits `ACTIVATE_WAIT` (3 s).
+  2. The window answers from its UI thread, after it has shown itself, with
+     `Activated { token }`. A frozen UI cannot answer, and the IPC thread never answers for it.
+  3. An answer with the awaited token ends the wait; nothing else happens. A stale token, an answer
+     from another client, or a second click while waiting changes nothing.
+  4. If the deadline passes with no answer, the agent sends `Error` `err-settings-unresponsive`,
+     removes the client (its connection closes after that error), and starts one fresh window.
+     The old window's IPC thread sees the error and exits the process after flushing the log, so
+     it never reconnects and the next click always has a live window to reach.
+  There is no timer or check while nothing is asked, so a window busy in a modal move or size
+  loop (Windows keeps the UI loop busy and timers stop) is not disturbed unless the user clicks
+  Open Settings during that loop. A click made during such a loop is answered when the loop ends,
+  and a loop longer than 3 s replaces the window. The decision is the pure `ActivateWait`
+  (tested: answered, unanswered, stale token, foreign answer, second click, disconnect).
 - **Offline** (agent not running): banner "MacPadify isn't running — Start", all settings controls
   disabled and the last loaded values shown.
 
