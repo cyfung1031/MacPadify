@@ -26,7 +26,7 @@ cargo run -p mp-replay -- run fixtures/three_finger_drag_basic.mprec
 Lifecycle checks that run on macOS with the mock (no Windows needed):
 - a second `macpadify --mock --background` exits 0 while the first keeps running;
 - `macpadify --uninstall` makes the running agent quit cleanly (log shows `ReleaseAll`, then
-  restore and tray removal) and exits 0;
+  restore and tray removal) and exits 0 (exits 1 with a message when the restore fails);
 - with a `MacPadifyData` folder next to the binary, `settings.toml` and `logs/` land there.
 
 ## 6. Release checks (Windows CI, P6)

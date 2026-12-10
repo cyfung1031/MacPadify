@@ -12,6 +12,11 @@ thiserror.workspace = true
 log.workspace = true
 crossbeam-channel.workspace = true
 
+[features]
+# Failure injection, call logs and the state handle of the touchpad mock. Only test crates
+# enable it (mp-agent's dev-dependencies), so a normal build carries none of it.
+test-support = []
+
 [dev-dependencies]
 mp-ipc.workspace = true
 
