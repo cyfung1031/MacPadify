@@ -228,6 +228,9 @@ pub fn warning_text(message_id: &str) -> &'static str {
         }
         "warn-pages-two-fingers-drag" => "Set to two fingers because Three finger drag uses three.",
         "warn-pages-conflict-desktops" => "Three-finger horizontal swipes switch desktops.",
+        "warn-binding-shadowed" => {
+            "Another gesture uses this finger count and direction, so this action never runs."
+        }
         "warn-settings-reset" => "Settings file was unreadable and has been reset.",
         "warn-settings-unreadable" => "Settings file can't be read. Using default settings.",
         "warn-settings-newer" => "Settings were saved by a newer MacPadify. Using default settings; the file is unchanged.",
@@ -429,6 +432,16 @@ mod tests {
             MAIN_BINDINGS.len() + EXTRA_BINDINGS.len(),
             24,
             "one row per Bindings field"
+        );
+    }
+
+    #[test]
+    fn shadowed_binding_warning_has_text() {
+        // mp-config emits this id for a binding that a gesture setting hides; without an arm the
+        // settings window shows an empty note.
+        assert_eq!(
+            warning_text("warn-binding-shadowed"),
+            "Another gesture uses this finger count and direction, so this action never runs."
         );
     }
 

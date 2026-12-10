@@ -153,8 +153,8 @@ swipe_min_distance_mm 3‥50, swipe_direction_ratio 1‥5, edge_zone_mm 1‥20, 
 
 ## 9. Conflict resolution and clamping (implemented in `mp-config::validate::normalize`)
 
-Applied after every load and every edit; each forced change returns a `Warning` the UI shows
-inline under the affected row (never a modal). Values that parse are clamped, never rejected
+Applied after every load and every edit; each forced change, and each shadowed binding (rule 2b),
+returns a `Warning` the UI shows inline under the affected row (never a modal). Values that parse are clamped, never rejected
 (a parseable but disallowed enum value, such as drag button `x1`, maps to an allowed one). A
 value of the wrong type or an unknown enum spelling is a parse failure: the file is treated as
 corrupt (§10), not clamped. Device
@@ -167,6 +167,12 @@ binding key is dropped from its rule, not the whole rule (both logged only).
 2. Two gestures may not claim the same (fingers, direction). The only possible clash is
    3-finger horizontal: `swipe_between_desktops = three` wins and `swipe_between_pages` falls
    back to `two_finger_scroll`. (Mission Control = up and App Exposé = down never collide.)
+   2b. A swipe binding (`bindings.swipe_{left,right}_{three,four}`, `swipe_{up,down}_{three,four}`)
+   whose (fingers, direction) a gesture setting claims never runs: the mapper tries desktops, then
+   three-finger pages, then Mission Control (up) and App Exposé (down), and only then the binding.
+   The binding is kept, not cleared, and gets `warn-binding-shadowed` under its row. A binding
+   that is `none` shadows nothing and is not reported. Example: `mission_control = four` with
+   `swipe_up_four = <an action>` gives the warning.
 3. `manage_windows_gestures = true` ⇒ the system plan turns Windows 3-/4-finger swipes and taps
    off whenever MacPadify owns those finger counts (see `WINDOWS_INTEGRATION.md` §5).
 4. `scroll_engine = macpadify` ⇒ Windows pan is turned off (else double scrolling) and
