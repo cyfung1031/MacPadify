@@ -20,7 +20,7 @@ pub use unix::{connect, endpoint_name, Listener};
 
 #[cfg(unix)]
 mod unix {
-    use std::fs::{self, DirBuilder, OpenOptions};
+    use std::fs::{self, DirBuilder, Metadata, OpenOptions};
     use std::io;
     use std::os::unix::fs::{
         DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt,
@@ -35,9 +35,16 @@ mod unix {
     /// Socket file name inside the per-user endpoint directory.
     const SOCKET_FILE: &str = "macpadify.sock";
 
-    /// How long one write to the peer may block. A peer that stops reading would otherwise hold
-    /// its writer thread in `write` forever. Once that write fails, the writer shuts the stream
-    /// down, which also ends the reader and frees the client slot (ARCHITECTURE.md §8).
+    /// Longest sanitized user name kept in the directory name (see `user_component`).
+    const USER_MAX: usize = 32;
+
+    /// The sticky bit: in a sticky directory only an entry's owner may remove or rename it.
+    const STICKY: u32 = 0o1000;
+
+    /// How long one write syscall to the peer may block. A peer that accepts nothing is cut off
+    /// after this long. The deadline applies per syscall, so a peer that takes a few bytes and
+    /// then stalls can hold one message for up to about twice this. A writer that gives up shuts
+    /// its stream down, which also ends the reader and frees the client slot (ARCHITECTURE.md §8).
     const WRITE_DEADLINE: Duration = Duration::from_secs(5);
 
     /// Endpoint of the agent for this user: `<temp dir>/macpadify-<user>/macpadify.sock`.
@@ -53,12 +60,20 @@ mod unix {
             .into_owned()
     }
 
-    /// `USER` as a path component: at most 32 characters of `[A-Za-z0-9_-]`, anything else
-    /// replaced by `_`, so it cannot add separators or `..`. Unset or empty means `default`.
+    /// `USER` as a path component. Rules:
+    /// - unset or empty: `default`;
+    /// - each character outside `[A-Za-z0-9_-]` becomes `_`, and only the first 32 characters
+    ///   are kept;
+    /// - if that changed the name, `-` and a stable hash of the raw name are appended, so two
+    ///   different raw names never share a directory.
     fn user_component(user: Option<&str>) -> String {
-        let user = user.filter(|u| !u.is_empty()).unwrap_or("default");
-        user.chars()
-            .take(32)
+        let raw = match user {
+            Some(u) if !u.is_empty() => u,
+            _ => return "default".to_owned(),
+        };
+        let mut clean: String = raw
+            .chars()
+            .take(USER_MAX)
             .map(|c| {
                 if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
                     c
@@ -66,18 +81,36 @@ mod unix {
                     '_'
                 }
             })
-            .collect()
+            .collect();
+        if clean != raw {
+            clean = format!("{clean}-{}", short_hash(raw));
+        }
+        clean
     }
 
-    /// Checks that `dir` is a private directory of the current user, and creates it (mode 0700)
-    /// when `create` is set. It is refused unless it is a real directory (not a symlink), has mode
-    /// 0700, and is owned by the user running this process.
-    ///
-    /// Ownership is measured, not assumed: a probe file is created in `dir`, and its owner (the
-    /// effective uid) must equal the directory's owner. Creating the probe also fails in a
-    /// directory the user cannot write. The check needs no `unsafe` (std has no `geteuid`, and
-    /// `unsafe` is confined to `windows/`, ARCHITECTURE.md §3).
-    fn ensure_private_dir(dir: &Path, create: bool) -> io::Result<()> {
+    /// FNV-1a (64-bit), low 32 bits as 8 hex digits. The function is fixed, so a user's directory
+    /// name does not change between builds (`DefaultHasher` makes no such promise).
+    fn short_hash(s: &str) -> String {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for b in s.bytes() {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        format!("{:08x}", h as u32)
+    }
+
+    /// The error for a path that is not safe to use, naming the path and the reason.
+    fn refused(path: &Path, why: &str) -> io::Error {
+        io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("refusing to use {}: {why}", path.display()),
+        )
+    }
+
+    /// Shape of a private directory: creates it with mode 0700 when `create` is set, then requires
+    /// a real directory (not a symlink, which is not followed) with exactly mode 0700. The whole
+    /// mode is compared, so setuid, setgid and sticky bits are refused too.
+    fn private_dir_shape(dir: &Path, create: bool) -> io::Result<Metadata> {
         if create {
             match DirBuilder::new().mode(0o700).create(dir) {
                 Ok(()) => {}
@@ -85,12 +118,19 @@ mod unix {
                 Err(e) => return Err(e),
             }
         }
-        // `symlink_metadata` does not follow a link, so a symlink in place of the directory is
-        // refused rather than used.
         let meta = fs::symlink_metadata(dir)?;
-        if !meta.is_dir() || (meta.mode() & 0o777) != 0o700 {
-            return Err(refused(dir, "must be a directory with mode 0700"));
+        if !meta.is_dir() || (meta.mode() & 0o7777) != 0o700 {
+            return Err(refused(
+                dir,
+                "must be a real directory (not a symlink) with mode 0700",
+            ));
         }
+        Ok(meta)
+    }
+
+    /// The uid this process creates files as: the owner of a probe file made in `dir`. Making the
+    /// probe also proves that the process can write there. std has no `geteuid`, so this stands in.
+    fn probe_uid(dir: &Path) -> io::Result<u32> {
         static PROBES: AtomicU64 = AtomicU64::new(0);
         let probe = dir.join(format!(
             ".probe-{}-{}",
@@ -105,17 +145,60 @@ mod unix {
         let owner = file.metadata();
         drop(file);
         let _ = fs::remove_file(&probe);
-        if owner?.uid() != meta.uid() {
-            return Err(refused(dir, "is not owned by the current user"));
-        }
-        Ok(())
+        Ok(owner?.uid())
     }
 
-    fn refused(dir: &Path, why: &str) -> io::Error {
-        io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            format!("refusing to use {}: it {why}", dir.display()),
-        )
+    /// Owner check: `dir` must be owned by `me`, the current uid. It is a separate function so the
+    /// wrong-uid case can be tested without root.
+    fn check_owner(dir: &Path, meta: &Metadata, me: u32) -> io::Result<()> {
+        if meta.uid() == me {
+            return Ok(());
+        }
+        Err(refused(
+            dir,
+            &format!(
+                "is not owned by the current user (owner uid {}, current uid {me})",
+                meta.uid()
+            ),
+        ))
+    }
+
+    /// Checks that `dir` is a private directory of the current user: see `private_dir_shape` and
+    /// `check_owner`. Creates it when `create` is set.
+    fn ensure_private_dir(dir: &Path, create: bool) -> io::Result<()> {
+        let meta = private_dir_shape(dir, create)?;
+        let me = probe_uid(dir)
+            .map_err(|e| refused(dir, &format!("cannot be written by the current user ({e})")))?;
+        check_owner(dir, &meta, me)
+    }
+
+    /// Whether a base directory may hold the endpoint: it is trusted when sticky (others cannot
+    /// remove or replace entries the owner made) or owned by `me`. `me` is asked for only when the
+    /// directory is not sticky.
+    fn base_is_trusted(
+        mode: u32,
+        owner: u32,
+        me: impl FnOnce() -> io::Result<u32>,
+    ) -> io::Result<bool> {
+        if mode & STICKY != 0 {
+            return Ok(true);
+        }
+        Ok(owner == me()?)
+    }
+
+    /// The temp directory is the base of the endpoint. Another user must not be able to remove or
+    /// replace the endpoint directory inside it, so it has to be sticky or ours (m-1).
+    fn check_temp_base() -> io::Result<()> {
+        let base = std::env::temp_dir();
+        // Followed on purpose: the temp dir may be reached through a link (macOS /tmp).
+        let meta = fs::metadata(&base)?;
+        if base_is_trusted(meta.mode(), meta.uid(), || probe_uid(&base))? {
+            return Ok(());
+        }
+        Err(refused(
+            &base,
+            "is neither sticky nor owned by the current user, so no socket is placed there",
+        ))
     }
 
     /// The directory a socket path lives in. A bare name has none, and is refused.
@@ -143,13 +226,31 @@ mod unix {
 
     impl Listener {
         /// Binds the listening socket at `name`, which must sit in a private directory (created
-        /// here if missing). A stale socket left by an earlier run is replaced. Anything else at
-        /// that path is an error and is not removed. The socket file is made owner-only.
+        /// here if missing) under a trusted temp dir. A stale socket is replaced: one that no
+        /// listener answers. A socket with a live listener makes this fail with `AddrInUse`, and
+        /// anything else at the path is an error, never removed. The socket file is made
+        /// owner-only.
         pub fn bind(name: &str) -> io::Result<Self> {
             let path = Path::new(name);
+            check_temp_base()?;
             ensure_private_dir(parent(path)?, true)?;
             match fs::symlink_metadata(path) {
-                Ok(m) if m.file_type().is_socket() => fs::remove_file(path)?,
+                Ok(m) if m.file_type().is_socket() => {
+                    // Only a socket that refuses the connection is stale. The probe is accepted
+                    // by the live agent and closed at once.
+                    match UnixStream::connect(path) {
+                        Ok(_) => {
+                            return Err(io::Error::new(
+                                io::ErrorKind::AddrInUse,
+                                format!("{} is in use by a running agent", path.display()),
+                            ))
+                        }
+                        Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => {
+                            fs::remove_file(path)?
+                        }
+                        Err(e) => return Err(e),
+                    }
+                }
                 Ok(_) => {
                     return Err(io::Error::new(
                         io::ErrorKind::AlreadyExists,
@@ -167,7 +268,7 @@ mod unix {
             Ok(Listener(listener))
         }
 
-        /// Accepts one client. Its writes give up after `WRITE_DEADLINE` (5 s).
+        /// Accepts one client. Its writes give up after `WRITE_DEADLINE` (5 s per syscall).
         pub fn accept(&self) -> io::Result<Box<dyn Stream>> {
             let (stream, _) = self.0.accept()?;
             stream.set_write_timeout(Some(WRITE_DEADLINE))?;
@@ -175,301 +276,439 @@ mod unix {
         }
     }
 
-    /// Connects to the agent at `name`. Refused unless the socket's directory is private, so a
-    /// socket that another user planted in a shared directory is never used.
+    /// Connects to the agent at `name`. Refused unless the socket's directory is private and the
+    /// temp dir is trusted, so a socket another user planted in a shared directory is never used.
     pub fn connect(name: &str) -> io::Result<Box<dyn Stream>> {
-        ensure_private_dir(parent(Path::new(name))?, false)?;
-        let stream = UnixStream::connect(name)?;
+        let path = Path::new(name);
+        check_temp_base()?;
+        ensure_private_dir(parent(path)?, false)?;
+        let stream = UnixStream::connect(path)?;
         stream.set_write_timeout(Some(WRITE_DEADLINE))?;
         Ok(Box::new(stream))
     }
-}
 
-#[cfg(all(test, unix))]
-mod tests {
-    use std::fs::{self, DirBuilder, Permissions};
-    use std::io::{self, Write};
-    use std::os::unix::fs::{symlink, DirBuilderExt, PermissionsExt};
-    use std::os::unix::net::UnixListener;
-    use std::path::{Path, PathBuf};
-    use std::sync::mpsc;
-    use std::time::Duration;
+    #[cfg(test)]
+    mod tests {
+        use std::fs::{self, DirBuilder, Permissions};
+        use std::io::{self, Write};
+        use std::ops::Deref;
+        use std::os::unix::fs::{symlink, DirBuilderExt, MetadataExt, PermissionsExt};
+        use std::os::unix::net::UnixListener;
+        use std::path::{Path, PathBuf};
+        use std::sync::mpsc;
+        use std::time::{Duration, Instant};
 
-    use super::*;
-    use mp_ipc::{
-        read_loop, read_message, write_message, Reason, UiToAgent, Watchdog, PROTOCOL_VERSION,
-    };
+        use super::*;
+        use mp_ipc::{
+            read_loop, read_message, write_message, Reason, UiToAgent, Watchdog, PROTOCOL_VERSION,
+        };
 
-    /// A fresh directory for one test, created with mode 0700 like the endpoint directory.
-    fn private_dir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("mp-ipc-{tag}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        DirBuilder::new().mode(0o700).create(&dir).unwrap();
-        dir
-    }
+        /// A fresh directory for one test, created with mode 0700 like the endpoint directory. It is
+        /// removed on drop, also when the test panics.
+        struct TestDir(PathBuf);
 
-    fn socket_in(dir: &Path) -> String {
-        dir.join("s.sock").to_string_lossy().into_owned()
-    }
-
-    #[test]
-    fn unix_socket_roundtrip() {
-        let dir = private_dir("roundtrip");
-        let name = socket_in(&dir);
-        let listener = Listener::bind(&name).unwrap();
-        let server = std::thread::spawn(move || {
-            let mut s = listener.accept().unwrap();
-            read_message::<UiToAgent>(&mut s).unwrap()
-        });
-        let mut c = connect(&name).unwrap();
-        write_message(
-            &mut c,
-            &UiToAgent::Hello {
-                protocol: PROTOCOL_VERSION,
-            },
-        )
-        .unwrap();
-        assert_eq!(
-            server.join().unwrap(),
-            Some(UiToAgent::Hello {
-                protocol: PROTOCOL_VERSION
-            })
-        );
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    /// Review IPC-04 on a live socket: a client that connects and sends nothing is cut off by the
-    /// handshake watchdog, whose `shutdown` unblocks the server's blocking read.
-    #[test]
-    fn handshake_watchdog_unblocks_a_silent_connection() {
-        use std::time::Instant;
-
-        let dir = private_dir("wd");
-        let name = socket_in(&dir);
-        let listener = Listener::bind(&name).unwrap();
-        let server = std::thread::spawn(move || {
-            let mut s = listener.accept().unwrap();
-            let shutter = s.try_clone_box().unwrap();
-            let start = Instant::now();
-            let watchdog = Watchdog::arm(Duration::from_millis(100), move || {
-                let _ = shutter.shutdown();
-            })
-            .unwrap();
-            let mut got = 0;
-            let reason = read_loop::<UiToAgent>(
-                &mut s,
-                |_| {
-                    got += 1;
-                    true
-                },
-                || watchdog.disarm(),
-                |_, _| {},
-            );
-            (reason, got, start.elapsed())
-        });
-        // Connected, silent, and kept open well past the deadline.
-        let c = connect(&name).unwrap();
-        let (reason, got, took) = server.join().unwrap();
-        drop(c);
-        assert_eq!(reason, Reason::Closed, "shutdown reads as a closed stream");
-        assert_eq!(got, 0);
-        assert!(took >= Duration::from_millis(100), "{took:?}");
-        assert!(took < Duration::from_secs(5), "{took:?}");
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    /// A client that completes the handshake in time keeps its connection past the deadline.
-    #[test]
-    fn handshake_watchdog_is_disarmed_by_a_valid_hello() {
-        let dir = private_dir("wd2");
-        let name = socket_in(&dir);
-        let listener = Listener::bind(&name).unwrap();
-        let server = std::thread::spawn(move || {
-            let mut s = listener.accept().unwrap();
-            let shutter = s.try_clone_box().unwrap();
-            let watchdog = Watchdog::arm(Duration::from_millis(50), move || {
-                let _ = shutter.shutdown();
-            })
-            .unwrap();
-            let mut got = Vec::new();
-            let reason = read_loop::<UiToAgent>(
-                &mut s,
-                |m| {
-                    got.push(m);
-                    true
-                },
-                || watchdog.disarm(),
-                |_, _| {},
-            );
-            (reason, got)
-        });
-        let mut c = connect(&name).unwrap();
-        write_message(
-            &mut c,
-            &UiToAgent::Hello {
-                protocol: PROTOCOL_VERSION,
-            },
-        )
-        .unwrap();
-        std::thread::sleep(Duration::from_millis(200));
-        write_message(&mut c, &UiToAgent::SetPaused { paused: true }).unwrap();
-        drop(c);
-        let (reason, got) = server.join().unwrap();
-        assert_eq!(reason, Reason::Closed);
-        assert_eq!(
-            got.len(),
-            2,
-            "the message after the deadline still arrived: {got:?}"
-        );
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    /// F8: the endpoint directory must be private. A socket that others can reach or replace is
-    /// refused, on both ends.
-    #[test]
-    fn bind_refuses_a_directory_others_can_write() {
-        let dir = private_dir("open");
-        fs::set_permissions(&dir, Permissions::from_mode(0o777)).unwrap();
-        let name = socket_in(&dir);
-        assert!(Listener::bind(&name).is_err());
-        assert!(!Path::new(&name).exists());
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    /// F8: `bind` replaces a stale socket, but never removes some other kind of file (a symlink
-    /// here would otherwise be unlinked, and its target is a file this user does not own).
-    #[test]
-    fn bind_never_removes_a_non_socket_at_the_socket_path() {
-        let dir = private_dir("symlink");
-        let victim = dir.join("victim.txt");
-        fs::write(&victim, b"keep").unwrap();
-        let name = socket_in(&dir);
-        symlink(&victim, &name).unwrap();
-        assert!(Listener::bind(&name).is_err(), "bind must refuse");
-        assert_eq!(fs::read(&victim).unwrap(), b"keep");
-        assert!(
-            fs::symlink_metadata(&name).is_ok(),
-            "the link is left alone"
-        );
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn a_stale_socket_from_an_earlier_run_is_replaced() {
-        let dir = private_dir("stale");
-        let name = socket_in(&dir);
-        // Dropping a std listener leaves the socket file behind, as a crash would.
-        drop(UnixListener::bind(&name).unwrap());
-        assert!(Listener::bind(&name).is_ok());
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    /// F8: the socket file itself is owner-only, not whatever the umask allows.
-    #[test]
-    fn the_listening_socket_is_owner_only() {
-        let dir = private_dir("mode");
-        let name = socket_in(&dir);
-        let _listener = Listener::bind(&name).unwrap();
-        let mode = fs::metadata(&name).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600);
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    /// F8, the squatting attack: another local user pre-creates a socket where the UI will connect.
-    /// The client must refuse it because the directory is not private.
-    #[test]
-    fn connect_refuses_a_socket_squatted_in_a_shared_directory() {
-        let dir = private_dir("squat");
-        fs::set_permissions(&dir, Permissions::from_mode(0o777)).unwrap();
-        let name = socket_in(&dir);
-        let _squatter = UnixListener::bind(&name).unwrap();
-        assert!(
-            connect(&name).is_err(),
-            "connected to a socket in a directory others can write"
-        );
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    /// F8: a directory owned by another user is refused by both ends, even with mode 0700. Needs
-    /// root to hand the directory to another uid; without it the test is skipped.
-    #[test]
-    fn a_directory_owned_by_another_user_is_refused() {
-        let dir = private_dir("owner");
-        if let Err(e) = std::os::unix::fs::chown(&dir, Some(65534), None) {
-            eprintln!("skipped: handing the directory to another uid needs root ({e})");
-            let _ = fs::remove_dir_all(&dir);
-            return;
+        impl TestDir {
+            fn new(tag: &str) -> Self {
+                let dir = std::env::temp_dir().join(format!("mp-ipc-{tag}-{}", std::process::id()));
+                let _ = fs::remove_dir_all(&dir);
+                DirBuilder::new().mode(0o700).create(&dir).unwrap();
+                TestDir(dir)
+            }
         }
-        let name = socket_in(&dir);
-        let _squatter = UnixListener::bind(&name).unwrap();
-        assert!(
-            connect(&name).is_err(),
-            "connected through a directory someone else owns"
-        );
-        assert!(
-            Listener::bind(&name).is_err(),
-            "bound in a directory someone else owns"
-        );
-        let _ = fs::remove_dir_all(&dir);
-    }
 
-    /// F8: `USER` is input to the endpoint path; it must not move the socket out of its directory.
-    #[test]
-    fn the_user_name_cannot_move_the_endpoint_out_of_its_directory() {
-        let saved = std::env::var_os("USER");
-        std::env::set_var("USER", "../../etc");
-        let name = endpoint_name();
-        match saved {
-            Some(v) => std::env::set_var("USER", v),
-            None => std::env::remove_var("USER"),
+        impl Deref for TestDir {
+            type Target = Path;
+
+            fn deref(&self) -> &Path {
+                &self.0
+            }
         }
-        let path = Path::new(&name);
-        assert_eq!(
-            path.parent().and_then(Path::parent),
-            Some(std::env::temp_dir().as_path()),
-            "{name}"
-        );
-        let dir_name = path
-            .parent()
-            .unwrap()
-            .file_name()
-            .unwrap()
-            .to_string_lossy();
-        assert!(
-            dir_name.starts_with("macpadify-")
-                && dir_name
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'),
-            "{name}"
-        );
-    }
 
-    /// A peer that stops reading must not block our writer forever: the write fails at the
-    /// deadline, the writer ends, and the connection is shut down (which frees its reader too).
-    #[test]
-    fn a_peer_that_stops_reading_fails_our_writes() {
-        let dir = private_dir("stall");
-        let name = socket_in(&dir);
-        let listener = Listener::bind(&name).unwrap();
-        let _silent = connect(&name).unwrap();
-        let mut server = listener.accept().unwrap();
-        let (tx, rx) = mpsc::channel();
-        std::thread::spawn(move || {
-            let chunk = [0u8; 64 * 1024];
-            let err = loop {
-                if let Err(e) = server.write_all(&chunk) {
-                    break e;
-                }
-            };
-            let _ = tx.send(err.kind());
-        });
-        let kind = rx
-            .recv_timeout(Duration::from_secs(15))
-            .expect("writes to a peer that stopped reading never failed");
-        assert!(
-            matches!(kind, io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut),
-            "{kind:?}"
-        );
-        let _ = fs::remove_dir_all(&dir);
+        impl AsRef<Path> for TestDir {
+            fn as_ref(&self) -> &Path {
+                &self.0
+            }
+        }
+
+        impl Drop for TestDir {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+
+        fn socket_in(dir: &Path) -> String {
+            dir.join("s.sock").to_string_lossy().into_owned()
+        }
+
+        /// The uid this process creates files as, read from a file it makes in `dir`.
+        fn my_uid(dir: &Path) -> u32 {
+            let probe = dir.join("uid-probe");
+            fs::write(&probe, b"").unwrap();
+            fs::metadata(&probe).unwrap().uid()
+        }
+
+        #[test]
+        fn unix_socket_roundtrip() {
+            let dir = TestDir::new("roundtrip");
+            let name = socket_in(&dir);
+            let listener = Listener::bind(&name).unwrap();
+            let server = std::thread::spawn(move || {
+                let mut s = listener.accept().unwrap();
+                read_message::<UiToAgent>(&mut s).unwrap()
+            });
+            let mut c = connect(&name).unwrap();
+            write_message(
+                &mut c,
+                &UiToAgent::Hello {
+                    protocol: PROTOCOL_VERSION,
+                },
+            )
+            .unwrap();
+            assert_eq!(
+                server.join().unwrap(),
+                Some(UiToAgent::Hello {
+                    protocol: PROTOCOL_VERSION
+                })
+            );
+        }
+
+        /// Review IPC-04 on a live socket: a client that connects and sends nothing is cut off by the
+        /// handshake watchdog, whose `shutdown` unblocks the server's blocking read.
+        #[test]
+        fn handshake_watchdog_unblocks_a_silent_connection() {
+            let dir = TestDir::new("wd");
+            let name = socket_in(&dir);
+            let listener = Listener::bind(&name).unwrap();
+            let server = std::thread::spawn(move || {
+                let mut s = listener.accept().unwrap();
+                let shutter = s.try_clone_box().unwrap();
+                let start = Instant::now();
+                let watchdog = Watchdog::arm(Duration::from_millis(100), move || {
+                    let _ = shutter.shutdown();
+                })
+                .unwrap();
+                let mut got = 0;
+                let reason = read_loop::<UiToAgent>(
+                    &mut s,
+                    |_| {
+                        got += 1;
+                        true
+                    },
+                    || watchdog.disarm(),
+                    |_, _| {},
+                );
+                (reason, got, start.elapsed())
+            });
+            // Connected, silent, and kept open well past the deadline.
+            let c = connect(&name).unwrap();
+            let (reason, got, took) = server.join().unwrap();
+            drop(c);
+            assert_eq!(reason, Reason::Closed, "shutdown reads as a closed stream");
+            assert_eq!(got, 0);
+            assert!(took >= Duration::from_millis(100), "{took:?}");
+            assert!(took < Duration::from_secs(5), "{took:?}");
+        }
+
+        /// A client that completes the handshake in time keeps its connection past the deadline.
+        #[test]
+        fn handshake_watchdog_is_disarmed_by_a_valid_hello() {
+            let dir = TestDir::new("wd2");
+            let name = socket_in(&dir);
+            let listener = Listener::bind(&name).unwrap();
+            let server = std::thread::spawn(move || {
+                let mut s = listener.accept().unwrap();
+                let shutter = s.try_clone_box().unwrap();
+                let watchdog = Watchdog::arm(Duration::from_millis(50), move || {
+                    let _ = shutter.shutdown();
+                })
+                .unwrap();
+                let mut got = Vec::new();
+                let reason = read_loop::<UiToAgent>(
+                    &mut s,
+                    |m| {
+                        got.push(m);
+                        true
+                    },
+                    || watchdog.disarm(),
+                    |_, _| {},
+                );
+                (reason, got)
+            });
+            let mut c = connect(&name).unwrap();
+            write_message(
+                &mut c,
+                &UiToAgent::Hello {
+                    protocol: PROTOCOL_VERSION,
+                },
+            )
+            .unwrap();
+            std::thread::sleep(Duration::from_millis(200));
+            write_message(&mut c, &UiToAgent::SetPaused { paused: true }).unwrap();
+            drop(c);
+            let (reason, got) = server.join().unwrap();
+            assert_eq!(reason, Reason::Closed);
+            assert_eq!(
+                got.len(),
+                2,
+                "the message after the deadline still arrived: {got:?}"
+            );
+        }
+
+        /// F8: the endpoint directory must be private. A socket that others can reach or replace is
+        /// refused, on both ends.
+        #[test]
+        fn bind_refuses_a_directory_others_can_write() {
+            let dir = TestDir::new("open");
+            fs::set_permissions(&dir, Permissions::from_mode(0o777)).unwrap();
+            let name = socket_in(&dir);
+            assert!(Listener::bind(&name).is_err());
+            assert!(!Path::new(&name).exists());
+        }
+
+        /// n-1: setuid, setgid and sticky bits on the endpoint directory are refused too, so the
+        /// check compares the whole mode (0o7777), not only the permission bits.
+        #[test]
+        fn bind_refuses_a_directory_with_extra_mode_bits() {
+            let dir = TestDir::new("bits");
+            fs::set_permissions(&dir, Permissions::from_mode(0o1700)).unwrap();
+            let name = socket_in(&dir);
+            let err = Listener::bind(&name)
+                .err()
+                .expect("bind accepted mode 1700");
+            assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        }
+
+        /// F8: `bind` replaces a stale socket, but never removes some other kind of file (a symlink
+        /// here would otherwise be unlinked, and its target is a file this user does not own).
+        #[test]
+        fn bind_never_removes_a_non_socket_at_the_socket_path() {
+            let dir = TestDir::new("symlink");
+            let victim = dir.join("victim.txt");
+            fs::write(&victim, b"keep").unwrap();
+            let name = socket_in(&dir);
+            symlink(&victim, &name).unwrap();
+            assert!(Listener::bind(&name).is_err(), "bind must refuse");
+            assert_eq!(fs::read(&victim).unwrap(), b"keep");
+            assert!(
+                fs::symlink_metadata(&name).is_ok(),
+                "the link is left alone"
+            );
+        }
+
+        #[test]
+        fn a_stale_socket_from_an_earlier_run_is_replaced() {
+            let dir = TestDir::new("stale");
+            let name = socket_in(&dir);
+            // Dropping a std listener leaves the socket file behind, as a crash would.
+            drop(UnixListener::bind(&name).unwrap());
+            assert!(Listener::bind(&name).is_ok());
+        }
+
+        /// M-1: a socket with a live listener is never removed. A second bind must fail, and the first
+        /// listener must keep working.
+        #[test]
+        fn bind_refuses_to_replace_a_live_listener() {
+            let dir = TestDir::new("live");
+            let name = socket_in(&dir);
+            let _first = Listener::bind(&name).unwrap();
+            let err = Listener::bind(&name)
+                .err()
+                .expect("bind replaced a live listener");
+            assert_eq!(err.kind(), io::ErrorKind::AddrInUse);
+            assert!(connect(&name).is_ok(), "the first listener was orphaned");
+        }
+
+        /// F8: the socket file itself is owner-only, not whatever the umask allows.
+        #[test]
+        fn the_listening_socket_is_owner_only() {
+            let dir = TestDir::new("mode");
+            let name = socket_in(&dir);
+            let _listener = Listener::bind(&name).unwrap();
+            let mode = fs::metadata(&name).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        /// F8, the squatting attack: another local user pre-creates a socket where the UI will connect.
+        /// The client must refuse it because the directory is not private.
+        #[test]
+        fn connect_refuses_a_socket_squatted_in_a_shared_directory() {
+            let dir = TestDir::new("squat");
+            fs::set_permissions(&dir, Permissions::from_mode(0o777)).unwrap();
+            let name = socket_in(&dir);
+            let _squatter = UnixListener::bind(&name).unwrap();
+            assert!(
+                connect(&name).is_err(),
+                "connected to a socket in a directory others can write"
+            );
+        }
+
+        /// M-3: the endpoint directory itself may not be a symlink, even to a private directory. Both
+        /// ends refuse it, though a live socket sits behind the link.
+        #[test]
+        fn a_symlinked_endpoint_directory_is_refused() {
+            let base = TestDir::new("symlink-endpoint");
+            let real = base.join("real");
+            DirBuilder::new().mode(0o700).create(&real).unwrap();
+            let link = base.join("link");
+            symlink(&real, &link).unwrap();
+            let _live = UnixListener::bind(real.join("macpadify.sock")).unwrap();
+            let name = link.join("macpadify.sock").to_string_lossy().into_owned();
+            let err = Listener::bind(&name)
+                .err()
+                .expect("bind followed the symlink");
+            assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+            let err = connect(&name).err().expect("connect followed the symlink");
+            assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        }
+
+        /// Root can hand a directory to another uid, so the owner check is exercised for real. Needs
+        /// root: run with `--ignored` as root. Without root it is reported as ignored, not passed.
+        #[test]
+        #[ignore = "needs root to chown the directory; run `cargo test -- --ignored` as root"]
+        fn a_directory_owned_by_another_user_is_refused_as_root() {
+            let dir = TestDir::new("owner");
+            let me = my_uid(&dir);
+            let other = if me == 65534 { 65533 } else { 65534 };
+            std::os::unix::fs::chown(&dir, Some(other), None).expect("run as root");
+            let name = socket_in(&dir);
+            let _squatter = UnixListener::bind(&name).unwrap();
+            assert!(
+                connect(&name).is_err(),
+                "connected through a directory someone else owns"
+            );
+            assert!(
+                Listener::bind(&name).is_err(),
+                "bound in a directory someone else owns"
+            );
+        }
+
+        /// F8: `USER` is input to the endpoint path; it must not move the socket out of its directory.
+        #[test]
+        fn the_user_name_cannot_move_the_endpoint_out_of_its_directory() {
+            let saved = std::env::var_os("USER");
+            std::env::set_var("USER", "../../etc");
+            let name = endpoint_name();
+            match saved {
+                Some(v) => std::env::set_var("USER", v),
+                None => std::env::remove_var("USER"),
+            }
+            let path = Path::new(&name);
+            assert_eq!(
+                path.parent().and_then(Path::parent),
+                Some(std::env::temp_dir().as_path()),
+                "{name}"
+            );
+            let dir_name = path
+                .parent()
+                .unwrap()
+                .file_name()
+                .unwrap()
+                .to_string_lossy();
+            assert!(
+                dir_name.starts_with("macpadify-")
+                    && dir_name
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'),
+                "{name}"
+            );
+        }
+
+        /// m-3: the fallback name when `USER` is unset or empty.
+        #[test]
+        fn user_component_falls_back_to_default() {
+            assert_eq!(user_component(None), "default");
+            assert_eq!(user_component(Some("")), "default");
+        }
+
+        /// m-3: a clean name is used as it is.
+        #[test]
+        fn user_component_keeps_clean_names() {
+            assert_eq!(user_component(Some("alice_1-x")), "alice_1-x");
+        }
+
+        /// m-3: a name that was changed by sanitizing gets a stable hash of the raw name, so distinct
+        /// raw names cannot collapse onto one directory.
+        #[test]
+        fn user_component_marks_sanitized_names_with_a_hash() {
+            let slash = user_component(Some("a/b"));
+            assert!(
+                slash.starts_with("a_b-") && slash.len() == "a_b-".len() + 8,
+                "{slash}"
+            );
+            assert_eq!(user_component(Some("a/b")), slash, "stable across calls");
+            assert_ne!(user_component(Some("a_b")), slash);
+        }
+
+        /// m-3: names longer than 32 characters are cut to 32 and marked with the hash, so two names
+        /// that differ only after the cut still get different directories.
+        #[test]
+        fn user_component_caps_long_names_and_hashes_the_whole_name() {
+            let capped = user_component(Some(&"x".repeat(40)));
+            assert_eq!(capped.len(), 32 + 1 + 8, "{capped}");
+            assert!(capped.starts_with(&"x".repeat(32)), "{capped}");
+            assert_ne!(user_component(Some(&"x".repeat(41))), capped);
+        }
+
+        /// A peer that stops reading must not block our writer forever: the write fails at the
+        /// deadline, the writer ends, and the connection is shut down (which frees its reader too).
+        #[test]
+        fn a_peer_that_stops_reading_fails_our_writes() {
+            let dir = TestDir::new("stall");
+            let name = socket_in(&dir);
+            let listener = Listener::bind(&name).unwrap();
+            let _silent = connect(&name).unwrap();
+            let mut server = listener.accept().unwrap();
+            let (tx, rx) = mpsc::channel();
+            std::thread::spawn(move || {
+                let chunk = [0u8; 64 * 1024];
+                let err = loop {
+                    if let Err(e) = server.write_all(&chunk) {
+                        break e;
+                    }
+                };
+                let _ = tx.send(err.kind());
+            });
+            let kind = rx
+                .recv_timeout(Duration::from_secs(15))
+                .expect("writes to a peer that stopped reading never failed");
+            assert!(
+                matches!(kind, io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut),
+                "{kind:?}"
+            );
+        }
+
+        /// M-2: the owner check, without root. The current uid comes from the probe; a different uid
+        /// must be refused, and the error must say so.
+        #[test]
+        fn a_directory_not_owned_by_the_current_user_is_refused() {
+            let dir = TestDir::new("owner-unit");
+            let meta = fs::symlink_metadata(&dir).unwrap();
+            let me = probe_uid(&dir).unwrap();
+            assert_eq!(me, my_uid(&dir), "the probe is owned by the current uid");
+            assert!(ensure_private_dir(&dir, false).is_ok());
+            check_owner(&dir, &meta, me).unwrap();
+            let err = check_owner(&dir, &meta, me.wrapping_add(1))
+                .expect_err("accepted a directory with a different owner");
+            assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+            assert!(
+                err.to_string().contains("not owned by the current user"),
+                "{err}"
+            );
+        }
+
+        /// m-1: a sticky base is trusted whoever owns it. Otherwise only the current uid is.
+        #[test]
+        fn the_temp_base_must_be_sticky_or_ours() {
+            assert!(!base_is_trusted(0o777, 1000, || Ok(0)).unwrap());
+            assert!(base_is_trusted(0o1777, 1000, || Ok(0)).unwrap());
+            assert!(base_is_trusted(0o777, 0, || Ok(0)).unwrap());
+            assert!(check_temp_base().is_ok());
+        }
+
+        /// m-3: the hash is FNV-1a, a fixed function (vector: FNV-1a 64 of "a" is 0xaf63dc4c8601ec8c).
+        #[test]
+        fn the_name_hash_is_fixed() {
+            assert_eq!(short_hash("a"), "8601ec8c");
+        }
     }
 }

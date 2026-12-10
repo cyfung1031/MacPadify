@@ -328,9 +328,13 @@ shows a warning (`warn-settings-unreadable` or `warn-settings-unwritable`). Bad 
   - each IPC client: 64 messages. Frames and gestures are dropped when a client lags, and a
     client that stops reading control messages is disconnected; it reconnects and gets a
     fresh `Welcome`;
-  - IPC: at most 4 clients, and each message is at most 1 MiB. A Unix socket write that blocks
-    for 5 s fails, so a client that stops reading releases its slot. (The Windows pipe has no
-    write deadline yet, P3.)
+  - IPC: at most 4 clients, and each message is at most 1 MiB. On Unix, each write syscall to a
+    peer gets 5 s. A peer that accepts nothing is cut off after 5 s, so a client that stops
+    reading releases its slot. A peer that takes a few bytes and then stalls can hold one message
+    for up to about 10 s, and a peer that drains slowly can hold it longer, since each syscall
+    gets its own 5 s. The UI applies the same deadline to its writes: an agent that stalls its
+    reads for more than 5 s ends the UI's session, and the UI reconnects after 2 s. (The Windows
+    pipe has no write deadline yet, P3.)
 - Single instance per session: the named mutex is held for the agent's lifetime. A second
   launch forwards `OpenSettings`, which focuses the existing window (`AgentToUi::Activate`)
   or starts one.
@@ -351,13 +355,23 @@ shows a warning (`warn-settings-unreadable` or `warn-settings-unwritable`). Bad 
   (`WINDOWS_INTEGRATION.md` §9). Messages are schema-validated and size-capped; the agent never
   executes paths received over IPC except `Action::Launch` entries that already exist in saved
   settings.
-- Unix socket (macOS dev loop, `--mock`): `<temp dir>/macpadify-<user>/macpadify.sock`, where
-  `<user>` is `$USER` reduced to `[A-Za-z0-9_-]`. The directory must be a real directory with
-  mode 0700 owned by the current user. Both ends check this and refuse anything else, so a socket
-  another local user plants in a shared directory is never used (`mp-platform::ipc`). The socket
-  file is 0600. A stale socket is replaced; any other file at that path is left alone.
-  The directory permissions are the peer check: std has no stable peer-credential API, and
-  `unsafe` stays in `windows/`.
+- Unix socket (macOS dev loop, `--mock`): `<temp dir>/macpadify-<user>/macpadify.sock` (`mp-platform::ipc`).
+  - `<user>` is `$USER`. Unset or empty means `default`. Each character outside `[A-Za-z0-9_-]`
+    becomes `_`, and only the first 32 characters are kept. If that changed the name, `-` and an
+    8-hex-digit FNV-1a hash of the raw name are appended, so two raw names never share a directory.
+  - The temp dir must be sticky (mode `1000`) or owned by the current user. Otherwise nothing is
+    placed there.
+  - The endpoint directory must be a real directory, not a symlink, with mode exactly 0700
+    (setuid, setgid and sticky bits are refused too) and owned by the current user. Both ends
+    refuse anything else, so a socket another local user plants in a shared directory is never
+    used. Ownership is measured with a probe file, since std has no `geteuid`.
+  - `bind` replaces a stale socket only when a connect is refused. A live socket makes it fail
+    with `AddrInUse`. Any other file at the path is an error and is not removed.
+  - The socket file is 0600.
+  - The directory permissions are the peer check. std has no stable peer-credential API, and
+    `unsafe` stays in `windows/`.
+  - The socket path must fit `sun_path` (104 bytes on macOS). A long `TMPDIR` makes `bind` fail
+    with an error.
 
 ---
 
