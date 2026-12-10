@@ -31,9 +31,10 @@ fn v1_json_from_an_older_peer_decodes() {
     let msg = json!({ "type": "set_settings", "settings": v });
     let decoded: UiToAgent =
         serde_json::from_value(msg).expect("SetSettings with a v1 Settings decodes");
-    let UiToAgent::SetSettings { settings } = decoded else {
+    let UiToAgent::SetSettings { settings, seq } = decoded else {
         panic!("wrong message");
     };
+    assert_eq!(seq, None, "an older UI sends no seq");
     assert_eq!(
         settings.general.pause_hotkey, None,
         "null is no hotkey, not a chord"

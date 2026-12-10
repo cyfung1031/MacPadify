@@ -274,7 +274,7 @@ mock bundle elsewhere, so `macpadify --mock` runs on macOS for UI/IPC developmen
 startup: SettingsStore::load()  → migrate(version) → validate::normalize()
          → apply_system(SystemTouchpad)   (only keys MacPadify manages, remembering originals)
          → broadcast Arc<Settings>
-UI edit: SetSettings(s) → validate::normalize → broadcast → reply SettingsApplied
+UI edit: SetSettings(s, seq) → validate::normalize → broadcast → reply SettingsApplied(reply_to = seq)
          → apply only the OS side effects that changed (plan, autostart, hotkey, tray, hook)
          → persist 500 ms after the last edit (a slider drag is one write, not hundreds)
 quit:    flush pending save → stop threads → if restore_windows_gestures_on_exit →

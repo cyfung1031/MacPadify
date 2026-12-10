@@ -143,9 +143,21 @@ The UI never computes conflicts itself; it renders `warnings` returned by the ag
   `Welcome` the controls show built-in placeholder values, disabled; they are never sent.
 - **Snapshots.** Every `SetSettings` is built from the values on screen, so an edit never drops a
   control the user just moved. Bindings are read the same way.
-- **Replies.** The agent answers each `SetSettings` with one `SettingsApplied`. While newer edits
-  are in flight, earlier replies are not shown, so a stale reply cannot move a control back under
-  the user. The reply to the newest edit is shown once nothing is in flight.
+- **Replies.** The agent answers each `SetSettings` with one `SettingsApplied` and broadcasts it to
+  every client, so a window also receives replies to other windows' edits. Each edit carries a
+  `seq` (random base per window process, so windows never collide) and the reply echoes it as
+  `reply_to`. The rules (`edit_gate.rs`, `EditGate::replied`):
+  - The reply to the window's own newest edit is shown.
+  - A reply to an older edit of its own is held: a newer edit is still pending.
+  - Any other reply (another window's edit, or no `seq`) is shown only when nothing of its own is
+    in flight. Otherwise it is held; the reply to its newest edit comes later and supersedes it,
+    because the agent answers in the order it processed the edits.
+
+  So a window never moves a control back while it has an edit pending, whichever window's edit
+  the agent processed last. Two windows (a double tray click, or `--settings`) therefore cannot
+  revert each other's controls.
+- **Link.** The IPC thread clears a link flag the moment the agent connection drops, before the
+  window hears `Disconnected`. An edit made while the flag is clear is refused, not sent.
 - **Reconnect.** Messages queued while the agent was away are discarded, not re-sent (`ipc_client.rs`).
   After a reconnect the window shows the agent's `Welcome` state; it never replays old edits.
 - **Offline** (agent not running): banner "MacPadify isn't running — Start", all settings controls

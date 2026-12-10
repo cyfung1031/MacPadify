@@ -8,6 +8,8 @@ mod vm;
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use crossbeam_channel::Sender;
 use edit_gate::{EditGate, Reply};
@@ -27,6 +29,8 @@ struct State {
     /// holds the built-in defaults when it is used as the base of an edit.
     settings: Settings,
     gate: EditGate,
+    /// Set by the IPC thread; `false` as soon as the agent connection is gone.
+    link_up: Arc<AtomicBool>,
     warnings: Vec<Warning>,
     devices: Vec<mp_core::DeviceInfo>,
     /// Bound once to the Bridge and updated in place (no new model per frame).
@@ -61,7 +65,7 @@ fn run_window() -> Result<(), slint::PlatformError> {
     bridge.set_preview("".into());
 
     let weak = ui.as_weak();
-    let tx: Sender<UiToAgent> = ipc_client::start(move |incoming| {
+    let (tx, link_up): (Sender<UiToAgent>, Arc<AtomicBool>) = ipc_client::start(move |incoming| {
         let weak = weak.clone();
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(ui) = weak.upgrade() {
@@ -69,6 +73,7 @@ fn run_window() -> Result<(), slint::PlatformError> {
             }
         });
     });
+    STATE.with(|s| s.borrow_mut().link_up = link_up);
 
     {
         let tx = tx.clone();
@@ -165,18 +170,50 @@ thread_local! {
     static STATE: RefCell<State> = RefCell::new(State::default());
 }
 
-/// Sends `settings` as the new state. Refused while the agent's settings are not loaded: the
-/// window then shows the agent's state again instead of an edit the agent never saw.
+/// Sends `settings` as the new state. Refused while the agent is not connected or its settings
+/// are not loaded: the window then shows the agent's state again instead of an edit the agent
+/// never saw.
 fn send_edit(ui: &AppWindow, tx: &Sender<UiToAgent>, st: &mut State, settings: Settings) {
-    if !st.gate.begin_edit() {
-        log::warn!("settings edit refused: the agent's settings are not loaded");
+    let sent = try_send_edit(
+        &mut st.gate,
+        &st.link_up,
+        &mut |msg| {
+            let _ = tx.send(msg);
+        },
+        &mut st.settings,
+        settings,
+    );
+    if !sent {
+        log::warn!(
+            "settings edit refused: the agent is not connected or its settings are not loaded"
+        );
         refresh(&ui.global::<Bridge>(), st);
-        return;
     }
-    st.settings = settings.clone();
-    let _ = tx.send(UiToAgent::SetSettings {
+}
+
+/// The only place a `SetSettings` is built. Sends `settings` with a fresh `seq` and records it as
+/// the window's state, unless the link is down or the gate refuses; then nothing is sent and
+/// `current` is left alone. Returns whether the edit was sent.
+fn try_send_edit(
+    gate: &mut EditGate,
+    link_up: &AtomicBool,
+    send: &mut impl FnMut(UiToAgent),
+    current: &mut Settings,
+    settings: Settings,
+) -> bool {
+    // Checked before the gate, so an edit refused for a dead link never counts as in flight.
+    if !link_up.load(Ordering::SeqCst) {
+        return false;
+    }
+    let Some(seq) = gate.begin_edit() else {
+        return false;
+    };
+    *current = settings.clone();
+    send(UiToAgent::SetSettings {
         settings: Box::new(settings),
+        seq: Some(seq),
     });
+    true
 }
 
 fn on_incoming(ui: &AppWindow, st: &mut State, incoming: Incoming) {
@@ -204,10 +241,14 @@ fn on_incoming(ui: &AppWindow, st: &mut State, incoming: Incoming) {
                 apply_status(&b, &state.status);
                 refresh(&b, st);
             }
-            AgentToUi::SettingsApplied { settings, warnings } => {
-                // A reply to an older edit would move the controls back under the user's hand.
-                // Only the reply to the newest edit is shown.
-                if st.gate.replied() == Reply::Show {
+            AgentToUi::SettingsApplied {
+                settings,
+                warnings,
+                reply_to,
+            } => {
+                // Replies are broadcast, so this may answer another window's edit. Showing it
+                // would move this window's controls back under the user's hand (edit_gate.rs).
+                if st.gate.replied(reply_to) == Reply::Show {
                     st.settings = *settings;
                     st.warnings = warnings;
                     refresh(&b, st);
@@ -305,5 +346,86 @@ fn start_agent() {
             }
         }
         Err(e) => log::error!("cannot locate own executable: {e}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Runs `try_send_edit` against a fake channel. Returns whether it sent, and what it sent.
+    fn attempt(
+        gate: &mut EditGate,
+        link_up: &AtomicBool,
+        current: &mut Settings,
+        settings: Settings,
+    ) -> (bool, Vec<UiToAgent>) {
+        let mut sent = Vec::new();
+        let ok = try_send_edit(gate, link_up, &mut |m| sent.push(m), current, settings);
+        (ok, sent)
+    }
+
+    /// `Settings::default()` with one value changed, so an edit is visible in `current`.
+    fn edited() -> Settings {
+        let mut s = Settings::default();
+        s.dragging.button = match s.dragging.button {
+            mp_config::MouseButton::Left => mp_config::MouseButton::Right,
+            _ => mp_config::MouseButton::Left,
+        };
+        s
+    }
+
+    #[test]
+    fn a_welcomed_window_on_a_live_link_sends_one_edit_with_a_seq_and_shows_it() {
+        let mut gate = EditGate::default();
+        gate.welcomed();
+        let link = AtomicBool::new(true);
+        let mut current = Settings::default();
+
+        let (ok, sent) = attempt(&mut gate, &link, &mut current, edited());
+
+        assert!(ok);
+        assert_eq!(sent.len(), 1);
+        let UiToAgent::SetSettings { settings, seq } = &sent[0] else {
+            panic!("expected SetSettings, got {:?}", sent[0]);
+        };
+        assert!(seq.is_some(), "every edit from the window carries its seq");
+        assert_eq!(**settings, edited());
+        assert_eq!(current, edited(), "the edit is the window's state");
+    }
+
+    #[test]
+    fn nothing_is_sent_before_the_agent_settings_are_loaded() {
+        let mut gate = EditGate::default();
+        let link = AtomicBool::new(true);
+        let mut current = Settings::default();
+
+        let (ok, sent) = attempt(&mut gate, &link, &mut current, edited());
+
+        assert!(!ok);
+        assert!(sent.is_empty(), "no edit is sent before Welcome");
+        assert_eq!(
+            current,
+            Settings::default(),
+            "state is left as the agent gave it"
+        );
+    }
+
+    #[test]
+    fn nothing_is_sent_on_a_link_that_is_down_even_when_loaded() {
+        let mut gate = EditGate::default();
+        gate.welcomed();
+        let link = AtomicBool::new(false);
+        let mut current = Settings::default();
+
+        let (ok, sent) = attempt(&mut gate, &link, &mut current, edited());
+
+        assert!(!ok);
+        assert!(sent.is_empty(), "an edit into a dead session is never sent");
+        assert_eq!(
+            gate.replied(None),
+            Reply::Show,
+            "a refused edit is not counted as in flight"
+        );
     }
 }

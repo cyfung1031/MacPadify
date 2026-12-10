@@ -53,6 +53,7 @@ mod tests {
         vec![
             UiToAgent::SetSettings {
                 settings: Box::default(),
+                seq: None,
             },
             UiToAgent::SetPaused { paused: true },
             UiToAgent::SetWorkWithAdminApps { enabled: true },

@@ -1,5 +1,7 @@
 //! Connection to the agent. Reconnects every 2 s; incoming messages are applied on the UI thread.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use crossbeam_channel::{unbounded, Receiver, Sender};
@@ -16,26 +18,45 @@ pub enum Incoming {
     Message(AgentToUi),
 }
 
-/// Returns the outgoing sender. `on_incoming` runs on the IPC thread; it must hop to the UI
-/// thread itself (main.rs uses `slint::invoke_from_event_loop`).
-pub fn start(on_incoming: impl Fn(Incoming) + Send + 'static) -> Sender<UiToAgent> {
+/// Returns the outgoing sender and the link flag, which is `true` while a session is open. The
+/// IPC thread clears the flag the moment the agent is gone, before the window hears about it, so
+/// the window can refuse an edit that would go nowhere. `on_incoming` runs on the IPC thread; it
+/// must hop to the UI thread itself (main.rs uses `slint::invoke_from_event_loop`).
+pub fn start(
+    on_incoming: impl Fn(Incoming) + Send + 'static,
+) -> (Sender<UiToAgent>, Arc<AtomicBool>) {
     let (tx, rx) = unbounded::<UiToAgent>();
+    let link_up = Arc::new(AtomicBool::new(false));
+    let thread_link = link_up.clone();
     std::thread::Builder::new()
         .name("ipc-client".into())
         .spawn(move || loop {
             match connect(&endpoint_name()) {
-                Ok(stream) => {
-                    discard_queued(&rx);
-                    on_incoming(Incoming::Connected);
-                    session(stream, &rx, &on_incoming);
-                    on_incoming(Incoming::Disconnected);
-                }
+                Ok(stream) => connection(&rx, &thread_link, stream, &on_incoming, session),
                 Err(e) => log::debug!("agent not reachable: {e}"),
             }
             std::thread::sleep(Duration::from_secs(2));
         })
         .expect("spawn ipc client");
-    tx
+    (tx, link_up)
+}
+
+/// One connection from open to close. Edits queued before it opened are dropped first, so they
+/// are never replayed, and the window hears `Connected` only after that. The link flag is
+/// cleared before `Disconnected`, so no edit is sent into a dead session once the window knows.
+fn connection<S>(
+    rx: &Receiver<UiToAgent>,
+    link_up: &AtomicBool,
+    stream: S,
+    on_incoming: &dyn Fn(Incoming),
+    session: impl FnOnce(S, &Receiver<UiToAgent>, &AtomicBool, &dyn Fn(Incoming)),
+) {
+    discard_queued(rx);
+    link_up.store(true, Ordering::SeqCst);
+    on_incoming(Incoming::Connected);
+    session(stream, rx, link_up, on_incoming);
+    link_up.store(false, Ordering::SeqCst);
+    on_incoming(Incoming::Disconnected);
 }
 
 /// Drops messages queued before this connection opened. The window showed itself offline while
@@ -45,7 +66,12 @@ fn discard_queued<T>(rx: &Receiver<T>) -> usize {
     rx.try_iter().count()
 }
 
-fn session(stream: Box<dyn Stream>, rx: &Receiver<UiToAgent>, on_incoming: &impl Fn(Incoming)) {
+fn session(
+    stream: Box<dyn Stream>,
+    rx: &Receiver<UiToAgent>,
+    link_up: &AtomicBool,
+    on_incoming: &dyn Fn(Incoming),
+) {
     let mut writer = match stream.try_clone_box() {
         Ok(w) => w,
         Err(e) => {
@@ -102,6 +128,8 @@ fn session(stream: Box<dyn Stream>, rx: &Receiver<UiToAgent>, on_incoming: &impl
         || watchdog.disarm(),
         |e, n| log::warn!("ipc read skipped an invalid message ({e}); occurrence {n} of its kind"),
     );
+    // The drop itself: from here no edit may be counted as sent to this agent.
+    link_up.store(false, Ordering::SeqCst);
     log::debug!("agent connection ended: {reason:?}");
     let _ = reader.shutdown();
     let _ = stop_tx.send(());
@@ -122,5 +150,44 @@ mod tests {
         tx.send(3).unwrap();
         assert_eq!(rx.try_recv(), Ok(3));
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_connection_drops_edits_queued_before_it_and_reports_in_order() {
+        use std::cell::RefCell;
+
+        let (tx, rx) = unbounded::<UiToAgent>();
+        let link_up = AtomicBool::new(false);
+        // Queued while the agent was away: must not be replayed on this connection.
+        tx.send(UiToAgent::SetPaused { paused: true }).unwrap();
+        let events = RefCell::new(Vec::new());
+        connection(
+            &rx,
+            &link_up,
+            (),
+            &|e| {
+                events.borrow_mut().push(match e {
+                    Incoming::Connected => "connected",
+                    Incoming::Disconnected => "disconnected",
+                    Incoming::Message(_) => "message",
+                })
+            },
+            |(), rx, link, _| {
+                assert!(
+                    rx.is_empty(),
+                    "stale edits must be dropped before the session"
+                );
+                assert!(
+                    link.load(Ordering::SeqCst),
+                    "the link is up during the session"
+                );
+                events.borrow_mut().push("session");
+            },
+        );
+        assert_eq!(*events.borrow(), ["connected", "session", "disconnected"]);
+        assert!(
+            !link_up.load(Ordering::SeqCst),
+            "the link is down once the window hears Disconnected"
+        );
     }
 }

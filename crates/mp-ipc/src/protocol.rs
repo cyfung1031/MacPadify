@@ -8,6 +8,10 @@
 //! Serialization: internally tagged JSON, `{"type": "<snake_case variant>", ...fields}`. Unknown
 //! fields are ignored, so additive changes do not break older peers. An unknown `type` is a
 //! decode error (see [`crate::FrameError`]).
+//!
+//! Edit replies: each `SetSettings` may carry a `seq`. The agent broadcasts its `SettingsApplied`
+//! to every client with `reply_to` set to that `seq`, so a client can tell which edit a reply
+//! answers. Both fields are optional, so a peer that sends or echoes neither still interoperates.
 
 use mp_config::{Settings, Warning};
 use mp_core::{DeviceInfo, Frame};
@@ -29,6 +33,11 @@ pub enum UiToAgent {
     SetSettings {
         /// The complete new settings, not a patch.
         settings: Box<Settings>,
+        /// Correlation id chosen by the sender. The agent copies it into `reply_to` of the
+        /// `SettingsApplied` it broadcasts, so each window can tell its own replies from others'.
+        /// Omitted by peers that predate it; those edits are answered without `reply_to`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seq: Option<u64>,
     },
     /// Live contacts for the visualizer (UI_DESIGN.md §4 `TouchpadLive`). Enables or disables
     /// `AgentToUi::Frame` messages on this connection.
@@ -90,12 +99,16 @@ pub enum AgentToUi {
         /// Current settings, warnings, devices, status and capabilities.
         state: Box<AgentState>,
     },
-    /// Settings after validation + the warnings to render under rows.
+    /// Settings after validation + the warnings to render under rows. The agent broadcasts this to
+    /// every client, so a client may receive replies to edits it did not send.
     SettingsApplied {
         /// The settings as validated and persisted, which may differ from what the UI sent.
         settings: Box<Settings>,
         /// Forced changes and conflicts to show under the affected rows.
         warnings: Vec<Warning>,
+        /// The `seq` of the `SetSettings` this reply answers. `None` when that edit sent no `seq`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reply_to: Option<u64>,
     },
     /// The agent's status changed.
     Status {
@@ -289,6 +302,59 @@ mod tests {
             AgentToUi::Welcome { protocol, .. } => assert_eq!(check_protocol(protocol), Ok(())),
             other => panic!("expected Welcome, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn set_settings_seq_round_trips() {
+        let msg = UiToAgent::SetSettings {
+            settings: Box::default(),
+            seq: Some(u64::MAX - 1),
+        };
+        let json = serde_json::to_string(&msg).unwrap();
+        assert!(json.contains("\"seq\":18446744073709551614"), "{json}");
+        let back: UiToAgent = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, msg);
+    }
+
+    #[test]
+    fn set_settings_without_seq_is_sent_in_the_v1_shape_and_decodes_as_none() {
+        let msg = UiToAgent::SetSettings {
+            settings: Box::default(),
+            seq: None,
+        };
+        let v = serde_json::to_value(&msg).unwrap();
+        assert!(
+            v.get("seq").is_none(),
+            "an older agent must see the message it already knows: {v}"
+        );
+        // A message from an older UI, which has no `seq`, still decodes, as `None`.
+        let back: UiToAgent = serde_json::from_value(v).unwrap();
+        assert_eq!(back, msg);
+    }
+
+    #[test]
+    fn settings_applied_reply_to_round_trips_and_is_optional() {
+        let reply = AgentToUi::SettingsApplied {
+            settings: Box::default(),
+            warnings: Vec::new(),
+            reply_to: Some(7),
+        };
+        let json = serde_json::to_string(&reply).unwrap();
+        let back: AgentToUi = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, reply);
+
+        // A reply from an agent that does not echo `seq` has no `reply_to` field at all.
+        let mut v = serde_json::to_value(&reply).unwrap();
+        v.as_object_mut().unwrap().remove("reply_to");
+        let old: AgentToUi = serde_json::from_value(v).unwrap();
+        assert_eq!(
+            old,
+            AgentToUi::SettingsApplied {
+                settings: Box::default(),
+                warnings: Vec::new(),
+                reply_to: None,
+            }
+        );
     }
 
     #[test]

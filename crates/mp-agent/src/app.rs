@@ -307,7 +307,7 @@ impl App {
                 };
                 self.send(client, reply);
             }
-            UiToAgent::SetSettings { settings } => self.set_settings(*settings),
+            UiToAgent::SetSettings { settings, seq } => self.set_settings(*settings, seq),
             UiToAgent::SubscribeFrames { enabled } => {
                 if let Some(c) = self.clients.get_mut(&client) {
                     c.frames = enabled;
@@ -372,7 +372,9 @@ impl App {
         }
     }
 
-    fn set_settings(&mut self, mut s: Settings) {
+    /// `seq` is the sender's correlation id. It is echoed to every client, because the reply is
+    /// broadcast: each window matches `reply_to` against its own edits (UI_DESIGN.md §7).
+    fn set_settings(&mut self, mut s: Settings, seq: Option<u64>) {
         self.warnings = normalize(&mut s);
         self.settings = Arc::new(s);
         self.save_due = Some(Instant::now() + SAVE_DEBOUNCE);
@@ -384,6 +386,7 @@ impl App {
             Some(AgentToUi::SettingsApplied {
                 settings: settings.clone(),
                 warnings: warnings.clone(),
+                reply_to: seq,
             })
         });
     }

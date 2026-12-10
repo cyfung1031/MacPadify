@@ -350,6 +350,7 @@ mod tests {
             },
             UiToAgent::SetSettings {
                 settings: Box::new(settings),
+                seq: Some(42),
             },
             UiToAgent::SubscribeFrames { enabled: true },
             UiToAgent::SubscribeGestures { enabled: false },
@@ -410,6 +411,7 @@ mod tests {
                     key: "k".into(),
                     message_id: "m".into(),
                 }],
+                reply_to: Some(42),
             },
             AgentToUi::Status {
                 status: AgentStatus::default(),
