@@ -161,27 +161,46 @@ impl Suppressor for MockSuppressor {
     }
 }
 
-/// In-memory touchpad. Its state is shared, so a test keeps a handle (`shared`) to inspect the
-/// values and inject failures after the mock has been boxed into the agent.
+/// In-memory touchpad. Its state is shared, so with `test-support` a test keeps a handle
+/// (`shared`) to inspect values and the call order, and to inject failures, after the mock has
+/// been boxed into the agent. Without it the mock only holds values, as the macOS dev loop needs.
 #[derive(Default)]
 pub struct MemorySystemTouchpad(Arc<Mutex<TouchpadState>>);
 
-/// What the touchpad mock holds, and how many upcoming calls of each kind fail.
+/// What the touchpad mock holds.
 #[derive(Default)]
 pub struct TouchpadState {
     pub values: BTreeMap<SystemTouchpadKey, u32>,
+    /// Every call in the order it was made, including calls that then failed.
+    #[cfg(feature = "test-support")]
+    pub calls: Vec<TouchpadCall>,
+    /// How many upcoming calls of each kind fail.
+    #[cfg(feature = "test-support")]
     pub fail_reads: u32,
+    #[cfg(feature = "test-support")]
     pub fail_applies: u32,
+    #[cfg(feature = "test-support")]
     pub fail_removes: u32,
 }
 
+/// One call on the touchpad mock, for tests that check the order of writes.
+#[cfg(feature = "test-support")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TouchpadCall {
+    Read(SystemTouchpadKey),
+    Apply(Vec<SystemTouchpadKey>),
+    Remove(Vec<SystemTouchpadKey>),
+}
+
 impl MemorySystemTouchpad {
+    #[cfg(feature = "test-support")]
     pub fn shared(&self) -> Arc<Mutex<TouchpadState>> {
         self.0.clone()
     }
 }
 
 /// Consumes one injected failure, if any is pending.
+#[cfg(feature = "test-support")]
 fn take_failure(pending: &mut u32, api: &'static str) -> Result<()> {
     if *pending == 0 {
         return Ok(());
@@ -203,19 +222,33 @@ impl SystemTouchpad for MemorySystemTouchpad {
         })
     }
     fn read(&self, key: SystemTouchpadKey) -> Result<Option<u32>> {
+        #[cfg_attr(not(feature = "test-support"), allow(unused_mut))]
         let mut s = self.0.lock().expect("touchpad mock lock");
-        take_failure(&mut s.fail_reads, "read touchpad")?;
+        #[cfg(feature = "test-support")]
+        {
+            s.calls.push(TouchpadCall::Read(key));
+            take_failure(&mut s.fail_reads, "read touchpad")?;
+        }
         Ok(s.values.get(&key).copied())
     }
     fn apply(&mut self, plan: &SystemPlan) -> Result<Vec<SystemTouchpadKey>> {
         let mut s = self.0.lock().expect("touchpad mock lock");
-        take_failure(&mut s.fail_applies, "apply touchpad")?;
+        #[cfg(feature = "test-support")]
+        {
+            s.calls
+                .push(TouchpadCall::Apply(plan.0.keys().copied().collect()));
+            take_failure(&mut s.fail_applies, "apply touchpad")?;
+        }
         s.values.extend(plan.0.iter().map(|(k, v)| (*k, *v)));
         Ok(Vec::new())
     }
     fn remove(&mut self, keys: &[SystemTouchpadKey]) -> Result<()> {
         let mut s = self.0.lock().expect("touchpad mock lock");
-        take_failure(&mut s.fail_removes, "remove touchpad")?;
+        #[cfg(feature = "test-support")]
+        {
+            s.calls.push(TouchpadCall::Remove(keys.to_vec()));
+            take_failure(&mut s.fail_removes, "remove touchpad")?;
+        }
         for key in keys {
             s.values.remove(key);
         }

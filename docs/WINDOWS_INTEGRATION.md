@@ -79,9 +79,11 @@ value, so restore deletes it). The file is version 2 (`version = 2`, `absent = [
 - Restore returns an error on failure. `--restore-windows` and `--uninstall` then exit 1 with
   a message and keep the file; `--uninstall` still removes autostart first.
 - A damaged or unreadable file is never overwritten and no Windows setting changes (fail
-  closed). A damaged file is moved to `windows-originals.corrupt.toml`, and settings windows
-  get an error on connect. Once the Windows touchpad settings have been checked by hand, remove
-  that file to let MacPadify start again.
+  closed). A damaged file is moved to `windows-originals.corrupt.toml`, so it is not kept for a
+  retry: `--restore-windows` then fails and its message names that file. The user checks the
+  Windows touchpad settings by hand (the moved file lists the values MacPadify had saved),
+  then deletes it. Settings windows get an error on connect that names the same file. An
+  unreadable file is kept, and `--restore-windows` can run again once the cause is fixed.
 
 ## 5. Gesture ownership (who switches what off)
 

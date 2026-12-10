@@ -670,10 +670,12 @@ impl App {
         if self.settings.general.restore_windows_gestures_on_exit {
             log::info!("restoring original Windows touchpad settings");
             if let Err(e) = self.originals.restore(self.system_touchpad.as_mut()) {
-                log::error!(
-                    "restoring Windows touchpad settings failed, windows-originals.toml is kept \
-                     (macpadify --restore-windows retries): {e}"
-                );
+                match self.originals.restore_retry_hint() {
+                    Some(hint) => {
+                        log::error!("restoring Windows touchpad settings failed: {e}. {hint}")
+                    }
+                    None => log::error!("restoring Windows touchpad settings failed: {e}."),
+                }
             }
         }
         let _ = self.suppressor.set_policy(SuppressPolicy::default());

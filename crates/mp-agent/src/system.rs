@@ -49,7 +49,8 @@ impl Originals {
             (
                 BTreeMap::new(),
                 Some(format!(
-                    "{} is in place: check the Windows touchpad settings, then remove it",
+                    "{} is in place, so no Windows touchpad setting is changed: check the \
+                     Windows touchpad settings by hand, then delete that file",
                     quarantine.display()
                 )),
             )
@@ -58,18 +59,34 @@ impl Originals {
                 Ok(text) => match parse(&text) {
                     Ok(originals) => (originals, None),
                     Err(e) => {
-                        let aside = match std::fs::rename(&path, &quarantine) {
-                            Ok(()) => format!("moved to {}", quarantine.display()),
-                            Err(r) => format!("could not be moved aside: {r}"),
+                        // Moved, not deleted: the values it lists are the only record of what
+                        // the user had before MacPadify.
+                        let reason = match std::fs::rename(&path, &quarantine) {
+                            Ok(()) => format!(
+                                "{} is damaged ({e}) and was moved to {}, so no Windows touchpad \
+                                 setting is changed: check the Windows touchpad settings by hand \
+                                 (that file lists the values MacPadify had saved), then delete it",
+                                path.display(),
+                                quarantine.display()
+                            ),
+                            Err(r) => format!(
+                                "{} is damaged ({e}) and could not be moved aside ({r}), so no \
+                                 Windows touchpad setting is changed: fix or delete that file by hand",
+                                path.display()
+                            ),
                         };
-                        let reason = format!("{} is damaged ({e}) and {aside}", path.display());
                         (BTreeMap::new(), Some(reason))
                     }
                 },
                 Err(e) if e.kind() == io::ErrorKind::NotFound => (BTreeMap::new(), None),
                 Err(e) => (
                     BTreeMap::new(),
-                    Some(format!("{} cannot be read: {e}", path.display())),
+                    Some(format!(
+                        "{} cannot be read ({e}), so no Windows touchpad setting is changed: it \
+                         is kept, and macpadify --restore-windows can run again once the cause \
+                         is fixed",
+                        path.display()
+                    )),
                 ),
             }
         };
@@ -86,6 +103,18 @@ impl Originals {
     /// Why Windows settings are left alone, when the originals file is damaged.
     pub fn blocked(&self) -> Option<&str> {
         self.blocked.as_deref()
+    }
+
+    /// What to tell the user after a failed restore. Only a failed write keeps the file for a
+    /// retry; a blocked file's reason already says what to do, and the file may have moved.
+    pub fn restore_retry_hint(&self) -> Option<&'static str> {
+        match self.blocked {
+            None => Some(
+                "windows-originals.toml is kept; run macpadify --restore-windows again once the \
+                 cause is fixed.",
+            ),
+            Some(_) => None,
+        }
     }
 
     /// Apply `plan`. A key the plan newly touches has its original written durably first, so a
@@ -260,7 +289,8 @@ pub(crate) fn scratch_paths(name: &str) -> Paths {
 mod tests {
     use super::*;
     use mp_config::SystemTouchpadKey as K;
-    use mp_platform::mock::{MemorySystemTouchpad, TouchpadState};
+    use mp_platform::mock::{MemorySystemTouchpad, TouchpadCall, TouchpadState};
+    use mp_platform::SystemCapabilities;
     use std::sync::{Arc, Mutex};
 
     fn plan(pairs: &[(K, u32)]) -> SystemPlan {
@@ -282,6 +312,38 @@ mod tests {
     fn write_file(paths: &Paths, text: &str) {
         std::fs::create_dir_all(&paths.root).unwrap();
         std::fs::write(paths.windows_originals(), text).unwrap();
+    }
+
+    /// The touchpad mock, plus a record of what the originals file held on disk at each write.
+    struct CheckingTouchpad {
+        inner: MemorySystemTouchpad,
+        file: PathBuf,
+        on_disk_before_write: Vec<Option<BTreeMap<K, Option<u32>>>>,
+    }
+
+    impl CheckingTouchpad {
+        fn snapshot(&mut self) {
+            let text = std::fs::read_to_string(&self.file).ok();
+            self.on_disk_before_write
+                .push(text.and_then(|t| parse(&t).ok()));
+        }
+    }
+
+    impl SystemTouchpad for CheckingTouchpad {
+        fn capabilities(&self) -> mp_platform::Result<SystemCapabilities> {
+            self.inner.capabilities()
+        }
+        fn read(&self, key: K) -> mp_platform::Result<Option<u32>> {
+            self.inner.read(key)
+        }
+        fn apply(&mut self, plan: &SystemPlan) -> mp_platform::Result<Vec<K>> {
+            self.snapshot();
+            self.inner.apply(plan)
+        }
+        fn remove(&mut self, keys: &[K]) -> mp_platform::Result<()> {
+            self.snapshot();
+            self.inner.remove(keys)
+        }
     }
 
     #[test]
@@ -333,6 +395,57 @@ mod tests {
             "restore cannot know the originals"
         );
         assert_eq!(value(&state, K::TapEnabled), Some(1));
+    }
+
+    #[test]
+    fn damaged_file_error_names_the_quarantine_file() {
+        let paths = scratch_paths("damaged-message");
+        write_file(&paths, "TapEnabled = [ broken");
+        let (mut mock, _state) = touchpad(&[(K::TapEnabled, 1)]);
+        let mut originals = Originals::load(&paths);
+        let quarantine = paths.root.join("windows-originals.corrupt.toml");
+
+        let err = originals.restore(&mut mock).unwrap_err().to_string();
+
+        assert!(err.contains(&quarantine.display().to_string()), "{err}");
+        assert_eq!(
+            originals.restore_retry_hint(),
+            None,
+            "moved aside, not kept"
+        );
+    }
+
+    #[test]
+    fn original_is_on_disk_before_the_first_write() {
+        let paths = scratch_paths("durable-first");
+        let (mock, state) = touchpad(&[(K::TapEnabled, 1)]);
+        let mut probe = CheckingTouchpad {
+            inner: mock,
+            file: paths.windows_originals(),
+            on_disk_before_write: Vec::new(),
+        };
+        let mut originals = Originals::load(&paths);
+
+        originals
+            .apply_plan(&mut probe, &plan(&[(K::TapEnabled, 0)]), true)
+            .unwrap();
+
+        let first = probe
+            .on_disk_before_write
+            .first()
+            .cloned()
+            .flatten()
+            .expect("the original is on disk before the first write");
+        assert_eq!(first.get(&K::TapEnabled), Some(&Some(1)));
+        assert_eq!(value(&state, K::TapEnabled), Some(0));
+        assert_eq!(
+            state.lock().unwrap().calls,
+            vec![
+                TouchpadCall::Read(K::TapEnabled),
+                TouchpadCall::Apply(vec![K::TapEnabled]),
+            ],
+            "the original is read before the write it guards"
+        );
     }
 
     #[test]

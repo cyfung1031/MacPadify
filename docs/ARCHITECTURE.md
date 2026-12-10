@@ -321,8 +321,10 @@ shows a warning (`warn-settings-unreadable` or `warn-settings-unwritable`). Bad 
   buttons released). On sign-out or shutdown, `WM_ENDSESSION` waits for the orderly shutdown,
   so Windows settings are restored before the session ends.
 - Crash leftovers: `windows-originals.toml` survives a crash, so `macpadify --restore-windows`
-  (also part of `--uninstall`) can always undo MacPadify's changes to Windows. If the restore
-  fails, the command exits 1 and the file stays.
+  (also part of `--uninstall`) can undo MacPadify's changes to Windows, unless the file is
+  damaged. If the restore fails, the command exits 1. A failed write keeps the file for a
+  retry; a damaged file is moved to `windows-originals.corrupt.toml` and must be handled by
+  hand (WINDOWS_INTEGRATION.md §4).
 - Retries: a failed settings save or side effect (touchpad write, autostart, pause hotkey,
   tray, suppressor) is not recorded as done. It is retried on a timer with exponential backoff
   (1 s doubling, capped at 60 s), never in a loop. A failed save is attempted once more at
