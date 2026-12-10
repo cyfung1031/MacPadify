@@ -15,10 +15,10 @@ use std::sync::Arc;
 use mp_actions::{ActionMapper, MapContext};
 use mp_config::{Action, DragStyle, KeyChord, LookUp, PageSwipe, Settings};
 use mp_core::{
-    Button, DeviceId, DeviceInfo, Direction, Frame, FrameAssembler, KeyStroke, Micros,
-    OutputCommand, RawContact, RawContacts, RawReport, Vec2, VirtualKey, LIFT_SILENCE, MM_PER_INCH,
+    Button, DeviceId, DeviceInfo, Direction, Frame, KeyStroke, Micros, OutputCommand, RawContact,
+    RawContacts, RawReport, Vec2, VirtualKey, MM_PER_INCH,
 };
-use mp_engine::{Engine, EngineConfig, GestureEvent, GestureKind, Phase};
+use mp_engine::{DevicePipeline, EngineConfig, GestureEvent, GestureKind, Phase, MAX_DUE_STEPS};
 
 const DPI: f32 = 96.0;
 const REPORT_MS: u64 = 8;
@@ -64,8 +64,7 @@ fn linear_drag() -> Settings {
 
 /// Drives the whole pipeline with a virtual clock and a virtual hand on the pad.
 struct Pipeline {
-    asm: FrameAssembler,
-    engine: Engine,
+    dp: DevicePipeline,
     mapper: ActionMapper,
     ctx: MapContext,
     now: Micros,
@@ -89,18 +88,12 @@ struct Pipeline {
     tick_assembler: bool,
 }
 
-enum Due {
-    Assembler(Micros),
-    Engine(Micros),
-}
-
 impl Pipeline {
     fn new(settings: Settings) -> Self {
         let device = DeviceInfo::mock();
         let cfg = EngineConfig::compile(&settings, &device);
         Pipeline {
-            asm: FrameAssembler::new(device, LIFT_SILENCE),
-            engine: Engine::new(cfg),
+            dp: DevicePipeline::new(device, cfg),
             mapper: ActionMapper::new(Arc::new(settings)),
             ctx: MapContext {
                 dpi: DPI,
@@ -131,38 +124,32 @@ impl Pipeline {
 
     fn feed_frames(&mut self) {
         for frame in self.frames.drain(..) {
-            self.engine.on_frame(&frame, &mut self.pending);
+            self.dp.engine.on_frame(&frame, &mut self.pending);
         }
         self.consume_pending();
     }
 
-    /// Fires every assembler and engine deadline up to and including `t`, earliest first.
-    /// Deadlines the engine does not clear would spin here, so the loop is bounded.
+    /// Fires every assembler and engine deadline up to and including `t`, earliest first, with
+    /// the same order as the agent (`DevicePipeline::run_due`).
     fn advance_to(&mut self, t: Micros) {
-        for _ in 0..10_000 {
-            let asm_due = self
-                .asm
-                .next_deadline()
-                .filter(|d| self.tick_assembler && *d <= t);
-            let eng_due = self.engine.next_deadline().filter(|d| *d <= t);
-            let due = match (asm_due, eng_due) {
-                (None, None) => return,
-                (Some(a), Some(e)) if e < a => Due::Engine(e),
-                (Some(a), _) => Due::Assembler(a),
-                (None, Some(e)) => Due::Engine(e),
-            };
-            match due {
-                Due::Assembler(a) => {
-                    self.asm.on_tick(a, &mut self.frames);
-                    self.feed_frames();
-                }
-                Due::Engine(e) => {
-                    self.engine.on_tick(e, &mut self.pending);
-                    self.consume_pending();
-                }
+        if self.tick_assembler {
+            // `run_due` feeds the assembler's frames to the engine itself: they are not fed again.
+            let due = self.dp.run_due(t, &mut self.frames, &mut self.pending);
+            self.frames.clear();
+            self.consume_pending();
+            due.expect("timers did not settle");
+        } else {
+            // Implicit expiry: the assembler's silence lift is left to the next push, and only the
+            // engine's deadlines fire here.
+            for _ in 0..MAX_DUE_STEPS {
+                let Some(e) = self.dp.engine.next_deadline().filter(|d| *d <= t) else {
+                    return;
+                };
+                self.dp.engine.on_tick(e, &mut self.pending);
+                self.consume_pending();
             }
+            panic!("timers did not settle before {t:?}");
         }
-        panic!("timers did not settle before {t:?}");
     }
 
     /// Sends the current hand as one parallel report at `now`, then advances the clock one period.
@@ -188,7 +175,7 @@ impl Pipeline {
                 contacts,
                 button: false,
             };
-            self.asm.push(&report, &mut self.frames);
+            self.dp.assembler.push(&report, &mut self.frames);
         }
         self.feed_frames();
         self.now = self.now + self.period;
