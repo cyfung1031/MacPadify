@@ -293,6 +293,12 @@ Data folder (`mp_config::Paths::resolve`), first match wins:
    it (USB stick, synced folder);
 3. `%APPDATA%\MacPadify`.
 
+If none of these resolves (no override, no portable folder and no `APPDATA`), there is no
+logs folder either: an interactive run shows the error, but a `--background` run exits with code 1
+and leaves no trace. Writing such failures to the Windows Event Log is a possible follow-up.
+Log rotation state is per process, so two processes that write `cli-errors.log` at once may each
+rotate it; no line is lost.
+
 | File | Notes |
 |---|---|
 | `settings.toml` | Human-readable; preserving comments is a non-goal. Atomic write + fsync. |
