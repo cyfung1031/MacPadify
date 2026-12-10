@@ -153,13 +153,13 @@ swipe_min_distance_mm 3‥50, swipe_direction_ratio 1‥5, edge_zone_mm 1‥20, 
 
 ## 9. Conflict resolution and clamping (implemented in `mp-config::validate::normalize`)
 
-Applied after every load and every edit; each forced change returns a `Warning` the UI shows
-inline under the affected row (never a modal). Values that parse are clamped, never rejected
-(a parseable but disallowed enum value, such as drag button `x1`, maps to an allowed one). A
-value of the wrong type or an unknown enum spelling is a parse failure: the file is treated as
-corrupt (§10), not clamped. Device
-overrides that are NaN become "inherit". An app rule with no process name is dropped; an unknown
-binding key is dropped from its rule, not the whole rule (both logged only).
+Applied after every load and every edit; each forced change, and each shadowed binding (rule 2b),
+returns a `Warning` the UI shows inline under the affected row (never a modal). Values that parse
+are clamped, never rejected (a parseable but disallowed enum value, such as drag button `x1`, maps
+to an allowed one). A value of the wrong type or an unknown enum spelling is a parse failure: the
+file is treated as corrupt (§10), not clamped. Device overrides that are NaN become "inherit". An
+app rule with no process name is dropped; an unknown binding key is dropped from its rule, not the
+whole rule (both logged only).
 
 1. `dragging.style = three_finger` ⇒ every `FingerChoice` set to `three` becomes `four`;
    `swipe_between_pages = three | two_or_three` becomes `two_finger_scroll`;
@@ -167,6 +167,14 @@ binding key is dropped from its rule, not the whole rule (both logged only).
 2. Two gestures may not claim the same (fingers, direction). The only possible clash is
    3-finger horizontal: `swipe_between_desktops = three` wins and `swipe_between_pages` falls
    back to `two_finger_scroll`. (Mission Control = up and App Exposé = down never collide.)
+   - 2b. A swipe binding (`bindings.swipe_{left,right}_{three,four}`,
+     `swipe_{up,down}_{three,four}`) whose (fingers, direction) a gesture setting claims never runs:
+     the mapper tries desktops, then three-finger pages, then Mission Control (up) and App Exposé
+     (down), and only then the binding. The binding is kept, not cleared, and gets
+     `warn-binding-shadowed` under its row. A binding that is `none` shadows nothing and is not
+     reported. Example: `mission_control = four` with `swipe_up_four = <an action>` gives the
+     warning. Per-app-rule bindings (`[[app_rules]]`) are not checked for shadowing; only the global
+     `bindings` are.
 3. `manage_windows_gestures = true` ⇒ the system plan turns Windows 3-/4-finger swipes and taps
    off whenever MacPadify owns those finger counts (see `WINDOWS_INTEGRATION.md` §5).
 4. `scroll_engine = macpadify` ⇒ Windows pan is turned off (else double scrolling) and
@@ -185,7 +193,8 @@ binding key is dropped from its rule, not the whole rule (both logged only).
 ## 10. File format and versions (`settings.toml`, implemented in `mp-config::{store, migrate}`)
 
 - `version = 1` is written by every build at the current schema. A file without `version` is
-  version 1 and is not rewritten just to add it.
+  version 1 and is not rewritten just to add it. A write always stamps the build's current
+  version, whatever `version` the in-memory settings carry (the IPC JSON can carry any value).
 - **Older versions** are migrated step by step on the raw TOML table before typed
   deserialization. The file is rewritten at the current version once, after the migration.
 - **Newer versions** (`version` greater than this build's): the file is never read as this
@@ -194,8 +203,11 @@ binding key is dropped from its rule, not the whole rule (both logged only).
   file is not valid TOML for this build, a top-level `version = N` line is still looked for, so
   a newer file is recognised even when its body is unreadable here.
 - **Unknown keys** are ignored on load (forward compatibility: a newer build may add keys to the
-  same version) and kept on every rewrite. Keys inside `[[app_rules]]` entries are dropped on
-  rewrite, because array elements are not merged.
+  same version) and kept on every rewrite. Keys inside `[[app_rules]]` entries, including unknown
+  binding keys, are kept too: each rule's extra keys go back with the rule that has the same
+  process name (case-insensitive, trimmed; when two rules share a name, the first rule's extra keys
+  are used). A rule deleted in the UI takes its extra keys with it. Arrays are never merged by
+  position.
 - **Corrupt content** (not UTF-8, invalid TOML, invalid `version`, or a value the schema rejects,
   such as an unknown enum name) moves the file to `settings.toml.bad`, or `settings.toml.bad.N`
   when that name is taken, so earlier backups are never overwritten. Defaults are written and a
@@ -206,3 +218,6 @@ binding key is dropped from its rule, not the whole rule (both logged only).
 - **Writes** are atomic: a uniquely named temp file in the same folder, `fsync`, rename over the
   target, and directory `fsync` on Unix. Missing folders are created. Saving clamps and resolves
   first, so the file never holds out-of-range values.
+- **Crash leftovers**: a load removes the temp files a crashed write stranded. Only files named
+  exactly `settings.toml.<pid>.<n>.tmp`, whose pid is not this process and that are at least five
+  minutes old, are removed. Any other file in the folder is left alone.

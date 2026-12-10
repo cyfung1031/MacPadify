@@ -9,6 +9,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime};
 
 /// Name of the folder that switches on portable mode when it sits next to the executable.
 pub const PORTABLE_DIR: &str = "MacPadifyData";
@@ -198,6 +199,61 @@ fn sync_dir(dir: &Path) {
     {
         let _ = dir;
     }
+}
+
+/// Age after which a temp file is a leftover of a crashed write rather than one still being
+/// written. A write takes milliseconds, so minutes is a wide margin.
+const STALE_TMP_AGE: Duration = Duration::from_secs(5 * 60);
+
+/// Removes leftovers that a crash stranded beside `path`: files named exactly
+/// `<name>.<pid>.<n>.tmp` (the pattern [`unique_tmp_path`] makes) whose pid is not this process
+/// and that are at least [`STALE_TMP_AGE`] old at `now`. Anything else is left alone, and a file
+/// that cannot be read or removed is skipped: this is cleanup, not a load failure.
+pub(crate) fn remove_stale_temp_files(path: &Path, now: SystemTime) {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return;
+    };
+    let dir = match path.parent() {
+        Some(d) if !d.as_os_str().is_empty() => d,
+        _ => Path::new("."),
+    };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let own_pid = std::process::id();
+    for entry in entries.flatten() {
+        let file = entry.file_name();
+        let Some(file) = file.to_str() else {
+            continue;
+        };
+        if !is_leftover_temp_name(file, name, own_pid) {
+            continue;
+        }
+        let Ok(modified) = entry.metadata().and_then(|m| m.modified()) else {
+            continue;
+        };
+        // A modification time after `now` (a clock that moved back) is not old enough to remove.
+        if now
+            .duration_since(modified)
+            .is_ok_and(|age| age >= STALE_TMP_AGE)
+        {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// Whether `file` is `<name>.<pid>.<n>.tmp` for a pid other than `own_pid`. Both numbers must be
+/// plain digits, so a name this module would not have made is never matched.
+fn is_leftover_temp_name(file: &str, name: &str, own_pid: u32) -> bool {
+    let rest = file
+        .strip_prefix(name)
+        .and_then(|r| r.strip_prefix('.'))
+        .and_then(|r| r.strip_suffix(".tmp"));
+    let Some((pid, counter)) = rest.and_then(|r| r.split_once('.')) else {
+        return false;
+    };
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    digits(counter) && digits(pid) && pid.parse::<u32>().is_ok_and(|p| p != own_pid)
 }
 
 #[cfg(test)]
@@ -471,6 +527,47 @@ mod tests {
             .unwrap();
             assert_eq!(p.root, PathBuf::from("/abs/cfg/MacPadify"));
         }
+    }
+
+    #[test]
+    fn stale_temp_files_of_other_processes_are_removed_once_old_enough() {
+        let dir = scratch("staletmp");
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("settings.toml");
+        let own = std::process::id();
+        let other = own.wrapping_add(1);
+        // (name, removed once stale). Only a crashed writer's own temp name may go.
+        let cases = [
+            (format!("settings.toml.{other}.3.tmp"), true),
+            (format!("settings.toml.{other}.0.tmp"), true),
+            (format!("settings.toml.{own}.3.tmp"), false),
+            ("settings.toml.bad".to_owned(), false),
+            ("settings.toml.bad.1".to_owned(), false),
+            (format!("settings.toml.{other}.tmp"), false),
+            (format!("settings.toml.x{other}.3.tmp"), false),
+            (format!("settings.toml.+{other}.3.tmp"), false),
+            (format!("settings.toml.{other}.3.4.tmp"), false),
+            (format!("settings.toml.{other}.3.tmp.bak"), false),
+            (format!("other.toml.{other}.3.tmp"), false),
+            ("settings.toml".to_owned(), false),
+        ];
+        for (name, _) in &cases {
+            fs::write(dir.join(name), b"x").unwrap();
+        }
+
+        // Just written: a write from another process may still be in progress.
+        let now = SystemTime::now();
+        remove_stale_temp_files(&file, now);
+        for (name, _) in &cases {
+            assert!(dir.join(name).exists(), "{name} removed while fresh");
+        }
+
+        // Ten minutes on, every candidate is old; only the other processes' names go.
+        remove_stale_temp_files(&file, now + Duration::from_secs(600));
+        for (name, removed) in &cases {
+            assert_eq!(dir.join(name).exists(), !removed, "{name}");
+        }
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
