@@ -704,6 +704,7 @@ fn count_change_on_an_anchored_swipe_cancels_it_for_the_whole_touch() {
             None,
         ),
     ];
+    let mut failures = Vec::new();
     for (what, down, drift, change, expected) in cases {
         let mut p = Pipeline::new(both_counts_swipe());
         let xs = [400, 500, 600, 700];
@@ -729,8 +730,12 @@ fn count_change_on_an_anchored_swipe_cancels_it_for_the_whole_touch() {
             })
             .into_iter()
             .collect();
-        assert_eq!(swipes_of(&p.events), want, "{what}: {:?}", p.events);
+        let got = swipes_of(&p.events);
+        if got != want {
+            failures.push(format!("{what}: got {got:?}, want {want:?}"));
+        }
     }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 /// A count change after a swipe has fired does not fire a second gesture, whichever count the
