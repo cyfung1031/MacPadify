@@ -33,6 +33,22 @@ pub enum SystemTouchpadKey {
     FourFingerTapEnabled,
 }
 
+/// Whether MacPadify's engine performs pinch zoom (`GESTURE_ENGINE.md` §3, `Pinch`). It does not
+/// yet: the `Pinch` recognizer is a stub until ROADMAP P5. So this stays `false`, and Windows
+/// keeps pinch zoom in both engines. Flip it in ROADMAP P5, when the Pinch recognizer and the
+/// mapper emit zoom, then re-check the zoom gate, the advisory and SETTINGS_SPEC §3 and §9 rule 4.
+pub const ENGINE_PINCH_READY: bool = false;
+
+/// Whether the engine, rather than Windows, performs pinch zoom for `s`: zoom is wanted, the
+/// MacPadify scroll engine is selected, the master switch is on, and the engine can pinch
+/// (`pinch_ready`, see [`ENGINE_PINCH_READY`]).
+pub fn engine_takes_pinch(s: &Settings, pinch_ready: bool) -> bool {
+    s.general.enabled
+        && s.scroll_zoom.zoom_in_out
+        && s.scroll_zoom.scroll_engine == Engine::Macpadify
+        && pinch_ready
+}
+
 /// Key → desired DWORD value. Keys absent from the plan are left untouched.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct SystemPlan(pub BTreeMap<SystemTouchpadKey, u32>);
@@ -43,101 +59,117 @@ impl SystemPlan {
     /// planned and ownership-driven keys (3/4-finger slide/tap) are omitted so originals stay.
     /// `general.enabled = false` yields an empty plan (the agent restores originals instead).
     pub fn from_settings(s: &Settings) -> SystemPlan {
-        use SystemTouchpadKey as K;
-        let mut m = BTreeMap::new();
-        if !s.general.enabled {
-            return SystemPlan(m);
-        }
-        let on = |b: bool| u32::from(b);
-        let p = &s.point_click;
-        let z = &s.scroll_zoom;
-        let macpadify_scroll = z.scroll_engine == Engine::Macpadify;
+        plan_with(s, ENGINE_PINCH_READY)
+    }
+}
 
-        m.insert(K::TapEnabled, on(p.tap_to_click));
-        m.insert(
-            K::TapAndDragEnabled,
-            on(matches!(
-                s.dragging.style,
-                DragStyle::DoubleTap | DragStyle::DoubleTapLock
-            )),
-        );
-        m.insert(
-            K::TwoFingerTapEnabled,
-            on(p.secondary_click == SecondaryClick::TwoFinger),
-        );
-        m.insert(
-            K::RightClickZoneEnabled,
-            on(p.secondary_click == SecondaryClick::BottomRight),
-        );
-        m.insert(K::PanEnabled, on(!macpadify_scroll));
-        m.insert(K::ZoomEnabled, on(z.zoom_in_out && !macpadify_scroll));
-        // VERIFY on hardware: Windows' default ("down motion scrolls up") already matches macOS
-        // natural scrolling, so natural = not reversed.
-        m.insert(K::ScrollDirectionReversed, on(!z.natural_scrolling));
-        m.insert(K::CursorSpeed, (p.tracking_speed * 20.0).round() as u32);
-        m.insert(
-            K::AllowActiveWhenMousePresent,
-            on(!p.ignore_when_mouse_present),
-        );
-        // Haptic keys are skipped by the platform when the device lacks the capability.
-        m.insert(K::FeedbackEnabled, on(p.force_click_haptics));
-        m.insert(
-            K::FeedbackIntensity,
-            (p.haptic_intensity * 100.0).round() as u32,
-        );
-        m.insert(
-            K::ClickForceSensitivity,
-            match p.click_pressure {
-                ClickPressure::Light => 0,
-                ClickPressure::Medium => 50,
-                ClickPressure::Firm => 100,
-            },
-        );
+/// [`SystemPlan::from_settings`] with the engine's pinch readiness passed in, so both states of
+/// [`ENGINE_PINCH_READY`] can be tested.
+fn plan_with(s: &Settings, pinch_ready: bool) -> SystemPlan {
+    use SystemTouchpadKey as K;
+    let mut m = BTreeMap::new();
+    if !s.general.enabled {
+        return SystemPlan(m);
+    }
+    let on = |b: bool| u32::from(b);
+    let p = &s.point_click;
+    let z = &s.scroll_zoom;
+    let macpadify_scroll = z.scroll_engine == Engine::Macpadify;
 
-        if s.general.manage_windows_gestures {
-            let g = &s.gestures;
-            let b = &s.bindings;
-            let choices = [g.swipe_between_desktops, g.mission_control, g.app_expose];
-            let none = crate::Action::None;
-            let owns_three_motion = s.dragging.style == DragStyle::ThreeFinger
-                || choices.contains(&FingerChoice::Three)
-                || matches!(
-                    g.swipe_between_pages,
-                    PageSwipe::Three | PageSwipe::TwoOrThree
-                )
-                || [
-                    &b.swipe_up_three,
-                    &b.swipe_down_three,
-                    &b.swipe_left_three,
-                    &b.swipe_right_three,
-                ]
-                .iter()
-                .any(|a| **a != none);
-            let owns_four_motion = choices.contains(&FingerChoice::Four)
-                || [
-                    &b.swipe_up_four,
-                    &b.swipe_down_four,
-                    &b.swipe_left_four,
-                    &b.swipe_right_four,
-                ]
-                .iter()
-                .any(|a| **a != none);
-            let owns_three_tap = p.look_up == LookUp::ThreeFingerTap || b.tap_three != none;
-            let owns_four_tap = b.tap_four != none;
-            // 0 = Windows does nothing for that gesture; ownership-free keys stay untouched.
-            for (owned, key) in [
-                (owns_three_motion, K::ThreeFingerSlideEnabled),
-                (owns_three_tap, K::ThreeFingerTapEnabled),
-                (owns_four_motion, K::FourFingerSlideEnabled),
-                (owns_four_tap, K::FourFingerTapEnabled),
-            ] {
-                if owned {
-                    m.insert(key, 0);
-                }
+    m.insert(K::TapEnabled, on(p.tap_to_click));
+    m.insert(
+        K::TapAndDragEnabled,
+        on(matches!(
+            s.dragging.style,
+            DragStyle::DoubleTap | DragStyle::DoubleTapLock
+        )),
+    );
+    m.insert(
+        K::TwoFingerTapEnabled,
+        on(p.secondary_click == SecondaryClick::TwoFinger),
+    );
+    m.insert(
+        K::RightClickZoneEnabled,
+        on(p.secondary_click == SecondaryClick::BottomRight),
+    );
+    m.insert(K::PanEnabled, on(!macpadify_scroll));
+    // Once the engine can pinch, it owns pinch and Windows pinch zoom must be off, or both
+    // zoom. Until then Windows keeps pinch zoom. SETTINGS_SPEC §3 and §9 rule 4 explain it.
+    m.insert(
+        K::ZoomEnabled,
+        on(z.zoom_in_out && !engine_takes_pinch(s, pinch_ready)),
+    );
+    // VERIFY on hardware: Windows' default ("down motion scrolls up") already matches macOS
+    // natural scrolling, so natural = not reversed.
+    m.insert(K::ScrollDirectionReversed, on(!z.natural_scrolling));
+    m.insert(K::CursorSpeed, (p.tracking_speed * 20.0).round() as u32);
+    m.insert(
+        K::AllowActiveWhenMousePresent,
+        on(!p.ignore_when_mouse_present),
+    );
+    // Haptic keys are skipped by the platform when the device lacks the capability.
+    m.insert(K::FeedbackEnabled, on(p.force_click_haptics));
+    m.insert(
+        K::FeedbackIntensity,
+        (p.haptic_intensity * 100.0).round() as u32,
+    );
+    m.insert(
+        K::ClickForceSensitivity,
+        match p.click_pressure {
+            ClickPressure::Light => 0,
+            ClickPressure::Medium => 50,
+            ClickPressure::Firm => 100,
+        },
+    );
+
+    if s.general.manage_windows_gestures {
+        let g = &s.gestures;
+        let b = &s.bindings;
+        // Windows gestures are global, so a binding claims its finger count if it is set
+        // globally or in an app rule that can match and does not `disable_all`. A shadowed
+        // rule never matches and a disabled app fires nothing, so neither claims anything.
+        // Per-app overrides cannot give a gesture back to Windows: see SETTINGS_SPEC §7.
+        let live_rules: Vec<&AppRule> = reachable_app_rules(&s.app_rules)
+            .filter(|r| !r.disable_all)
+            .collect();
+        let none = crate::Action::None;
+        let used = |key: &str, global: &crate::Action| {
+            *global != none
+                || live_rules
+                    .iter()
+                    .any(|r| r.bindings.get(key).is_some_and(|a| *a != none))
+        };
+        let choices = [g.swipe_between_desktops, g.mission_control, g.app_expose];
+        let owns_three_motion = s.dragging.style == DragStyle::ThreeFinger
+            || choices.contains(&FingerChoice::Three)
+            || matches!(
+                g.swipe_between_pages,
+                PageSwipe::Three | PageSwipe::TwoOrThree
+            )
+            || used("swipe_up_three", &b.swipe_up_three)
+            || used("swipe_down_three", &b.swipe_down_three)
+            || used("swipe_left_three", &b.swipe_left_three)
+            || used("swipe_right_three", &b.swipe_right_three);
+        let owns_four_motion = choices.contains(&FingerChoice::Four)
+            || used("swipe_up_four", &b.swipe_up_four)
+            || used("swipe_down_four", &b.swipe_down_four)
+            || used("swipe_left_four", &b.swipe_left_four)
+            || used("swipe_right_four", &b.swipe_right_four);
+        let owns_three_tap = p.look_up == LookUp::ThreeFingerTap || used("tap_three", &b.tap_three);
+        let owns_four_tap = used("tap_four", &b.tap_four);
+        // 0 = Windows does nothing for that gesture; ownership-free keys stay untouched.
+        for (owned, key) in [
+            (owns_three_motion, K::ThreeFingerSlideEnabled),
+            (owns_three_tap, K::ThreeFingerTapEnabled),
+            (owns_four_motion, K::FourFingerSlideEnabled),
+            (owns_four_tap, K::FourFingerTapEnabled),
+        ] {
+            if owned {
+                m.insert(key, 0);
             }
         }
-        SystemPlan(m)
     }
+    SystemPlan(m)
 }
 
 #[cfg(test)]
@@ -169,5 +201,286 @@ mod tests {
             .contains_key(&SystemTouchpadKey::ThreeFingerSlideEnabled));
         s.general.enabled = false;
         assert!(SystemPlan::from_settings(&s).0.is_empty());
+    }
+
+    /// Settings that claim no Windows gesture: dragging, page swipes, the 3- and 4-finger
+    /// gesture choices, the three-finger look-up tap and every binding are off or none. Each
+    /// ownership test adds exactly one source on top of this.
+    fn quiet_settings() -> Settings {
+        let mut s = Settings::default();
+        s.dragging.style = DragStyle::Off;
+        s.gestures.swipe_between_pages = PageSwipe::Off;
+        s.gestures.swipe_between_desktops = FingerChoice::Off;
+        s.gestures.mission_control = FingerChoice::Off;
+        s.gestures.app_expose = FingerChoice::Off;
+        s.point_click.look_up = LookUp::Off;
+        s
+    }
+
+    fn keys() -> crate::Action {
+        crate::Action::Keys {
+            chord: crate::KeyChord::new("Ctrl+Shift+Esc"),
+        }
+    }
+
+    /// Appends an app rule for `process` with the given binding overrides.
+    fn add_rule(
+        s: &mut Settings,
+        process: &str,
+        disable_all: bool,
+        overrides: &[(&str, crate::Action)],
+    ) {
+        s.app_rules.push(AppRule {
+            process: process.into(),
+            disable_all,
+            bindings: overrides
+                .iter()
+                .map(|(k, a)| ((*k).to_owned(), a.clone()))
+                .collect(),
+        });
+    }
+
+    /// Every binding key that feeds ownership, with the Windows key it claims.
+    const OWNED_BY_BINDING: [(&str, SystemTouchpadKey); 10] = [
+        ("swipe_up_three", SystemTouchpadKey::ThreeFingerSlideEnabled),
+        (
+            "swipe_down_three",
+            SystemTouchpadKey::ThreeFingerSlideEnabled,
+        ),
+        (
+            "swipe_left_three",
+            SystemTouchpadKey::ThreeFingerSlideEnabled,
+        ),
+        (
+            "swipe_right_three",
+            SystemTouchpadKey::ThreeFingerSlideEnabled,
+        ),
+        ("swipe_up_four", SystemTouchpadKey::FourFingerSlideEnabled),
+        ("swipe_down_four", SystemTouchpadKey::FourFingerSlideEnabled),
+        ("swipe_left_four", SystemTouchpadKey::FourFingerSlideEnabled),
+        (
+            "swipe_right_four",
+            SystemTouchpadKey::FourFingerSlideEnabled,
+        ),
+        ("tap_three", SystemTouchpadKey::ThreeFingerTapEnabled),
+        ("tap_four", SystemTouchpadKey::FourFingerTapEnabled),
+    ];
+
+    #[test]
+    fn quiet_settings_claim_no_windows_gesture() {
+        let plan = SystemPlan::from_settings(&quiet_settings());
+        for key in [
+            SystemTouchpadKey::ThreeFingerSlideEnabled,
+            SystemTouchpadKey::ThreeFingerTapEnabled,
+            SystemTouchpadKey::FourFingerSlideEnabled,
+            SystemTouchpadKey::FourFingerTapEnabled,
+        ] {
+            assert_eq!(plan.0.get(&key), None, "{key:?}");
+        }
+    }
+
+    /// Each binding key claims its own Windows gesture from an app rule. A typo in a key would
+    /// name no real binding, so the test also checks every key against `BINDING_KEYS`.
+    #[test]
+    fn each_app_rule_binding_claims_its_windows_gesture() {
+        for (binding, owned) in OWNED_BY_BINDING {
+            assert!(
+                BINDING_KEYS.contains(&binding),
+                "{binding} is not a binding key"
+            );
+            let mut s = quiet_settings();
+            add_rule(&mut s, "photoshop.exe", false, &[(binding, keys())]);
+            assert_eq!(
+                SystemPlan::from_settings(&s).0.get(&owned).copied(),
+                Some(0),
+                "{binding}"
+            );
+        }
+    }
+
+    /// Windows gestures are global, so a binding claims its finger count if it is set globally
+    /// or in an app rule that can match and does not `disable_all`. A `disable_all` rule and a
+    /// rule shadowed by an earlier rule for the same process (first match wins) claim nothing.
+    #[test]
+    fn ownership_follows_the_rules_an_app_can_reach() {
+        use SystemTouchpadKey as K;
+        type Edit = fn(&mut Settings);
+        let cases: &[(&str, Edit, K, Option<u32>)] = &[
+            (
+                "global 4-finger swipe",
+                |s| s.bindings.swipe_up_four = keys(),
+                K::FourFingerSlideEnabled,
+                Some(0),
+            ),
+            (
+                "app-rule 3-finger swipe leaves 4-finger slide to Windows",
+                |s| add_rule(s, "photoshop.exe", false, &[("swipe_left_three", keys())]),
+                K::FourFingerSlideEnabled,
+                None,
+            ),
+            (
+                "app-rule override to none claims nothing",
+                |s| {
+                    add_rule(
+                        s,
+                        "photoshop.exe",
+                        false,
+                        &[("swipe_up_four", crate::Action::None)],
+                    )
+                },
+                K::FourFingerSlideEnabled,
+                None,
+            ),
+            (
+                "global binding with a none override in an app still claims",
+                |s| {
+                    s.bindings.swipe_up_four = keys();
+                    add_rule(
+                        s,
+                        "photoshop.exe",
+                        false,
+                        &[("swipe_up_four", crate::Action::None)],
+                    );
+                },
+                K::FourFingerSlideEnabled,
+                Some(0),
+            ),
+            (
+                "disable_all rule does not claim its bindings",
+                |s| add_rule(s, "photoshop.exe", true, &[("swipe_up_four", keys())]),
+                K::FourFingerSlideEnabled,
+                None,
+            ),
+            (
+                "disable_all rule does not release a global binding",
+                |s| {
+                    s.bindings.swipe_up_four = keys();
+                    add_rule(s, "photoshop.exe", true, &[]);
+                },
+                K::FourFingerSlideEnabled,
+                Some(0),
+            ),
+            (
+                "rule shadowed by a disable_all rule claims nothing",
+                |s| {
+                    add_rule(s, "x.exe", true, &[]);
+                    add_rule(s, "x.exe", false, &[("swipe_up_four", keys())]);
+                },
+                K::FourFingerSlideEnabled,
+                None,
+            ),
+            (
+                "shadowing is case-insensitive",
+                |s| {
+                    add_rule(s, "X.EXE", true, &[]);
+                    add_rule(s, "x.exe", false, &[("swipe_up_four", keys())]);
+                },
+                K::FourFingerSlideEnabled,
+                None,
+            ),
+            (
+                "shadowed rule's 3-finger binding claims nothing",
+                |s| {
+                    add_rule(s, "x.exe", false, &[("swipe_up_four", keys())]);
+                    add_rule(s, "x.exe", false, &[("swipe_left_three", keys())]);
+                },
+                K::ThreeFingerSlideEnabled,
+                None,
+            ),
+            (
+                "shadowing only applies within one process",
+                |s| {
+                    add_rule(s, "a.exe", true, &[]);
+                    add_rule(s, "b.exe", false, &[("swipe_up_four", keys())]);
+                },
+                K::FourFingerSlideEnabled,
+                Some(0),
+            ),
+        ];
+        for (case, edit, key, want) in cases {
+            let mut s = quiet_settings();
+            edit(&mut s);
+            assert_eq!(
+                SystemPlan::from_settings(&s).0.get(key).copied(),
+                *want,
+                "{case}"
+            );
+        }
+    }
+
+    /// `scroll_engine = macpadify` hands pinch to the engine only once it can pinch
+    /// (`ENGINE_PINCH_READY`). Both states are tested through `plan_with`.
+    #[test]
+    fn pinch_zoom_moves_to_the_engine_only_when_it_is_ready() {
+        use SystemTouchpadKey as K;
+        type Edit = fn(&mut Settings);
+        let macpadify: Edit = |s| s.scroll_zoom.scroll_engine = Engine::Macpadify;
+        let cases: &[(&str, Edit, bool, Option<u32>)] = &[
+            ("windows engine, not ready", |_| {}, false, Some(1)),
+            ("windows engine, ready", |_| {}, true, Some(1)),
+            (
+                "macpadify, not ready: Windows keeps pinch",
+                macpadify,
+                false,
+                Some(1),
+            ),
+            (
+                "macpadify, ready: engine takes pinch",
+                macpadify,
+                true,
+                Some(0),
+            ),
+            (
+                "macpadify, zoom off, not ready",
+                |s| {
+                    s.scroll_zoom.scroll_engine = Engine::Macpadify;
+                    s.scroll_zoom.zoom_in_out = false;
+                },
+                false,
+                Some(0),
+            ),
+            (
+                "macpadify, zoom off, ready",
+                |s| {
+                    s.scroll_zoom.scroll_engine = Engine::Macpadify;
+                    s.scroll_zoom.zoom_in_out = false;
+                },
+                true,
+                Some(0),
+            ),
+            (
+                "master switch off plans no zoom, ready",
+                |s| {
+                    s.scroll_zoom.scroll_engine = Engine::Macpadify;
+                    s.general.enabled = false;
+                },
+                true,
+                None,
+            ),
+        ];
+        for (case, edit, ready, want) in cases {
+            let mut s = Settings::default();
+            edit(&mut s);
+            assert_eq!(
+                plan_with(&s, *ready).0.get(&K::ZoomEnabled).copied(),
+                *want,
+                "{case}"
+            );
+        }
+    }
+
+    /// Shipped state: the engine cannot pinch yet, so the MacPadify scroll engine leaves Windows
+    /// pinch zoom on. This fails once `ENGINE_PINCH_READY` is flipped, which is intended: the
+    /// ROADMAP P5 exit step re-checks this expectation.
+    #[test]
+    fn shipped_plan_keeps_windows_pinch_zoom_under_macpadify() {
+        let mut s = Settings::default();
+        s.scroll_zoom.scroll_engine = Engine::Macpadify;
+        assert_eq!(
+            SystemPlan::from_settings(&s)
+                .0
+                .get(&SystemTouchpadKey::ZoomEnabled),
+            Some(&1)
+        );
     }
 }

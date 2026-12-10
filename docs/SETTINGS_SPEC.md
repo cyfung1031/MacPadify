@@ -55,7 +55,7 @@ Columns
 | `scroll_zoom.scroll_engine` | `"windows"` \| `"macpadify"` | `"windows"` | — | `macpadify` = our pan + macOS inertia (ENG+SUP, requires OS pan off) |
 | `scroll_zoom.scroll_speed` | 0.0‥1.0 | 0.5 | Accessibility ▸ Scrolling speed | ENG (macpadify engine only) |
 | `scroll_zoom.momentum` | off \| short \| natural \| long | natural | Accessibility ▸ "with inertia" | ENG (macpadify engine only) |
-| `scroll_zoom.zoom_in_out` | bool | true | Zoom in or out (pinch) | `OS` (`zoomEnabled`) |
+| `scroll_zoom.zoom_in_out` | bool | true | Zoom in or out (pinch) | `OS` (`zoomEnabled`). With `scroll_engine = macpadify`, Windows keeps pinch until the engine can pinch (`ENGINE_PINCH_READY`, ROADMAP P5); then the engine owns pinch and Windows zoom is off (§9 rule 4) |
 | `scroll_zoom.smart_zoom` | bool | true | Smart zoom (double-tap two fingers) | ENG → `bindings.smart_zoom` |
 | `scroll_zoom.rotate` | bool | false | Rotate | ENG → `bindings.rotate_cw/ccw` (default: none; many apps have no rotate) |
 
@@ -128,6 +128,11 @@ drag — are not rebindable): `look_up`, `smart_zoom`, `rotate_cw`, `rotate_ccw`
   First matching rule wins; evaluated by `mp-actions` via `ForegroundApp`. `disable_all`
   suppresses every gesture in that app. A drag already in progress still releases its button;
   its owed smoothing motion is dropped, not moved into the app.
+  - **Limitation:** Windows' touchpad gestures are global, and MacPadify cannot hand one back to
+    Windows for a single app. A `disable_all` rule therefore cannot restore a Windows gesture in
+    its app. If any binding (global, or in another rule) needs that finger count, Windows'
+    version is off everywhere, including in the `disable_all` app, and the gesture does nothing
+    there. A `disable_all` rule's own bindings never count toward that ownership (§9 rule 3).
 
 ## 8. `advanced` (collapsed "Fine tuning" in UI; every value in mm/ms)
 
@@ -169,8 +174,20 @@ binding key is dropped from its rule, not the whole rule (both logged only).
    back to `two_finger_scroll`. (Mission Control = up and App Exposé = down never collide.)
 3. `manage_windows_gestures = true` ⇒ the system plan turns Windows 3-/4-finger swipes and taps
    off whenever MacPadify owns those finger counts (see `WINDOWS_INTEGRATION.md` §5).
+   Ownership covers the global `bindings` and the `bindings` of every app rule that does not set
+   `disable_all`. Windows' gestures are global, so one app binding on a finger count takes that
+   count from Windows everywhere. A `disable_all` rule never fires, so its bindings claim
+   nothing. A rule shadowed by an earlier rule for the same process never matches (first match
+   wins, names compare case-insensitively, as in the action mapper), so it claims nothing either.
+   Limitation: an app cannot get a Windows gesture back this way (§7).
 4. `scroll_engine = macpadify` ⇒ Windows pan is turned off (else double scrolling) and
-   `swipe_between_pages = two_finger_scroll` is recognized by our engine.
+   `swipe_between_pages = two_finger_scroll` is recognized by our engine. Pinch is gated on
+   `ENGINE_PINCH_READY` (`mp-config::system_plan`), which is `false` until ROADMAP P5. Today Windows
+   keeps pinch zoom in both scroll engines until `ENGINE_PINCH_READY` is set in ROADMAP P5. Once
+   it is `true`, the engine's `Pinch` recognizer owns pinch in this mode (`GESTURE_ENGINE.md` §3):
+   Windows pinch zoom is turned off, so the two do not both zoom, `zoom_in_out` still reads On,
+   and `validate` shows `warn-zoom-macpadify-pinch` under the zoom row. Both apply only when the
+   master switch and `zoom_in_out` are on.
 5. `pointer_engine = macpadify` ⇒ requires the suppressor; if the hook fails to install the
    agent falls back to `windows` and reports a warning.
 6. `secondary_click = bottom_left` ⇒ OS right-click zone off; ENG+SUP remaps.

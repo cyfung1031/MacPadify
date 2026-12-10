@@ -436,6 +436,26 @@ pub struct AppRule {
     pub bindings: BTreeMap<String, Action>,
 }
 
+/// The app rule that governs `process`, or `None` when global bindings apply. First match wins
+/// and names compare ASCII case-insensitively. The action mapper and the system plan both use
+/// this, so they agree on which rule an app gets.
+pub fn matching_rule<'a>(rules: &'a [AppRule], process: &str) -> Option<&'a AppRule> {
+    rules
+        .iter()
+        .find(|r| r.process.eq_ignore_ascii_case(process))
+}
+
+/// The rules some process can actually match: a rule preceded by an earlier rule for the same
+/// process (ASCII case-insensitive, as in [`matching_rule`]) never matches, so it is skipped.
+pub fn reachable_app_rules(rules: &[AppRule]) -> impl Iterator<Item = &AppRule> {
+    rules.iter().enumerate().filter_map(move |(i, rule)| {
+        let shadowed = rules[..i]
+            .iter()
+            .any(|earlier| earlier.process.eq_ignore_ascii_case(&rule.process));
+        (!shadowed).then_some(rule)
+    })
+}
+
 // ───────────────────────────── §8 advanced ─────────────────────────────
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -479,6 +499,52 @@ impl Default for Advanced {
             palm_rejection: PalmRejection::Normal,
             thumb_zone_mm: 15.0,
             gesture_cooldown_ms: 350,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rule(process: &str, disable_all: bool) -> AppRule {
+        AppRule {
+            process: process.into(),
+            disable_all,
+            ..AppRule::default()
+        }
+    }
+
+    /// A rule is reachable exactly when `matching_rule` returns it for its own name. The list
+    /// has duplicate and mixed-case names, so a lookup that picks the last match, ignores case,
+    /// or a reachability filter that disagrees with the lookup all fail here.
+    #[test]
+    fn reachable_rules_are_exactly_the_ones_matching_rule_returns() {
+        let rules = vec![
+            rule("a.exe", true),
+            rule("A.EXE", false),
+            rule("b.exe", false),
+            rule("B.exe", true),
+            rule("a.exe", false),
+            rule("c.exe", false),
+        ];
+        let reachable: Vec<&AppRule> = reachable_app_rules(&rules).collect();
+        assert_eq!(
+            reachable.len(),
+            3,
+            "a.exe, b.exe and c.exe are each reached once"
+        );
+        for rule in &rules {
+            let hit = matching_rule(&rules, &rule.process)
+                .expect("every rule's own name matches some rule");
+            let is_reachable = reachable.iter().any(|r| std::ptr::eq(*r, rule));
+            assert_eq!(
+                std::ptr::eq(hit, rule),
+                is_reachable,
+                "{:?} (disable_all = {})",
+                rule.process,
+                rule.disable_all
+            );
         }
     }
 }
