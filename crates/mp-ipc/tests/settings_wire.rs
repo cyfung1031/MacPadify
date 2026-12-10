@@ -1,4 +1,4 @@
-//! Protocol v1 wire shape of `Settings` (review CFG-01). The settings file's spellings
+//! Wire shape of `Settings` in protocol 2 (review CFG-01). The settings file's spellings
 //! (`pause_hotkey = "none"`, `button = "primary"`) live in `mp_config::disk` and must not leak
 //! into the JSON embedded in `Welcome` / `SetSettings`.
 
@@ -7,8 +7,8 @@ use mp_ipc::protocol::{UiToAgent, PROTOCOL_VERSION};
 use serde_json::{json, Value};
 
 #[test]
-fn v1_wire_spells_no_hotkey_as_null_and_buttons_as_mouse_buttons() {
-    assert_eq!(PROTOCOL_VERSION, 1, "wire shape below is protocol v1");
+fn protocol_2_wire_spells_no_hotkey_as_null_and_buttons_as_mouse_buttons() {
+    assert_eq!(PROTOCOL_VERSION, 2, "wire shape below is protocol 2");
     let mut s = Settings::default();
     s.general.pause_hotkey = None;
     s.dragging.button = MouseButton::Right;
@@ -31,9 +31,10 @@ fn v1_json_from_an_older_peer_decodes() {
     let msg = json!({ "type": "set_settings", "settings": v });
     let decoded: UiToAgent =
         serde_json::from_value(msg).expect("SetSettings with a v1 Settings decodes");
-    let UiToAgent::SetSettings { settings } = decoded else {
+    let UiToAgent::SetSettings { settings, seq } = decoded else {
         panic!("wrong message");
     };
+    assert_eq!(seq, None, "an older UI sends no seq");
     assert_eq!(
         settings.general.pause_hotkey, None,
         "null is no hotkey, not a chord"

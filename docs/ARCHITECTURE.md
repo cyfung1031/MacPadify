@@ -78,8 +78,9 @@ Why two processes (decision record):
   into its own process (and its own threads) removes that class of bug entirely.
 - The agent can run elevated (to inject into elevated windows, see UIPI in
   `WINDOWS_INTEGRATION.md`) while the UI runs as a normal user.
-- A UI crash never stops gestures; an agent restart never loses unsaved UI state (the UI
-  reconnects and re-sends).
+- A UI crash never stops gestures. After an agent restart the UI reconnects and shows the agent's
+  `Welcome` state; it does not re-send edits from the earlier connection, so a stale queue can't
+  overwrite newer settings (UI_DESIGN.md §7).
 - The UI's memory (renderer, fonts, models) is only paid while the window is open: the
   settings process exits when its window closes.
 
@@ -273,7 +274,7 @@ mock bundle elsewhere, so `macpadify --mock` runs on macOS for UI/IPC developmen
 startup: SettingsStore::load()  → migrate(version) → validate::normalize()
          → apply_system(SystemTouchpad)   (only keys MacPadify manages, remembering originals)
          → broadcast Arc<Settings>
-UI edit: SetSettings(s) → validate::normalize → broadcast → reply SettingsApplied
+UI edit: SetSettings(s, seq) → validate::normalize → broadcast → reply SettingsApplied(reply_to = seq)
          → apply only the OS side effects that changed (plan, autostart, hotkey, tray, hook)
          → persist 500 ms after the last edit (a slider drag is one write, not hundreds)
 quit:    flush pending save → stop threads → if restore_windows_gestures_on_exit →
@@ -355,13 +356,27 @@ shows a warning (`warn-settings-unreadable` or `warn-settings-unwritable`). Bad 
 ## 10. Versioning
 
 - `Settings.version` (u32) with forward migrations in `mp-config::migrate`.
-- `mp-ipc::PROTOCOL_VERSION`; `Hello` handshake rejects mismatches with a user-visible
+- `mp-ipc::PROTOCOL_VERSION` is 2. Protocol 2 added the edit reply correlation (`SetSettings.seq`,
+  `SettingsApplied.reply_to`) and `Hello.window` (one settings window at a time). A protocol 1
+  UI is refused with the same "Restart MacPadify to finish updating" path, because its replies
+  cannot be told apart from another window's.
+- `Hello` handshake rejects mismatches with a user-visible
   "Restart MacPadify to finish updating" message. The agent enforces it per connection
   (`mp-agent/src/session.rs`): until a `Hello` with the exact version arrives, every command
   except the one-shot launcher's `OpenSettings` is refused with `err-protocol-mismatch`, and no
   broadcast (status, devices, errors) is sent to the connection. The reader also bounds how long
   and how often a peer may fail the handshake (§2, IPC decode errors).
   One-shot clients that need a command (`Quit` on take-over) send `Hello` first.
+- **Take-over across the upgrade.** `--uninstall` and `--restore-windows` stop a running agent by
+  sending `Hello` (protocol 2, `window: false`) and then `Quit`. A protocol 1 agent refuses the
+  `Hello` with `err-protocol-mismatch` and never sees the `Quit`, so the command cannot stop it
+  and reports "the running MacPadify agent did not quit" after 5 s. Quit the old agent first
+  (tray menu, or end the task), then run the maintenance command.
+- **Window liveness messages** (protocol 2, unreleased, so no bump). `AgentToUi::Activate` carries
+  `token: u64`; the settings window answers `UiToAgent::Activated { token }` from its UI thread.
+  The agent drops a window that does not answer within 3 s, sending it
+  `AgentToUi::Error { message_id: "err-settings-unresponsive" }` first; that window exits the
+  process (UI_DESIGN.md §7 "Frozen window"). The check runs only on a user's Open Settings request.
 - `.mprec` header carries its own format version.
 
 ---

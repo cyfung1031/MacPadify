@@ -40,6 +40,7 @@ export component GeneralPane inherits ScrollView {
             // TODO [P3]: ShortcutRecorder component (UI_DESIGN.md §4).
             LineEdit {
                 width: 220px;
+                enabled: Bridge.loaded;
                 text <=> Bridge.pause-hotkey;
                 accepted => { Bridge.edited(); }
             }
@@ -49,6 +50,7 @@ export component GeneralPane inherits ScrollView {
             key: "general.language";
             LineEdit {
                 width: 220px;
+                enabled: Bridge.loaded;
                 text <=> Bridge.language;
                 accepted => { Bridge.edited(); }
             }

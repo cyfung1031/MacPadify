@@ -347,9 +347,12 @@ mod tests {
         vec![
             UiToAgent::Hello {
                 protocol: PROTOCOL_VERSION,
+                window: true,
             },
+            UiToAgent::Activated { token: 42 },
             UiToAgent::SetSettings {
                 settings: Box::new(settings),
+                seq: Some(42),
             },
             UiToAgent::SubscribeFrames { enabled: true },
             UiToAgent::SubscribeGestures { enabled: false },
@@ -410,6 +413,7 @@ mod tests {
                     key: "k".into(),
                     message_id: "m".into(),
                 }],
+                reply_to: Some(42),
             },
             AgentToUi::Status {
                 status: AgentStatus::default(),
@@ -434,7 +438,7 @@ mod tests {
                 message_id: "err-protocol-mismatch".into(),
                 detail: "agent 1, ui 2".into(),
             },
-            AgentToUi::Activate,
+            AgentToUi::Activate { token: 42 },
         ]
     }
 
@@ -982,6 +986,7 @@ mod tests {
     fn every_ui_to_agent_tag_is_pinned() {
         let expected = [
             ("hello", "Hello"),
+            ("activated", "Activated"),
             ("set_settings", "SetSettings"),
             ("subscribe_frames", "SubscribeFrames"),
             ("subscribe_gestures", "SubscribeGestures"),
@@ -1031,8 +1036,50 @@ mod tests {
 
     #[test]
     fn hello_wire_shape_is_stable() {
-        let v = serde_json::to_value(UiToAgent::Hello { protocol: 1 }).unwrap();
-        assert_eq!(v, json!({"type": "hello", "protocol": 1}));
+        let v = serde_json::to_value(UiToAgent::Hello {
+            protocol: 2,
+            window: true,
+        })
+        .unwrap();
+        assert_eq!(v, json!({"type": "hello", "protocol": 2, "window": true}));
+    }
+
+    #[test]
+    fn hello_without_window_flag_does_not_decode() {
+        // `window` is required: a peer that omits it is a decode error, never a launcher
+        // (fail closed; UI_DESIGN.md §7 "One settings window").
+        for body in [
+            br#"{"type":"hello","protocol":2}"#.as_slice(),
+            br#"{"type":"hello","protocol":2,"window":null}"#.as_slice(),
+        ] {
+            let parsed: Result<UiToAgent, _> = serde_json::from_slice(body);
+            assert!(
+                parsed.is_err(),
+                "decoded {:?}",
+                String::from_utf8_lossy(body)
+            );
+        }
+        let ok: UiToAgent =
+            serde_json::from_slice(br#"{"type":"hello","protocol":2,"window":false}"#).unwrap();
+        assert_eq!(
+            ok,
+            UiToAgent::Hello {
+                protocol: 2,
+                window: false
+            }
+        );
+    }
+
+    #[test]
+    fn activate_and_activated_wire_shapes_are_stable() {
+        assert_eq!(
+            serde_json::to_value(AgentToUi::Activate { token: 7 }).unwrap(),
+            json!({"type": "activate", "token": 7})
+        );
+        assert_eq!(
+            serde_json::to_value(UiToAgent::Activated { token: 7 }).unwrap(),
+            json!({"type": "activated", "token": 7})
+        );
     }
 
     // ---- fuzz-style robustness (deterministic) -----------------------------------------------
@@ -1251,7 +1298,14 @@ mod tests {
         bytes.extend_from_slice(b"{x}");
         bytes.extend_from_slice(&0u32.to_le_bytes());
         let mut good = Vec::new();
-        write_message(&mut good, &UiToAgent::Hello { protocol: 1 }).unwrap();
+        write_message(
+            &mut good,
+            &UiToAgent::Hello {
+                protocol: 2,
+                window: false,
+            },
+        )
+        .unwrap();
         bytes.extend_from_slice(&good);
         let mut r = bytes.as_slice();
         let mut policy = DecodeErrorPolicy::default();
@@ -1266,6 +1320,12 @@ mod tests {
                 Err(e) => assert!(matches!(policy.on_error(&e), ReadAction::Continue(_))),
             }
         }
-        assert_eq!(decoded, Some(UiToAgent::Hello { protocol: 1 }));
+        assert_eq!(
+            decoded,
+            Some(UiToAgent::Hello {
+                protocol: 2,
+                window: false
+            })
+        );
     }
 }

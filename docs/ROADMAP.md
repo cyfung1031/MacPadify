@@ -33,6 +33,9 @@ protocol, Slint shell with all tabs and rows bound, mock platform, docs.
 - `pipe.rs` (named pipe + SDDL), vm, every row live; Try-it sandbox; live visualizer;
   `Activate` brings the window to the front.
 - Manual: every row changes behaviour without restart; warnings shown on conflicts.
+- Manual (Windows): hold a title-bar drag on the settings window for 10 s, click Open Settings
+  from the tray during the drag, and confirm the window is not replaced (UI_DESIGN.md §7
+  "Frozen window": the reply is expected to be delivered in the modal loop).
 
 ## P4 — System integration
 - `system_touchpad.rs` (SPI + registry), originals restore, autostart (self-healing path),
