@@ -63,4 +63,9 @@ impl SystemTouchpad for WindowsSystemTouchpad {
         let _ = plan;
         todo!("[P4] write SPI struct once + registry values; return keys needing sign-out (VERIFY)")
     }
+
+    fn remove(&mut self, keys: &[SystemTouchpadKey]) -> Result<()> {
+        let _ = keys;
+        todo!("[P4] RegDeleteValueW for each registry-backed key")
+    }
 }

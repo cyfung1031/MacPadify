@@ -110,6 +110,9 @@ pub trait SystemTouchpad: Send {
     fn read(&self, key: SystemTouchpadKey) -> Result<Option<u32>>;
     /// Apply every key in the plan. Returns keys that need sign-out to take effect.
     fn apply(&mut self, plan: &SystemPlan) -> Result<Vec<SystemTouchpadKey>>;
+    /// Delete the value of each key, returning it to "not set". Only restore uses this, for keys
+    /// that had no value before MacPadify first wrote them; it must not write a default instead.
+    fn remove(&mut self, keys: &[SystemTouchpadKey]) -> Result<()>;
 }
 
 // ───────────────────────────── lifecycle ─────────────────────────────

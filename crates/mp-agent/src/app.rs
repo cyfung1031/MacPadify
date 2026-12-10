@@ -558,3 +558,165 @@ impl App {
         let _ = self.tray.show(false);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::system::scratch_paths;
+    use mp_config::SystemTouchpadKey as K;
+    use mp_platform::mock::{MemorySystemTouchpad, MockOptions};
+    use std::sync::Mutex;
+
+    /// Global pause hotkey registrar that fails its next `failures` calls.
+    #[derive(Default)]
+    struct FlakyHotkeys {
+        failures: Arc<Mutex<u32>>,
+        registered: Arc<Mutex<bool>>,
+    }
+
+    impl Hotkeys for FlakyHotkeys {
+        fn set_pause_hotkey(&mut self, chord: Option<&KeyChord>) -> mp_platform::Result<()> {
+            let mut failures = self.failures.lock().unwrap();
+            if *failures > 0 {
+                *failures -= 1;
+                return Err(mp_platform::Error::Os {
+                    api: "register hotkey",
+                    detail: "injected failure".into(),
+                });
+            }
+            *self.registered.lock().unwrap() = chord.is_some();
+            Ok(())
+        }
+    }
+
+    /// An `App` with the mock platform's devices, the given touchpad and hotkeys, and no
+    /// engine, clients or threads behind it.
+    fn test_app(paths: &Paths, touchpad: Box<dyn SystemTouchpad>, hotkeys: FlakyHotkeys) -> App {
+        let p = mp_platform::mock::platform(&MockOptions::default());
+        let (engine, _engine_rx) = unbounded();
+        let (tray_tx, _tray_rx) = unbounded();
+        App {
+            store: SettingsStore::new(paths.settings()),
+            originals: Originals::load(paths),
+            settings: Arc::new(Settings::default()),
+            warnings: Vec::new(),
+            devices: Vec::new(),
+            status: AgentStatus::default(),
+            capabilities: Capabilities::default(),
+            clients: HashMap::new(),
+            engine,
+            threads: Vec::new(),
+            applied: None,
+            save_due: None,
+            system_touchpad: touchpad,
+            autostart: p.autostart,
+            elevation: p.elevation,
+            suppressor: p.suppressor,
+            hotkeys: Box::new(hotkeys),
+            tray: (p.tray_factory)(tray_tx).unwrap(),
+            input: None,
+            _instance: p.instance,
+        }
+    }
+
+    #[test]
+    fn disabling_restores_what_was_there_before() {
+        let paths = scratch_paths("disable");
+        let mock = MemorySystemTouchpad::default();
+        let state = mock.shared();
+        state.lock().unwrap().values.insert(K::TapEnabled, 0);
+        let mut app = test_app(&paths, Box::new(mock), FlakyHotkeys::default());
+        app.apply_side_effects();
+        assert_eq!(state.lock().unwrap().values.get(&K::TapEnabled), Some(&1));
+
+        let mut off = (*app.settings).clone();
+        off.general.enabled = false;
+        app.set_settings(off);
+
+        let values = state.lock().unwrap().values.clone();
+        assert_eq!(values.get(&K::TapEnabled), Some(&0));
+        assert_eq!(values.get(&K::ThreeFingerSlideEnabled), None);
+        assert!(!paths.windows_originals().exists());
+    }
+
+    #[test]
+    fn unmanaging_gestures_restores_their_keys() {
+        let paths = scratch_paths("unmanage");
+        let mock = MemorySystemTouchpad::default();
+        let state = mock.shared();
+        state.lock().unwrap().values.insert(K::ThreeFingerSlideEnabled, 1);
+        let mut app = test_app(&paths, Box::new(mock), FlakyHotkeys::default());
+        app.apply_side_effects();
+        assert_eq!(
+            state.lock().unwrap().values.get(&K::ThreeFingerSlideEnabled),
+            Some(&0)
+        );
+
+        let mut unmanaged = (*app.settings).clone();
+        unmanaged.general.manage_windows_gestures = false;
+        app.set_settings(unmanaged);
+
+        assert_eq!(
+            state.lock().unwrap().values.get(&K::ThreeFingerSlideEnabled),
+            Some(&1)
+        );
+    }
+
+    #[test]
+    fn failed_touchpad_write_is_retried() {
+        let paths = scratch_paths("retry-touchpad");
+        let mock = MemorySystemTouchpad::default();
+        let state = mock.shared();
+        state.lock().unwrap().fail_applies = 1;
+        let mut app = test_app(&paths, Box::new(mock), FlakyHotkeys::default());
+
+        app.apply_side_effects();
+        assert_eq!(state.lock().unwrap().values.get(&K::TapEnabled), None);
+        app.apply_side_effects();
+
+        assert_eq!(state.lock().unwrap().values.get(&K::TapEnabled), Some(&1));
+    }
+
+    #[test]
+    fn failed_hotkey_registration_is_retried() {
+        let paths = scratch_paths("retry-hotkey");
+        let hotkeys = FlakyHotkeys::default();
+        *hotkeys.failures.lock().unwrap() = 1;
+        let registered = hotkeys.registered.clone();
+        let mut app = test_app(
+            &paths,
+            Box::new(MemorySystemTouchpad::default()),
+            hotkeys,
+        );
+
+        app.apply_side_effects();
+        assert!(!*registered.lock().unwrap());
+        app.apply_side_effects();
+
+        assert!(*registered.lock().unwrap());
+    }
+
+    #[test]
+    fn failed_settings_save_is_retried() {
+        let paths = scratch_paths("retry-save");
+        std::fs::create_dir_all(&paths.root).unwrap();
+        // A directory where the file goes makes every save fail until it is removed.
+        std::fs::create_dir(paths.settings()).unwrap();
+        let mut app = test_app(
+            &paths,
+            Box::new(MemorySystemTouchpad::default()),
+            FlakyHotkeys::default(),
+        );
+        let mut s = (*app.settings).clone();
+        s.point_click.tap_to_click = false;
+        app.set_settings(s);
+
+        app.flush_save();
+        assert!(!paths.settings().is_file());
+        std::fs::remove_dir(paths.settings()).unwrap();
+        app.flush_save();
+
+        let (saved, _) = SettingsStore::new(paths.settings()).load();
+        assert!(!saved.point_click.tap_to_click);
+    }
+}

@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crossbeam_channel::Sender;
@@ -161,8 +161,37 @@ impl Suppressor for MockSuppressor {
     }
 }
 
+/// In-memory touchpad. Its state is shared, so a test keeps a handle (`shared`) to inspect the
+/// values and inject failures after the mock has been boxed into the agent.
 #[derive(Default)]
-pub struct MemorySystemTouchpad(BTreeMap<SystemTouchpadKey, u32>);
+pub struct MemorySystemTouchpad(Arc<Mutex<TouchpadState>>);
+
+/// What the touchpad mock holds, and how many upcoming calls of each kind fail.
+#[derive(Default)]
+pub struct TouchpadState {
+    pub values: BTreeMap<SystemTouchpadKey, u32>,
+    pub fail_reads: u32,
+    pub fail_applies: u32,
+    pub fail_removes: u32,
+}
+
+impl MemorySystemTouchpad {
+    pub fn shared(&self) -> Arc<Mutex<TouchpadState>> {
+        self.0.clone()
+    }
+}
+
+/// Consumes one injected failure, if any is pending.
+fn take_failure(pending: &mut u32, api: &'static str) -> Result<()> {
+    if *pending == 0 {
+        return Ok(());
+    }
+    *pending -= 1;
+    Err(Error::Os {
+        api,
+        detail: "injected failure".into(),
+    })
+}
 
 impl SystemTouchpad for MemorySystemTouchpad {
     fn capabilities(&self) -> Result<SystemCapabilities> {
@@ -174,11 +203,23 @@ impl SystemTouchpad for MemorySystemTouchpad {
         })
     }
     fn read(&self, key: SystemTouchpadKey) -> Result<Option<u32>> {
-        Ok(self.0.get(&key).copied())
+        let mut s = self.0.lock().expect("touchpad mock lock");
+        take_failure(&mut s.fail_reads, "read touchpad")?;
+        Ok(s.values.get(&key).copied())
     }
     fn apply(&mut self, plan: &SystemPlan) -> Result<Vec<SystemTouchpadKey>> {
-        self.0.extend(plan.0.iter().map(|(k, v)| (*k, *v)));
+        let mut s = self.0.lock().expect("touchpad mock lock");
+        take_failure(&mut s.fail_applies, "apply touchpad")?;
+        s.values.extend(plan.0.iter().map(|(k, v)| (*k, *v)));
         Ok(Vec::new())
+    }
+    fn remove(&mut self, keys: &[SystemTouchpadKey]) -> Result<()> {
+        let mut s = self.0.lock().expect("touchpad mock lock");
+        take_failure(&mut s.fail_removes, "remove touchpad")?;
+        for key in keys {
+            s.values.remove(key);
+        }
+        Ok(())
     }
 }
 
