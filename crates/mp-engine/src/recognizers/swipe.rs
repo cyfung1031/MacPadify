@@ -4,13 +4,14 @@
 //!
 //! Decisions (the spec leaves these open):
 //! - Anchor: the gesture starts when the touching set has a finger count listed in
-//!   `cfg.swipe_fingers` and every contact is settled. Motion is measured from the anchor
+//!   `cfg.swipe_fingers` and all fingers settled. Motion is measured from the anchor
 //!   centroid, so landing motion is never counted.
 //! - Direction lock: the first frame whose displacement from the anchor satisfies both rules fixes
 //!   the direction. The swipe emits once, at that frame, and the attempt is then spent.
 //! - Fails (until all contacts lift) on a change in finger count, a changed id set, a button press,
-//!   more than four contacts, or a non-finite centroid. A finger landing or lifting mid-swipe
-//!   therefore cancels it instead of re-anchoring. One exception: a resting thumb promoted to a
+//!   more than four contacts, or a non-finite centroid. A finger landing or lifting after the
+//!   anchor therefore cancels it instead of re-anchoring, even before the fingers move. This is
+//!   the GESTURE_ENGINE.md §4.2 rule. One exception: a resting thumb promoted to a
 //!   finger mid-swipe (one more finger, all settled) re-anchors at the new count, because the
 //!   tracker only promotes a thumb that moves with the other fingers.
 //! - Ties (|dx| == |dy|) resolve to the vertical axis.
@@ -651,6 +652,33 @@ mod tests {
             Proposal::Fail
         );
         assert!(swipes(&[r.update(&at(48, 3, Vec2::new(-40.0, 0.0), true), &c)]).is_empty());
+    }
+
+    #[test]
+    fn anchored_count_change_fails_and_the_touch_never_re_anchors() {
+        // Rows: the count the swipe anchored at (all settled, at rest), then the count after one
+        // finger lands or lifts. The remaining fingers then sweep: nothing fires.
+        for (anchored, after) in [(4, 3), (3, 4)] {
+            let mut r = SwipeRecognizer::new();
+            let c = cfg();
+            assert_eq!(
+                r.update(&at(0, anchored, Vec2::ZERO, true), &c),
+                Proposal::Possible,
+                "{anchored} at rest anchors without a proposal"
+            );
+            let mut change = at(8, after, Vec2::ZERO, true);
+            change.ids_changed = true;
+            assert_eq!(
+                r.update(&change, &c),
+                Proposal::Fail,
+                "{anchored} to {after}"
+            );
+            let mut out = Vec::new();
+            for (i, d) in line(Vec2::new(-40.0, 0.0), 6).iter().enumerate() {
+                out.push(r.update(&at(16 + 8 * i as u64, after, *d, true), &c));
+            }
+            assert!(swipes(&out).is_empty(), "{anchored} to {after}");
+        }
     }
 
     #[test]

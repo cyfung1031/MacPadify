@@ -13,7 +13,7 @@
 use std::sync::Arc;
 
 use mp_actions::{ActionMapper, MapContext};
-use mp_config::{Action, DragStyle, KeyChord, LookUp, PageSwipe, Settings};
+use mp_config::{Action, DragStyle, FingerChoice, KeyChord, LookUp, PageSwipe, Settings};
 use mp_core::{
     Button, DeviceId, DeviceInfo, Direction, Frame, FrameAssembler, KeyStroke, Micros,
     OutputCommand, RawContact, RawContacts, RawReport, Vec2, VirtualKey, LIFT_SILENCE, MM_PER_INCH,
@@ -637,6 +637,163 @@ fn three_finger_swipes_with_drag_off_send_their_bound_chords() {
         assert_single_swipe(&p, 3, dir);
         assert_eq!(p.commands(), vec![expected], "{dir:?}");
     }
+}
+
+/// What the hand does to the finger count before the swipe starts.
+#[derive(Clone, Copy, Debug)]
+enum CountChange {
+    None,
+    LiftOne,
+    LandOne,
+}
+
+/// Drag off, so three-finger swipes exist. Both three- and four-finger swipes are listened to,
+/// and the other four-finger gestures are set explicitly so the set does not depend on defaults.
+fn both_counts_swipe() -> Settings {
+    let mut s = Settings::default();
+    s.dragging.style = DragStyle::Off;
+    s.gestures.swipe_between_desktops = FingerChoice::Three;
+    s.gestures.mission_control = FingerChoice::Four;
+    s.gestures.app_expose = FingerChoice::Four;
+    s
+}
+
+/// A swipe anchors once every finger has settled. A count change after that, before the swipe
+/// fires, cancels it, and the touch cannot re-anchor on the fingers that remain (GESTURE_ENGINE.md
+/// §4.2): nothing fires until every finger lifts. The controls show the same swipe fires with no
+/// count change, so the negative rows test the rule and not the configuration. The drift row is a
+/// sub-threshold move before the lift (6 mm, under the 12 mm swipe distance): a recognizer that
+/// re-anchored on the lift would count the three-finger swipe from there and fire.
+#[test]
+fn count_change_on_an_anchored_swipe_cancels_it_for_the_whole_touch() {
+    // (what, fingers down, drift in raw x before the change, change, expected swipe fingers)
+    let cases: [(&str, usize, i32, CountChange, Option<u8>); 5] = [
+        (
+            "control: three down, swipe",
+            3,
+            0,
+            CountChange::None,
+            Some(3),
+        ),
+        (
+            "control: four down, swipe",
+            4,
+            0,
+            CountChange::None,
+            Some(4),
+        ),
+        (
+            "four down, lift one, swipe three",
+            4,
+            0,
+            CountChange::LiftOne,
+            None,
+        ),
+        (
+            "three down, land one, swipe four",
+            3,
+            0,
+            CountChange::LandOne,
+            None,
+        ),
+        (
+            "four down, drift 6 mm, lift one, swipe three",
+            4,
+            -60,
+            CountChange::LiftOne,
+            None,
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (what, down, drift, change, expected) in cases {
+        let mut p = Pipeline::new(both_counts_swipe());
+        let xs = [400, 500, 600, 700];
+        let at: Vec<(i32, i32)> = xs[..down].iter().map(|&x| (x, 320)).collect();
+        p.place(&at);
+        p.hold(100);
+        if drift != 0 {
+            p.slide_over(drift, 0, 80);
+        }
+        match change {
+            CountChange::None => {}
+            CountChange::LiftOne => p.lift_last(1),
+            CountChange::LandOne => p.place(&[(xs[down], 320)]),
+        }
+        p.hold(60);
+        p.slide_over(-240, 0, 640);
+        p.lift_all();
+        p.idle(600);
+        let want: Vec<GestureKind> = expected
+            .map(|fingers| GestureKind::Swipe {
+                fingers,
+                dir: Direction::Left,
+            })
+            .into_iter()
+            .collect();
+        let got = swipes_of(&p.events);
+        if got != want {
+            failures.push(format!("{what}: got {got:?}, want {want:?}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// A count change after a swipe has fired does not fire a second gesture, whichever count the
+/// remaining fingers have. This pins the count-change path. The spent guard, which blocks a
+/// repeat without any count change, is pinned by `one_touch_fires_one_swipe_even_with_no_cooldown`.
+#[test]
+fn committed_swipe_is_not_switched_by_a_later_count_change() {
+    let mut p = Pipeline::new(both_counts_swipe());
+    p.place(&[(400, 320), (500, 320), (600, 320), (700, 320)]);
+    p.hold(100);
+    p.slide_over(-240, 0, 640);
+    p.lift_last(1);
+    p.hold(60);
+    p.slide_over(-240, 0, 640);
+    p.lift_all();
+    p.idle(600);
+    assert_eq!(
+        swipes_of(&p.events),
+        vec![GestureKind::Swipe {
+            fingers: 4,
+            dir: Direction::Left
+        }],
+        "{:?}",
+        p.events
+    );
+}
+
+/// One touch fires at most one discrete gesture (arbiter `spent`, GESTURE_ENGINE.md §5). With the
+/// cooldown off, the recognizer re-anchors after it fires, so the second slide would fire again
+/// if the touch were not spent. No count change happens here.
+#[test]
+fn one_touch_fires_one_swipe_even_with_no_cooldown() {
+    let mut s = both_counts_swipe();
+    s.advanced.gesture_cooldown_ms = 0;
+    let mut p = Pipeline::new(s);
+    p.place(&[(400, 320), (500, 320), (600, 320)]);
+    p.hold(100);
+    p.slide_over(-240, 0, 640);
+    p.slide_over(-240, 0, 640);
+    p.lift_all();
+    p.idle(600);
+    assert_eq!(
+        swipes_of(&p.events),
+        vec![GestureKind::Swipe {
+            fingers: 3,
+            dir: Direction::Left
+        }],
+        "{:?}",
+        p.events
+    );
+}
+
+fn swipes_of(events: &[GestureEvent]) -> Vec<GestureKind> {
+    events
+        .iter()
+        .filter(|e| matches!(e.kind, GestureKind::Swipe { .. }))
+        .map(|e| e.kind)
+        .collect()
 }
 
 // ─────────────────────────── no MacPadify output ───────────────────────────
