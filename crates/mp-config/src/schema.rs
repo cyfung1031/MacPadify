@@ -502,3 +502,49 @@ impl Default for Advanced {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rule(process: &str, disable_all: bool) -> AppRule {
+        AppRule {
+            process: process.into(),
+            disable_all,
+            ..AppRule::default()
+        }
+    }
+
+    /// A rule is reachable exactly when `matching_rule` returns it for its own name. The list
+    /// has duplicate and mixed-case names, so a lookup that picks the last match, ignores case,
+    /// or a reachability filter that disagrees with the lookup all fail here.
+    #[test]
+    fn reachable_rules_are_exactly_the_ones_matching_rule_returns() {
+        let rules = vec![
+            rule("a.exe", true),
+            rule("A.EXE", false),
+            rule("b.exe", false),
+            rule("B.exe", true),
+            rule("a.exe", false),
+            rule("c.exe", false),
+        ];
+        let reachable: Vec<&AppRule> = reachable_app_rules(&rules).collect();
+        assert_eq!(
+            reachable.len(),
+            3,
+            "a.exe, b.exe and c.exe are each reached once"
+        );
+        for rule in &rules {
+            let hit = matching_rule(&rules, &rule.process)
+                .expect("every rule's own name matches some rule");
+            let is_reachable = reachable.iter().any(|r| std::ptr::eq(*r, rule));
+            assert_eq!(
+                std::ptr::eq(hit, rule),
+                is_reachable,
+                "{:?} (disable_all = {})",
+                rule.process,
+                rule.disable_all
+            );
+        }
+    }
+}

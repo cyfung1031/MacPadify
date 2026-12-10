@@ -182,9 +182,9 @@ binding key is dropped from its rule, not the whole rule (both logged only).
    Limitation: an app cannot get a Windows gesture back this way (§7).
 4. `scroll_engine = macpadify` ⇒ Windows pan is turned off (else double scrolling) and
    `swipe_between_pages = two_finger_scroll` is recognized by our engine. Pinch is gated on
-   `ENGINE_PINCH_READY` (`mp-config::system_plan`), which is `false` until ROADMAP P5. While it
-   is `false` Windows keeps pinch zoom in both engines, so `zoom_in_out` works as before. Once it
-   is `true`, the engine's `Pinch` recognizer owns pinch in this mode (`GESTURE_ENGINE.md` §3):
+   `ENGINE_PINCH_READY` (`mp-config::system_plan`), which is `false` until ROADMAP P5. Today Windows
+   keeps pinch zoom in both scroll engines until `ENGINE_PINCH_READY` is set in ROADMAP P5. Once
+   it is `true`, the engine's `Pinch` recognizer owns pinch in this mode (`GESTURE_ENGINE.md` §3):
    Windows pinch zoom is turned off, so the two do not both zoom, `zoom_in_out` still reads On,
    and `validate` shows `warn-zoom-macpadify-pinch` under the zoom row. Both apply only when the
    master switch and `zoom_in_out` are on.

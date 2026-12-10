@@ -1279,6 +1279,49 @@ mod tests {
         assert!(out.commands.is_empty());
     }
 
+    /// Two rules name the same process (case differs). The first one listed decides: a
+    /// `disable_all` rule listed first silences the app, a live rule listed first fires.
+    #[test]
+    fn duplicate_process_rules_first_one_decides() {
+        let swipe = discrete(GestureKind::Swipe {
+            fingers: 4,
+            dir: Direction::Up,
+        });
+        let ctx = MapContext {
+            foreground_process: Some("x.exe".into()),
+            ..Default::default()
+        };
+        let live = AppRule {
+            process: "x.exe".into(),
+            disable_all: false,
+            bindings: std::collections::BTreeMap::from([(
+                "swipe_up_four".to_owned(),
+                Action::Keys {
+                    chord: mp_config::KeyChord::new("Ctrl+Shift+Esc"),
+                },
+            )]),
+        };
+        let silenced = AppRule {
+            process: "X.EXE".into(),
+            disable_all: true,
+            ..Default::default()
+        };
+        let settings = |rules: Vec<AppRule>| {
+            let mut s = Settings::default();
+            // Keep Task View and the other 4-finger choices out of the way of the binding.
+            s.gestures.mission_control = FingerChoice::Off;
+            s.gestures.app_expose = FingerChoice::Off;
+            s.gestures.swipe_between_desktops = FingerChoice::Off;
+            s.app_rules = rules;
+            s
+        };
+        let mut shadowed =
+            ActionMapper::new(Arc::new(settings(vec![silenced.clone(), live.clone()])));
+        assert!(shadowed.map(&swipe, &ctx).commands.is_empty());
+        let mut first = ActionMapper::new(Arc::new(settings(vec![live, silenced])));
+        assert_eq!(first.map(&swipe, &ctx).commands.len(), 1);
+    }
+
     #[test]
     fn app_rule_overrides_and_disables() {
         let mut s = Settings::default();
