@@ -50,7 +50,8 @@ impl Warning {
 }
 
 /// Clamp every numeric field into range, normalize text fields, and resolve cross-field
-/// conflicts in place. Idempotent: a second call changes nothing and returns no warnings.
+/// conflicts in place. Idempotent: a second call changes nothing and returns no forced-change
+/// warnings. Advisories (rule 4) describe a state, so they come back on every call while it holds.
 pub fn normalize(s: &mut Settings) -> Vec<Warning> {
     let mut w = Vec::new();
     clamp_ranges(s);
@@ -98,6 +99,16 @@ pub fn normalize(s: &mut Settings) -> Vec<Warning> {
         w.push(Warning::new(
             "gestures.swipe_between_pages",
             "warn-pages-conflict-desktops",
+        ));
+    }
+
+    // Rule 4 is an advisory, not a change: with the MacPadify scroll engine, Windows pinch zoom is
+    // off (`system_plan`), so say why the zoom row reads On.
+    let z = &s.scroll_zoom;
+    if s.general.enabled && z.zoom_in_out && z.scroll_engine == Engine::Macpadify {
+        w.push(Warning::new(
+            "scroll_zoom.zoom_in_out",
+            "warn-zoom-macpadify-pinch",
         ));
     }
 
@@ -444,6 +455,49 @@ mod tests {
             "{w:?}"
         );
         assert_eq!(s.gestures.swipe_between_pages, PageSwipe::TwoFingerScroll);
+    }
+
+    // ───────────── advisory: pinch belongs to the MacPadify engine ─────────────
+
+    #[test]
+    fn macpadify_scroll_engine_advises_that_it_handles_pinch() {
+        // An advisory describes state rather than a forced change, so it is reported on every
+        // pass while it holds. It appears only when Windows pinch zoom is actually off because
+        // of it: zoom wanted, scroll engine MacPadify, master switch on.
+        let cases = [
+            ("macpadify, zoom on", Engine::Macpadify, true, true, true),
+            ("macpadify, zoom off", Engine::Macpadify, false, true, false),
+            (
+                "windows engine, zoom on",
+                Engine::Windows,
+                true,
+                true,
+                false,
+            ),
+            (
+                "macpadify, master switch off",
+                Engine::Macpadify,
+                true,
+                false,
+                false,
+            ),
+        ];
+        let advisory = (
+            "scroll_zoom.zoom_in_out".to_owned(),
+            "warn-zoom-macpadify-pinch".to_owned(),
+        );
+        for (case, engine, zoom, enabled, want) in cases {
+            let mut s = Settings::default();
+            s.scroll_zoom.scroll_engine = engine;
+            s.scroll_zoom.zoom_in_out = zoom;
+            s.general.enabled = enabled;
+            assert_eq!(warns(&mut s).contains(&advisory), want, "{case}");
+            assert_eq!(
+                warns(&mut s).contains(&advisory),
+                want,
+                "{case}, second pass"
+            );
+        }
     }
 
     // ───────────── ranges: clamping ─────────────

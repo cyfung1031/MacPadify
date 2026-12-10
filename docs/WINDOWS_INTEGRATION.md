@@ -75,11 +75,12 @@ and restores from there.
 
 | MacPadify owns | Windows setting forced |
 |---|---|
-| 3-finger drag or any 3-finger swipe | ThreeFingerSlide = off |
-| any 4-finger swipe | FourFingerSlide = off |
+| 3-finger drag or any 3-finger swipe bound (global, or in an app rule that is not `disable_all`) | ThreeFingerSlide = off |
+| any 4-finger swipe bound (same scope) | FourFingerSlide = off |
 | 3-finger tap (look up) | ThreeFingerTap = off |
-| 4-finger tap bound | FourFingerTap = off |
+| 4-finger tap bound (same scope) | FourFingerTap = off |
 | scroll_engine=macpadify | pan = off |
+| scroll_engine=macpadify and zoom_in_out | ZoomEnabled = off (the engine's `Pinch` owns pinch) |
 | secondary_click=bottom_left | rightClickZone = off |
 | dragging.style=double_tap* | tapAndDrag = on (OS does it) |
 | dragging.style=three_finger | tapAndDrag = off (reference README asks users to do this manually) |
