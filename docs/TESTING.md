@@ -29,27 +29,6 @@ Lifecycle checks that run on macOS with the mock (no Windows needed):
   restore and tray removal) and exits 0;
 - with a `MacPadifyData` folder next to the binary, `settings.toml` and `logs/` land there.
 
-## 6. Release checks (Windows CI, P6)
-
-- `cargo build --release -p macpadify` for `x86_64-pc-windows-msvc` and
-  `aarch64-pc-windows-msvc`; fail if `macpadify.exe` exceeds the budget in ARCHITECTURE.md §11.
-- `dumpbin /dependents macpadify.exe` lists only system DLLs: no `VCRUNTIME140.dll` and no
-  `opengl32.dll`.
-- Run from a fresh VM with no runtimes installed, from a read-only folder (defaults + warning),
-  and from a folder with `MacPadifyData` (nothing written to %APPDATA%).
-- Soak test: 24 h of the replay script in a loop; private bytes flat; no handle growth.
-
-**CI.** `.github/workflows/ci.yml` runs on pushes to `main` and on every pull request (all jobs use `--locked`):
-- Linux: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
-  `cargo test --workspace`, and `cargo doc --workspace --no-deps` with `RUSTDOCFLAGS=-D warnings`.
-- Linux cross-check: `cargo check --workspace` for `x86_64-pc-windows-msvc` and `aarch64-pc-windows-msvc`.
-- Windows (`windows-latest`): `cargo clippy --workspace --all-targets -- -D warnings` (covers `cfg(windows)` code),
-  `cargo test --workspace`, then `cargo build --release -p macpadify`;
-  `macpadify.exe` is uploaded as the `macpadify-windows-x64` artifact. The size and `dumpbin`
-  checks above are not enforced yet, so the artifact is only a build product.
-- MSRV: `cargo check --workspace` on the toolchain named by `rust-version` in the workspace
-  `Cargo.toml`. Slint requires a recent toolchain, so the MSRV is set by it, not by the P0 target.
-
 ## 2. Recording format `.mprec` (JSON Lines, `mp-core/src/record.rs`)
 
 ```
@@ -90,3 +69,31 @@ one step that emits its discrete event, where the key chord is built (ARCHITECTU
 ## 5. Manual acceptance on Windows (checklist in ROADMAP per phase)
 Each phase lists observable checks (e.g. "drag a window by its title bar with 3 fingers,
 including MacPadify's own settings window").
+
+## 6. Release checks (Windows CI, P6)
+
+- `cargo build --release -p macpadify` for `x86_64-pc-windows-msvc` and
+  `aarch64-pc-windows-msvc`; fail if `macpadify.exe` exceeds the budget in ARCHITECTURE.md §11.
+- `dumpbin /dependents macpadify.exe` lists only system DLLs: no `VCRUNTIME140.dll` and no
+  `opengl32.dll`.
+- Run from a fresh VM with no runtimes installed, from a read-only folder (defaults + warning),
+  and from a folder with `MacPadifyData` (nothing written to %APPDATA%).
+- Soak test: 24 h of the replay script in a loop; private bytes flat; no handle growth.
+
+**CI.** `.github/workflows/ci.yml` runs on pushes to `main` and on every pull request. Every job uses `--locked`,
+checks out the exact commit under test (the repository uses the SHA-256 object format, so
+`actions/checkout` is not used), and has a timeout (30 minutes; 45 on Windows).
+- Linux: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`,
+  `cargo test --workspace --locked`, and `cargo doc --workspace --no-deps --locked` with `RUSTDOCFLAGS=-D warnings`.
+- Cross-check (Linux): `cargo check --workspace --locked` for `x86_64-pc-windows-msvc` and `aarch64-pc-windows-msvc`,
+  and `cargo doc --workspace --no-deps --locked --target x86_64-pc-windows-msvc` with `RUSTDOCFLAGS=-D warnings`,
+  so intra-doc links in `cfg(windows)` code are checked.
+- Windows (`windows-latest`): `cargo clippy --workspace --all-targets --locked -- -D warnings` (covers `cfg(windows)` code),
+  `cargo test --workspace --locked`, then `cargo build --release --locked -p macpadify`;
+  `macpadify.exe` is uploaded as the `macpadify-windows-x64` artifact. The size and `dumpbin`
+  checks above are not enforced yet, so the artifact is only a build product.
+- MSRV (`rust-version` in the workspace `Cargo.toml`, currently 1.95): `cargo check --workspace --all-targets --locked`,
+  and the same command with `--target x86_64-pc-windows-msvc`. Slint requires a recent toolchain, so the MSRV is set by it,
+  not by the P0 target.
+- Supply chain: `cargo-deny check` (advisories, licenses, bans, sources) with `deny.toml` at the repo root,
+  against the committed `Cargo.lock`.
