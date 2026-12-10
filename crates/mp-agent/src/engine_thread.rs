@@ -724,6 +724,11 @@ mod tests {
         );
         assert_eq!(t.continuous.owner(), None);
         assert_eq!(t.devices[&DeviceId(1)].assembler.device().x.extent_mm, 90.0);
+        assert_eq!(
+            t.infos.iter().filter(|d| d.id == DeviceId(1)).count(),
+            1,
+            "the device table holds one entry per id"
+        );
 
         t.on_input(hand(1, now, x, true));
         settle(&mut t, now);
@@ -805,5 +810,31 @@ mod tests {
         t.on_input(hand(1, now, x, true));
         settle(&mut t, now);
         assert!(buttons(&rx).is_empty(), "nothing is left to release");
+    }
+
+    /// An identical re-announce mid-drag, then the device goes silent (as after a reset that lost
+    /// its contacts). Silence lifts the contacts, and the drag ends exactly once.
+    #[test]
+    fn identical_re_add_then_silence_still_lifts_and_releases_once() {
+        let (mut t, rx) = thread(linear_drag());
+        t.on_input(InputEvent::DeviceAdded(device(1)));
+        let (now, _x) = start_drag(&mut t, 1, 1_000 * MS, 10);
+        assert_eq!(buttons(&rx), vec![true]);
+
+        t.on_input(InputEvent::DeviceAdded(device(1)));
+        assert!(
+            rx.try_iter().next().is_none(),
+            "identical re-add emits nothing"
+        );
+        assert!(
+            t.devices[&DeviceId(1)].assembler.next_deadline().is_some(),
+            "the silence deadline is pending before the tick"
+        );
+
+        settle(&mut t, now);
+        assert_eq!(buttons(&rx), vec![false], "silence lifts and releases once");
+        assert_eq!(t.continuous.owner(), None);
+        assert!(t.devices[&DeviceId(1)].assembler.next_deadline().is_none());
+        assert!(t.devices[&DeviceId(1)].engine.next_deadline().is_none());
     }
 }

@@ -227,16 +227,16 @@ it holds 1 ms timer resolution (`mp_platform::perf::precise_timers`), because th
 | hook | `WH_MOUSE_LL` | `GetMessageW` | take > 1 ms per callback (Windows drops slow hooks) |
 | ipc | pipe server, per-client writers | pipe I/O | mutate settings directly (sends to main) |
 
-The engine thread keeps one `FrameAssembler` + `Engine` per device but one `ActionMapper` for
-the one OS pointer. Continuous gestures (drag, pointer, scroll, pinch) are owned by one device at
-a time (`mp-agent/src/ownership.rs`): the first `Begin` owns until its own `End`/`Cancel`, and
-other devices' continuous events are dropped meanwhile. When the owning device is removed, or
-re-announced with changed info, its button is released. An identical re-announce is ignored, so
-it does not cancel a live gesture. Overdue deadlines run before queued input, and every deadline up to a
-report's time runs before that report. Within a device, assembler and engine deadlines fire
-earliest first, each at its own time (`run_due`), exactly as mp-replay and the pipeline tests
-run them. A settings change resets each device's assembler together with its engine; the
-assembler's lift silence is the fixed `mp_core::LIFT_SILENCE`, not a setting.
+The engine thread keeps one `FrameAssembler` + `Engine` per device but one `ActionMapper` for the
+one OS pointer. Continuous gestures (drag, pointer, scroll, pinch) are owned by one device at a time
+(`mp-agent/src/ownership.rs`): the first `Begin` owns until its own `End`/`Cancel`, and other
+devices' continuous events are dropped meanwhile. When the owning device is removed, or re-announced
+with changed info, its button is released. An identical re-announce is ignored, so it does not
+cancel a live gesture. Overdue deadlines run before queued input, and every deadline up to a
+report's time runs before that report. Within a device, assembler and engine deadlines fire earliest
+first, each at its own time (`run_due`), exactly as mp-replay and the pipeline tests run them. A
+settings change resets each device's assembler together with its engine; the assembler's lift
+silence is the fixed `mp_core::LIFT_SILENCE`, not a setting.
 
 Input, engine and output threads run at `THREAD_PRIORITY_ABOVE_NORMAL`. At start the process
 opts out of Windows 11 power throttling (EcoQoS), which otherwise parks windowless
@@ -303,8 +303,9 @@ shows a warning (`warn-settings-unreadable` or `warn-settings-unwritable`). Bad 
 
 - Every platform call returns `mp_platform::Result<T>`; the agent degrades gracefully: no
   touchpad → tray shows "No precision touchpad", engine idles, UI explains.
-- Device hot-plug: `WM_INPUT_DEVICE_CHANGE` → `InputEvent::DeviceAdded/Removed` → device table
-  in the agent → pushed to UI.
+- Device hot-plug: `WM_INPUT_DEVICE_CHANGE` → `InputEvent::DeviceAdded/Removed` → device table in
+  the agent → pushed to UI. An identical re-announce is a no-op; a changed one tears the old
+  pipeline down first.
 - Stuck-button guard: whenever the agent stops, pauses, loses its device, or the engine is
   reset while a synthetic button is down, the output thread emits the matching button-up.
   (`OutputSink::release_all()` is part of the trait contract.)
