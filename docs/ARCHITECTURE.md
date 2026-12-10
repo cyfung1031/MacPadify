@@ -367,6 +367,11 @@ shows a warning (`warn-settings-unreadable` or `warn-settings-unwritable`). Bad 
   broadcast (status, devices, errors) is sent to the connection. The reader also bounds how long
   and how often a peer may fail the handshake (§2, IPC decode errors).
   One-shot clients that need a command (`Quit` on take-over) send `Hello` first.
+- **Take-over across the upgrade.** `--uninstall` and `--restore-windows` stop a running agent by
+  sending `Hello` (protocol 2, `window: false`) and then `Quit`. A protocol 1 agent refuses the
+  `Hello` with `err-protocol-mismatch` and never sees the `Quit`, so the command cannot stop it
+  and reports "the running MacPadify agent did not quit" after 5 s. Quit the old agent first
+  (tray menu, or end the task), then run the maintenance command.
 - `.mprec` header carries its own format version.
 
 ---

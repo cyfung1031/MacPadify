@@ -1042,6 +1042,32 @@ mod tests {
         assert_eq!(v, json!({"type": "hello", "protocol": 2, "window": true}));
     }
 
+    #[test]
+    fn hello_without_window_flag_does_not_decode() {
+        // `window` is required: a peer that omits it is a decode error, never a launcher
+        // (fail closed; UI_DESIGN.md §7 "One settings window").
+        for body in [
+            br#"{"type":"hello","protocol":2}"#.as_slice(),
+            br#"{"type":"hello","protocol":2,"window":null}"#.as_slice(),
+        ] {
+            let parsed: Result<UiToAgent, _> = serde_json::from_slice(body);
+            assert!(
+                parsed.is_err(),
+                "decoded {:?}",
+                String::from_utf8_lossy(body)
+            );
+        }
+        let ok: UiToAgent =
+            serde_json::from_slice(br#"{"type":"hello","protocol":2,"window":false}"#).unwrap();
+        assert_eq!(
+            ok,
+            UiToAgent::Hello {
+                protocol: 2,
+                window: false
+            }
+        );
+    }
+
     // ---- fuzz-style robustness (deterministic) -----------------------------------------------
 
     #[test]

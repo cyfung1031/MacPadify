@@ -30,8 +30,8 @@ pub enum UiToAgent {
         protocol: u32,
         /// `true` from the settings window, `false` from a one-shot launcher (`Quit` on
         /// take-over). The agent shows one settings window at a time and refuses a second one
-        /// (UI_DESIGN.md §7).
-        #[serde(default)]
+        /// (UI_DESIGN.md §7). Required: a `Hello` without it does not decode, so a peer that
+        /// forgets the flag is refused rather than taken for a launcher.
         window: bool,
     },
     /// Replace settings. Agent validates, persists, applies, replies `SettingsApplied`.

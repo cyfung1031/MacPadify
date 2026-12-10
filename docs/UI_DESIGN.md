@@ -169,6 +169,16 @@ The UI never computes conflicts itself; it renders `warnings` returned by the ag
   connection is never sent on a replacement connection before that connection's own `Welcome`.
 - **Reconnect.** Messages queued while the agent was away are discarded, not re-sent (`ipc_client.rs`).
   After a reconnect the window shows the agent's `Welcome` state; it never replays old edits.
+- **Frozen window** (UI thread hung, connection alive). The Slint timer bumps a tick counter every
+  second (`stall.rs`). The IPC reader is a separate thread, so a frozen window keeps its connection
+  open, and the agent would send every tray click to it: Settings could never reopen. A watchdog
+  thread checks the counter once a second. It counts consecutive checks on which the counter did
+  not move (`next_missed`), and ends the process at `UI_STALL_CHECKS` (10), about ten seconds.
+  The count uses only checks the watchdog ran and never reads a clock, so a laptop sleep or
+  hibernate is at most one unchanged check, and the counter moving again resets it. Exiting closes
+  the connection, so the agent sees `ClientGone` and frees its window slot, and the next click
+  starts a fresh window. The process never reconnects, because it is gone. The decision is covered
+  by tests (`stalled`, `next_missed`, and a sleep-gap case).
 - **Offline** (agent not running): banner "MacPadify isn't running — Start", all settings controls
   disabled and the last loaded values shown.
 

@@ -737,13 +737,26 @@ mod tests {
         let _window = connect(&mut app, 1);
         hello(&mut app, 1, true);
         let launcher = connect(&mut app, 2);
-        hello(&mut app, 2, false);
+        // The launcher's own Hello, not a hand-written one: the agent must not count it as a window.
+        app.on_msg(AgentMsg::Ui {
+            client: 2,
+            msg: crate::launcher_hello(),
+        });
 
         assert!(
             matches!(drain(&launcher).as_slice(), [AgentToUi::Welcome { .. }]),
             "a one-shot Quit launcher is not a second window"
         );
         assert!(app.clients.contains_key(&2));
+        assert!(
+            !app.clients[&2].window,
+            "a launcher Hello never marks a window"
+        );
+        assert_eq!(
+            app.window_except(None),
+            Some(1),
+            "the settings window is still client 1"
+        );
     }
 
     #[test]

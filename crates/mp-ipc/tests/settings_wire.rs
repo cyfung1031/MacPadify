@@ -7,7 +7,7 @@ use mp_ipc::protocol::{UiToAgent, PROTOCOL_VERSION};
 use serde_json::{json, Value};
 
 #[test]
-fn v1_wire_spells_no_hotkey_as_null_and_buttons_as_mouse_buttons() {
+fn protocol_2_wire_spells_no_hotkey_as_null_and_buttons_as_mouse_buttons() {
     assert_eq!(PROTOCOL_VERSION, 2, "wire shape below is protocol 2");
     let mut s = Settings::default();
     s.general.pause_hotkey = None;

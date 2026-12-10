@@ -4,6 +4,7 @@
 mod edit_gate;
 mod ipc_client;
 mod previews;
+mod stall;
 mod vm;
 
 use std::cell::RefCell;
@@ -170,7 +171,32 @@ fn run_window() -> Result<(), slint::PlatformError> {
     bridge.on_set_device(|i| log::info!("device {i} selected; per-device overrides are [P5]"));
     bridge.on_start_agent(start_agent);
 
+    // Frozen-window guard (UI_DESIGN.md §7): the Slint timer bumps a tick counter on the UI thread,
+    // and the watchdog ends the process once the counter stops moving for several checks. The timer
+    // lives until `ui.run()` returns, so it is held in a local here.
+    let heartbeat = Arc::new(AtomicU64::new(0));
+    let _heartbeat_timer = {
+        let beat = heartbeat.clone();
+        let timer = slint::Timer::default();
+        timer.start(
+            slint::TimerMode::Repeated,
+            std::time::Duration::from_secs(1),
+            move || {
+                beat.fetch_add(1, Ordering::Relaxed);
+            },
+        );
+        timer
+    };
+    stall::end_when_ui_stalls(heartbeat);
+
     ui.run()
+}
+
+/// Whether an agent `Error` closes this window. The agent sends `SETTINGS_OPEN_ERROR` when it
+/// refuses this process as a second settings window; the window already open is brought to the
+/// front, so this process only exits (UI_DESIGN.md §7).
+fn quits_on_agent_error(message_id: &str) -> bool {
+    message_id == SETTINGS_OPEN_ERROR
 }
 
 thread_local! {
@@ -308,9 +334,7 @@ fn on_incoming(ui: &AppWindow, st: &mut State, incoming: Incoming) {
             AgentToUi::RecordingSaved { path } => log::info!("recording saved to {path}"),
             AgentToUi::Error { message_id, detail } => {
                 log::warn!("agent error {message_id}: {detail}");
-                if message_id == SETTINGS_OPEN_ERROR {
-                    // The agent has the one settings window open and focused it. This process is
-                    // a duplicate and only exits (UI_DESIGN.md §7).
+                if quits_on_agent_error(&message_id) {
                     let _ = slint::quit_event_loop();
                 } else {
                     b.set_status_text(format!("{message_id}: {detail}").into());
@@ -504,5 +528,14 @@ mod tests {
 
         assert!(!ok);
         assert!(sent.is_empty());
+    }
+
+    #[test]
+    fn only_the_refused_second_window_error_closes_this_window() {
+        assert!(quits_on_agent_error("err-settings-open"));
+        // Any other agent error stays on screen as status text.
+        assert!(!quits_on_agent_error("err-protocol-mismatch"));
+        assert!(!quits_on_agent_error("err-settings-openx"));
+        assert!(!quits_on_agent_error(""));
     }
 }
