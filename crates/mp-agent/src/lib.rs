@@ -89,8 +89,13 @@ pub fn restore_windows(paths: &Paths) -> i32 {
     let Some(mut platform) = take_over() else {
         return 1;
     };
-    system::Originals::load(paths).restore(platform.system_touchpad.as_mut());
-    0
+    match system::Originals::load(paths).restore(platform.system_touchpad.as_mut()) {
+        Ok(()) => 0,
+        Err(e) => {
+            report_restore_failure(&e);
+            1
+        }
+    }
 }
 
 /// `macpadify --uninstall`: the portable app's uninstaller. Removes autostart and the elevated
@@ -99,12 +104,32 @@ pub fn uninstall(paths: &Paths) -> i32 {
     let Some(mut platform) = take_over() else {
         return 1;
     };
-    system::Originals::load(paths).restore(platform.system_touchpad.as_mut());
-    if let Err(e) = platform.autostart.set_mode(AutostartMode::Off) {
+    // Autostart goes even when the restore fails, so the agent does not re-apply its settings
+    // at the next sign-in. The originals file stays for `--restore-windows`.
+    let restored = system::Originals::load(paths).restore(platform.system_touchpad.as_mut());
+    let autostart = platform.autostart.set_mode(AutostartMode::Off);
+    if let Err(e) = &autostart {
         log::error!("removing autostart failed: {e}");
-        return 1;
     }
-    0
+    match (restored, autostart) {
+        (Ok(()), Ok(())) => 0,
+        (restored, _) => {
+            if let Err(e) = restored {
+                report_restore_failure(&e);
+            }
+            1
+        }
+    }
+}
+
+/// Logs and prints (the GUI-subsystem exe has no console, so the log is the lasting record).
+fn report_restore_failure(e: &mp_platform::Error) {
+    let message = format!(
+        "MacPadify could not put the Windows touchpad settings back: {e}. \
+         windows-originals.toml was kept; run macpadify --restore-windows again once the cause is fixed."
+    );
+    log::error!("{message}");
+    eprintln!("{message}");
 }
 
 /// `macpadify --apply-elevation=on|off`, started elevated through UAC by the agent.

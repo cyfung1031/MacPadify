@@ -17,4 +17,5 @@ mp-ipc.workspace = true
 mp-platform.workspace = true
 log.workspace = true
 crossbeam-channel.workspace = true
+serde.workspace = true
 toml.workspace = true

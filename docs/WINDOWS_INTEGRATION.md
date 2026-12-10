@@ -69,7 +69,19 @@ Two mechanisms:
 
 `SystemPlan` (computed in `mp-config::system_plan`) = desired value per key. Agent stores
 originals in `%APPDATA%\MacPadify\windows-originals.toml` the first time it changes a key,
-and restores from there.
+and restores from there. An original is either the key's value or "absent" (the key had no
+value, so restore deletes it). The file is version 2 (`version = 2`, `absent = [...]`,
+`[values]`); a file without `version` is version 1 (values only) and still loads.
+
+- A key that leaves the plan (MacPadify turned off, or `manage_windows_gestures` turned off)
+  goes back to its original and leaves the file, when `restore_windows_gestures_on_exit` is
+  on. With it off, the key stays as MacPadify set it and the original stays recorded.
+- Restore returns an error on failure. `--restore-windows` and `--uninstall` then exit 1 with
+  a message and keep the file; `--uninstall` still removes autostart first.
+- A damaged or unreadable file is never overwritten and no Windows setting changes (fail
+  closed). A damaged file is moved to `windows-originals.corrupt.toml`, and settings windows
+  get an error on connect. Once the Windows touchpad settings have been checked by hand, remove
+  that file to let MacPadify start again.
 
 ## 5. Gesture ownership (who switches what off)
 

@@ -12,3 +12,4 @@ warn-settings-unwritable = Settings can't be saved in the data folder. Changes l
 warn-settings-unreadable = Settings file can't be read. Using default settings.
 warn-settings-newer = Settings were saved by a newer MacPadify. Using default settings; the file is unchanged.
 err-settings-save = Couldn't save settings: { $detail }
+err-windows-originals = Saved Windows touchpad originals are damaged: { $detail }. Windows settings are left as they are until windows-originals.toml is fixed or removed.

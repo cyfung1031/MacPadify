@@ -20,6 +20,12 @@ use crate::system::Originals;
 
 /// Bursts of edits (a slider drag) become one disk write.
 const SAVE_DEBOUNCE: Duration = Duration::from_millis(500);
+/// Retry delays for failed saves and side effects: 1 s, 2 s, 4 s … capped at `BACKOFF_MAX`.
+/// Each retry is a timer, never a loop.
+const BACKOFF_FIRST: Duration = Duration::from_secs(1);
+const BACKOFF_MAX: Duration = Duration::from_secs(60);
+/// Reported to each settings window that connects while the originals file is damaged.
+const ORIGINALS_ERROR: &str = "err-windows-originals";
 /// Per-client outgoing queue. Streaming messages (frames, gestures) are dropped when it is full;
 /// a client that cannot take a control message is disconnected and reconnects to a fresh `Welcome`.
 pub(crate) const CLIENT_QUEUE: usize = 64;
@@ -36,16 +42,46 @@ struct Client {
     gestures: bool,
 }
 
-/// What was last pushed to the OS, so an edit only touches the parts it changed
-/// (no registry writes or hook reinstalls while a slider is dragged).
-#[derive(Clone, PartialEq)]
-struct Applied {
+/// What the OS-facing parts should hold for the current settings.
+struct Desired {
     plan: SystemPlan,
     autostart: AutostartMode,
     hotkey: Option<KeyChord>,
     tray: bool,
     policy: SuppressPolicy,
     enabled: bool,
+}
+
+/// What was last pushed to the OS, part by part, so an edit only touches the parts it changed
+/// (no registry writes or hook reinstalls while a slider is dragged). A part is recorded only
+/// after its side effect succeeded, so a failed one is tried again.
+#[derive(Default)]
+struct Applied {
+    plan: Option<SystemPlan>,
+    autostart: Option<AutostartMode>,
+    hotkey: Option<Option<KeyChord>>,
+    tray: Option<bool>,
+    policy: Option<SuppressPolicy>,
+    enabled: Option<bool>,
+}
+
+/// Delay before the next attempt at a failing operation. Grows with each failure up to
+/// `BACKOFF_MAX`; `reset` after a success.
+#[derive(Default)]
+struct Backoff {
+    failures: u32,
+}
+
+impl Backoff {
+    fn next_delay(&mut self) -> Duration {
+        let delay = BACKOFF_FIRST.saturating_mul(1u32 << self.failures.min(6));
+        self.failures = self.failures.saturating_add(1);
+        delay.min(BACKOFF_MAX)
+    }
+
+    fn reset(&mut self) {
+        self.failures = 0;
+    }
 }
 
 pub struct App {
@@ -60,8 +96,13 @@ pub struct App {
     engine: Sender<EngineCtl>,
     /// Engine first, then output: joined in that order so the final release-all is sent.
     threads: Vec<JoinHandle<()>>,
-    applied: Option<Applied>,
+    applied: Applied,
+    /// Next settings save attempt. Set while settings are not on disk.
     save_due: Option<Instant>,
+    save_backoff: Backoff,
+    /// Next attempt to apply the side effects that failed last time.
+    retry_due: Option<Instant>,
+    side_backoff: Backoff,
     system_touchpad: Box<dyn SystemTouchpad>,
     autostart: Box<dyn Autostart>,
     elevation: Box<dyn Elevation>,
@@ -166,8 +207,11 @@ impl App {
             clients: HashMap::new(),
             engine: ctl_tx,
             threads: vec![engine_thread, output_thread],
-            applied: None,
+            applied: Applied::default(),
             save_due: None,
+            save_backoff: Backoff::default(),
+            retry_due: None,
+            side_backoff: Backoff::default(),
             system_touchpad,
             autostart,
             elevation,
@@ -183,11 +227,11 @@ impl App {
 
     pub fn run(mut self, rx: Receiver<AgentMsg>) {
         loop {
-            let msg = match self.save_due {
+            let msg = match self.next_due() {
                 Some(due) => match rx.recv_timeout(due.saturating_duration_since(Instant::now())) {
                     Ok(m) => m,
                     Err(RecvTimeoutError::Timeout) => {
-                        self.flush_save();
+                        self.run_due(Instant::now());
                         continue;
                     }
                     Err(RecvTimeoutError::Disconnected) => break,
@@ -202,6 +246,21 @@ impl App {
             }
         }
         self.shutdown();
+    }
+
+    /// The earliest pending timer, if any.
+    fn next_due(&self) -> Option<Instant> {
+        [self.save_due, self.retry_due].into_iter().flatten().min()
+    }
+
+    /// Run the timers that are due at `now`. A failed attempt schedules the next one.
+    fn run_due(&mut self, now: Instant) {
+        if self.save_due.is_some_and(|due| due <= now) {
+            self.flush_save();
+        }
+        if self.retry_due.is_some_and(|due| due <= now) {
+            self.apply_side_effects();
+        }
     }
 
     /// Returns false when the agent should quit.
@@ -306,6 +365,9 @@ impl App {
                     }
                 };
                 self.send(client, reply);
+                if ok {
+                    self.report_originals_problem(client);
+                }
             }
             UiToAgent::SetSettings { settings } => self.set_settings(*settings),
             UiToAgent::SubscribeFrames { enabled } => {
@@ -388,19 +450,39 @@ impl App {
         });
     }
 
+    /// Save the settings if they are pending. A failed save stays pending and is retried after
+    /// a delay; shutdown makes one more attempt regardless of the delay.
     fn flush_save(&mut self) {
         if self.save_due.take().is_none() {
             return;
         }
-        if let Err(e) = self.store.save(&self.settings) {
-            log::error!("saving settings failed: {e}");
-            let detail = e.to_string();
-            self.broadcast(|_| {
-                Some(AgentToUi::Error {
-                    message_id: "err-settings-save".into(),
-                    detail: detail.clone(),
-                })
-            });
+        match self.store.save(&self.settings) {
+            Ok(()) => self.save_backoff.reset(),
+            Err(e) => {
+                let delay = self.save_backoff.next_delay();
+                log::error!("saving settings failed (retrying in {delay:?}): {e}");
+                self.save_due = Some(Instant::now() + delay);
+                let detail = e.to_string();
+                self.broadcast(|_| {
+                    Some(AgentToUi::Error {
+                        message_id: "err-settings-save".into(),
+                        detail: detail.clone(),
+                    })
+                });
+            }
+        }
+    }
+
+    /// Tell a settings window that connected while the originals file is damaged.
+    fn report_originals_problem(&mut self, client: ClientId) {
+        if let Some(reason) = self.originals.blocked().map(str::to_owned) {
+            self.send(
+                client,
+                AgentToUi::Error {
+                    message_id: ORIGINALS_ERROR.into(),
+                    detail: reason,
+                },
+            );
         }
     }
 
@@ -408,7 +490,7 @@ impl App {
     /// never fatal. The first call always runs (it also repairs a moved portable exe's autostart).
     fn apply_side_effects(&mut self) {
         let g = &self.settings.general;
-        let want = Applied {
+        let want = Desired {
             plan: SystemPlan::from_settings(&self.settings),
             autostart: match (g.launch_at_login, g.work_with_admin_apps) {
                 (false, _) => AutostartMode::Off,
@@ -420,47 +502,82 @@ impl App {
             policy: crate::suppress_policy(&self.settings),
             enabled: g.enabled,
         };
-        let prev = self.applied.take();
-        let changed = |f: fn(&Applied, &Applied) -> bool| prev.as_ref().is_none_or(|p| f(p, &want));
+        let restore_removed = self.settings.general.restore_windows_gestures_on_exit;
+        let mut failed = false;
 
-        if changed(|p, w| p.plan != w.plan) {
-            if let Err(e) = self
-                .originals
-                .apply_plan(self.system_touchpad.as_mut(), &want.plan)
-            {
-                log::warn!("applying Windows touchpad settings failed: {e}");
+        // With a damaged originals file no Windows setting may change. That is not a transient
+        // failure, so it is not retried; the settings window is told once it connects.
+        if self.applied.plan.as_ref() != Some(&want.plan) && self.originals.blocked().is_none() {
+            match self.originals.apply_plan(
+                self.system_touchpad.as_mut(),
+                &want.plan,
+                restore_removed,
+            ) {
+                Ok(()) => self.applied.plan = Some(want.plan.clone()),
+                Err(e) => {
+                    log::warn!("applying Windows touchpad settings failed: {e}");
+                    failed = true;
+                }
             }
         }
-        if changed(|p, w| p.autostart != w.autostart)
-            && self.autostart.mode().ok() != Some(want.autostart)
-        {
-            if let Err(e) = self.autostart.set_mode(want.autostart) {
-                log::warn!("autostart: {e}");
+        if self.applied.autostart != Some(want.autostart) {
+            let done = self.autostart.mode().ok() == Some(want.autostart)
+                || match self.autostart.set_mode(want.autostart) {
+                    Ok(()) => true,
+                    Err(e) => {
+                        log::warn!("autostart: {e}");
+                        false
+                    }
+                };
+            if done {
+                self.applied.autostart = Some(want.autostart);
+            } else {
+                failed = true;
             }
         }
-        if changed(|p, w| p.hotkey != w.hotkey) {
-            if let Err(e) = self.hotkeys.set_pause_hotkey(want.hotkey.as_ref()) {
-                log::warn!("pause hotkey: {e}");
+        if self.applied.hotkey.as_ref() != Some(&want.hotkey) {
+            match self.hotkeys.set_pause_hotkey(want.hotkey.as_ref()) {
+                Ok(()) => self.applied.hotkey = Some(want.hotkey.clone()),
+                Err(e) => {
+                    log::warn!("pause hotkey: {e}");
+                    failed = true;
+                }
             }
         }
-        if changed(|p, w| p.tray != w.tray) {
-            if let Err(e) = self.tray.show(want.tray) {
-                log::warn!("tray: {e}");
+        if self.applied.tray != Some(want.tray) {
+            match self.tray.show(want.tray) {
+                Ok(()) => self.applied.tray = Some(want.tray),
+                Err(e) => {
+                    log::warn!("tray: {e}");
+                    failed = true;
+                }
             }
         }
-        if changed(|p, w| p.policy != w.policy) {
-            if let Err(e) = self.suppressor.set_policy(want.policy) {
-                log::warn!(
-                    "suppressor: {e} (falls back to Windows engines, SETTINGS_SPEC.md §9.5)"
-                );
+        if self.applied.policy != Some(want.policy) {
+            match self.suppressor.set_policy(want.policy) {
+                Ok(()) => self.applied.policy = Some(want.policy),
+                Err(e) => {
+                    log::warn!(
+                        "suppressor: {e} (falls back to Windows engines, SETTINGS_SPEC.md §9.5)"
+                    );
+                    failed = true;
+                }
             }
             self.status.hook_active = self.suppressor.is_active();
         }
-        let enabled_changed = changed(|p, w| p.enabled != w.enabled);
-        let enabled = want.enabled;
-        self.applied = Some(want);
+
+        if failed {
+            let delay = self.side_backoff.next_delay();
+            self.retry_due = Some(Instant::now() + delay);
+        } else {
+            self.retry_due = None;
+            self.side_backoff.reset();
+        }
+
+        let enabled_changed = self.applied.enabled != Some(want.enabled);
+        self.applied.enabled = Some(want.enabled);
         if enabled_changed {
-            self.set_paused(!enabled);
+            self.set_paused(!want.enabled);
         }
     }
 
@@ -552,7 +669,12 @@ impl App {
         }
         if self.settings.general.restore_windows_gestures_on_exit {
             log::info!("restoring original Windows touchpad settings");
-            self.originals.restore(self.system_touchpad.as_mut());
+            if let Err(e) = self.originals.restore(self.system_touchpad.as_mut()) {
+                log::error!(
+                    "restoring Windows touchpad settings failed, windows-originals.toml is kept \
+                     (macpadify --restore-windows retries): {e}"
+                );
+            }
         }
         let _ = self.suppressor.set_policy(SuppressPolicy::default());
         let _ = self.tray.show(false);
@@ -606,8 +728,11 @@ mod tests {
             clients: HashMap::new(),
             engine,
             threads: Vec::new(),
-            applied: None,
+            applied: Applied::default(),
             save_due: None,
+            save_backoff: Backoff::default(),
+            retry_due: None,
+            side_backoff: Backoff::default(),
             system_touchpad: touchpad,
             autostart: p.autostart,
             elevation: p.elevation,
@@ -644,11 +769,19 @@ mod tests {
         let paths = scratch_paths("unmanage");
         let mock = MemorySystemTouchpad::default();
         let state = mock.shared();
-        state.lock().unwrap().values.insert(K::ThreeFingerSlideEnabled, 1);
+        state
+            .lock()
+            .unwrap()
+            .values
+            .insert(K::ThreeFingerSlideEnabled, 1);
         let mut app = test_app(&paths, Box::new(mock), FlakyHotkeys::default());
         app.apply_side_effects();
         assert_eq!(
-            state.lock().unwrap().values.get(&K::ThreeFingerSlideEnabled),
+            state
+                .lock()
+                .unwrap()
+                .values
+                .get(&K::ThreeFingerSlideEnabled),
             Some(&0)
         );
 
@@ -657,7 +790,11 @@ mod tests {
         app.set_settings(unmanaged);
 
         assert_eq!(
-            state.lock().unwrap().values.get(&K::ThreeFingerSlideEnabled),
+            state
+                .lock()
+                .unwrap()
+                .values
+                .get(&K::ThreeFingerSlideEnabled),
             Some(&1)
         );
     }
@@ -672,9 +809,18 @@ mod tests {
 
         app.apply_side_effects();
         assert_eq!(state.lock().unwrap().values.get(&K::TapEnabled), None);
-        app.apply_side_effects();
+        let due = app.retry_due.expect("the failed write is scheduled again");
+
+        app.run_due(due - Duration::from_millis(1));
+        assert_eq!(
+            state.lock().unwrap().values.get(&K::TapEnabled),
+            None,
+            "not before its time"
+        );
+        app.run_due(due);
 
         assert_eq!(state.lock().unwrap().values.get(&K::TapEnabled), Some(&1));
+        assert!(app.retry_due.is_none());
     }
 
     #[test]
@@ -683,15 +829,14 @@ mod tests {
         let hotkeys = FlakyHotkeys::default();
         *hotkeys.failures.lock().unwrap() = 1;
         let registered = hotkeys.registered.clone();
-        let mut app = test_app(
-            &paths,
-            Box::new(MemorySystemTouchpad::default()),
-            hotkeys,
-        );
+        let mut app = test_app(&paths, Box::new(MemorySystemTouchpad::default()), hotkeys);
 
         app.apply_side_effects();
         assert!(!*registered.lock().unwrap());
-        app.apply_side_effects();
+        app.run_due(
+            app.retry_due
+                .expect("the failed registration is scheduled again"),
+        );
 
         assert!(*registered.lock().unwrap());
     }
@@ -711,12 +856,95 @@ mod tests {
         s.point_click.tap_to_click = false;
         app.set_settings(s);
 
-        app.flush_save();
+        app.run_due(app.save_due.expect("the save is pending"));
         assert!(!paths.settings().is_file());
         std::fs::remove_dir(paths.settings()).unwrap();
-        app.flush_save();
+        app.run_due(app.save_due.expect("a failed save stays pending"));
+
+        assert!(app.save_due.is_none());
+        let (saved, _) = SettingsStore::new(paths.settings()).load();
+        assert!(!saved.point_click.tap_to_click);
+    }
+
+    #[test]
+    fn shutdown_makes_one_more_save_attempt() {
+        let paths = scratch_paths("shutdown-save");
+        std::fs::create_dir_all(&paths.root).unwrap();
+        std::fs::create_dir(paths.settings()).unwrap();
+        let mut app = test_app(
+            &paths,
+            Box::new(MemorySystemTouchpad::default()),
+            FlakyHotkeys::default(),
+        );
+        let mut s = (*app.settings).clone();
+        s.point_click.tap_to_click = false;
+        app.set_settings(s);
+        app.run_due(app.save_due.expect("the save is pending"));
+        std::fs::remove_dir(paths.settings()).unwrap();
+
+        app.shutdown();
 
         let (saved, _) = SettingsStore::new(paths.settings()).load();
         assert!(!saved.point_click.tap_to_click);
+    }
+
+    #[test]
+    fn retry_delays_grow_and_stay_bounded() {
+        let mut backoff = Backoff::default();
+        let delays: Vec<Duration> = (0..10).map(|_| backoff.next_delay()).collect();
+        assert_eq!(delays[0], Duration::from_secs(1));
+        assert_eq!(delays[1], Duration::from_secs(2));
+        assert_eq!(delays[5], Duration::from_secs(32));
+        assert!(delays.iter().all(|d| *d <= BACKOFF_MAX));
+        assert_eq!(delays[9], BACKOFF_MAX);
+        backoff.reset();
+        assert_eq!(backoff.next_delay(), Duration::from_secs(1));
+    }
+
+    #[test]
+    fn damaged_originals_block_windows_changes_without_retrying() {
+        let paths = scratch_paths("blocked");
+        std::fs::create_dir_all(&paths.root).unwrap();
+        std::fs::write(paths.windows_originals(), "not = [ toml").unwrap();
+        let mock = MemorySystemTouchpad::default();
+        let state = mock.shared();
+        state.lock().unwrap().values.insert(K::TapEnabled, 0);
+        let mut app = test_app(&paths, Box::new(mock), FlakyHotkeys::default());
+
+        app.apply_side_effects();
+
+        assert_eq!(state.lock().unwrap().values.get(&K::TapEnabled), Some(&0));
+        assert!(app.retry_due.is_none());
+    }
+
+    #[test]
+    fn settings_window_is_told_about_damaged_originals() {
+        let paths = scratch_paths("report");
+        std::fs::create_dir_all(&paths.root).unwrap();
+        std::fs::write(paths.windows_originals(), "not = [ toml").unwrap();
+        let mut app = test_app(
+            &paths,
+            Box::new(MemorySystemTouchpad::default()),
+            FlakyHotkeys::default(),
+        );
+        let (tx, rx) = unbounded();
+        app.clients.insert(
+            7,
+            Client {
+                tx,
+                window: true,
+                session: crate::session::Session::default(),
+                frames: false,
+                gestures: false,
+            },
+        );
+
+        app.report_originals_problem(7);
+
+        let msg = rx.try_recv().expect("an error is sent");
+        assert!(matches!(
+            msg,
+            AgentToUi::Error { ref message_id, .. } if message_id == ORIGINALS_ERROR
+        ));
     }
 }

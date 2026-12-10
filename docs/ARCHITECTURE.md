@@ -289,7 +289,7 @@ Data folder (`mp_config::Paths::resolve`), first match wins:
 | File | Notes |
 |---|---|
 | `settings.toml` | Human-readable; preserving comments is a non-goal. Atomic write + fsync. |
-| `windows-originals.toml` | Windows values before MacPadify changed them; written durably *before* the first change, deleted after restore. |
+| `windows-originals.toml` | Windows values before MacPadify changed them (or that the key was absent); written durably *before* the first change, deleted after restore. A damaged file is moved to `windows-originals.corrupt.toml`, and no Windows setting changes until that file is removed. |
 | `logs/agent.log`, `logs/settings.log` | Capped at 1 MiB, one rotation (`*.1.log`): at most 4 MiB total. Level from `MACPADIFY_LOG`, later `general.log_level`. |
 | `recordings/*.mprec` | Only when the user records a gesture. |
 
@@ -321,7 +321,12 @@ shows a warning (`warn-settings-unreadable` or `warn-settings-unwritable`). Bad 
   buttons released). On sign-out or shutdown, `WM_ENDSESSION` waits for the orderly shutdown,
   so Windows settings are restored before the session ends.
 - Crash leftovers: `windows-originals.toml` survives a crash, so `macpadify --restore-windows`
-  (also part of `--uninstall`) can always undo MacPadify's changes to Windows.
+  (also part of `--uninstall`) can always undo MacPadify's changes to Windows. If the restore
+  fails, the command exits 1 and the file stays.
+- Retries: a failed settings save or side effect (touchpad write, autostart, pause hotkey,
+  tray, suppressor) is not recorded as done. It is retried on a timer with exponential backoff
+  (1 s doubling, capped at 60 s), never in a loop. A failed save is attempted once more at
+  shutdown.
 - Backpressure everywhere, nothing unbounded on the hot path:
   - input → engine: 256 reports;
   - engine → output: 256 batches;
