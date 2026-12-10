@@ -129,7 +129,7 @@ impl Arbiter {
     fn feed_owner(
         &mut self,
         i: usize,
-        input: Input,
+        input: Input<'_>,
         now: Micros,
         cfg: &EngineConfig,
         out: &mut Vec<GestureEvent>,
@@ -188,7 +188,7 @@ impl Arbiter {
     /// No owner: gather `Begin` proposals and grant the best one.
     fn arbitrate(
         &mut self,
-        input: Input,
+        input: Input<'_>,
         now: Micros,
         cfg: &EngineConfig,
         out: &mut Vec<GestureEvent>,
@@ -254,7 +254,7 @@ impl Arbiter {
 
     /// A discrete begin is ignored when the touch session is already spent (touch input only),
     /// or when it is a swipe of the cooldown's finger count.
-    fn suppressed(&self, events: &[GestureEvent], input: Input) -> bool {
+    fn suppressed(&self, events: &[GestureEvent], input: Input<'_>) -> bool {
         events
             .iter()
             .filter(|e| e.phase == Phase::Discrete)
@@ -312,7 +312,12 @@ fn at_rest(kind: GestureKind) -> GestureKind {
 }
 
 /// Input for one recognizer, or `None` when a tick is not due for it.
-fn poll(r: &mut dyn Recognizer, input: Input, now: Micros, cfg: &EngineConfig) -> Option<Proposal> {
+fn poll(
+    r: &mut dyn Recognizer,
+    input: Input<'_>,
+    now: Micros,
+    cfg: &EngineConfig,
+) -> Option<Proposal> {
     match input {
         Input::Touch(s) => Some(r.update(s, cfg)),
         Input::Tick => {

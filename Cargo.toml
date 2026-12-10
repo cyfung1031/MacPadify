@@ -19,6 +19,22 @@ edition = "2021"
 license = "Apache-2.0"
 repository = "https://github.com/cyfung1031/MacPadify"
 rust-version = "1.95" # set by slint 1.19 (its own rust-version); 1.82 cannot parse the dependency graph (edition 2024)
+# Workspace-internal crates; nothing is published to crates.io.
+publish = false
+
+# Shared lint policy; every member opts in with `[lints] workspace = true`.
+[workspace.lints.rust]
+# Production unsafe is confined to the Windows implementation (crates/mp-platform, docs/ARCHITECTURE.md §6).
+# Test-only allocator hooks opt out locally with a scoped, commented `#[allow(unsafe_code)]`.
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "warn"
+rust_2018_idioms = { level = "warn", priority = -1 }
+
+[workspace.lints.clippy]
+# Every unsafe block must state the invariant it relies on in a `// SAFETY:` comment.
+undocumented_unsafe_blocks = "warn"
+# Debug output must not reach release code. `todo!` is deliberately not linted: phase stubs are intentional.
+dbg_macro = "warn"
 
 [workspace.dependencies]
 mp-core = { path = "crates/mp-core" }
