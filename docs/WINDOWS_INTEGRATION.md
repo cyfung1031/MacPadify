@@ -77,7 +77,8 @@ value, so restore deletes it). The file is version 2 (`version = 2`, `absent = [
   goes back to its original and leaves the file, when `restore_windows_gestures_on_exit` is
   on. With it off, the key stays as MacPadify set it and the original stays recorded.
 - Restore returns an error on failure. `--restore-windows` and `--uninstall` then exit 1 with
-  a message and keep the file; `--uninstall` still removes autostart first.
+  a message; a failed read or write keeps the file for a retry (a damaged file is handled
+  below). `--uninstall` still removes autostart first.
 - A damaged or unreadable file is never overwritten and no Windows setting changes (fail
   closed). A damaged file is moved to `windows-originals.corrupt.toml`, so it is not kept for a
   retry: `--restore-windows` then fails and its message names that file. The user checks the
