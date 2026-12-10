@@ -313,10 +313,7 @@ fn one(cmd: OutputCommand) -> CommandBatch {
 }
 
 fn matching_rule<'a>(rules: &'a [AppRule], ctx: &MapContext) -> Option<&'a AppRule> {
-    let process = ctx.foreground_process.as_deref()?;
-    rules
-        .iter()
-        .find(|r| r.process.eq_ignore_ascii_case(process))
+    mp_config::matching_rule(rules, ctx.foreground_process.as_deref()?)
 }
 
 /// Which `Bindings` field a discrete gesture triggers under the current settings.

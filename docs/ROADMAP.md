@@ -43,6 +43,11 @@ protocol, Slint shell with all tabs and rows bound, mock platform, docs.
 ## P5 — Advanced engines
 - `Scroll` (macpadify engine + momentum), `Pinch`, `Rotate`, `ThumbPinch`, `Pointer`,
   `hook.rs` suppressor, bottom-left secondary click, app rules, per-device overrides.
+- Exit item: when `Pinch` and the mapper emit zoom, set `ENGINE_PINCH_READY` to `true`
+  (`mp-config::system_plan`). Then re-check the zoom gate, the `warn-zoom-macpadify-pinch`
+  advisory and its text (`en-US.ftl`, `vm.rs`), SETTINGS_SPEC §3 and §9 rule 4, and the two
+  shipped-state tests (`shipped_plan_keeps_windows_pinch_zoom_under_macpadify`,
+  `shipped_build_stays_silent_about_pinch`), which fail on purpose at that flip.
 
 ## P6 — Polish
 - Gesture previews, i18n (5 languages), exe icon + version info, code signing, Windows CI

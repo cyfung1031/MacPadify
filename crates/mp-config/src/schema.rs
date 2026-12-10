@@ -436,6 +436,26 @@ pub struct AppRule {
     pub bindings: BTreeMap<String, Action>,
 }
 
+/// The app rule that governs `process`, or `None` when global bindings apply. First match wins
+/// and names compare ASCII case-insensitively. The action mapper and the system plan both use
+/// this, so they agree on which rule an app gets.
+pub fn matching_rule<'a>(rules: &'a [AppRule], process: &str) -> Option<&'a AppRule> {
+    rules
+        .iter()
+        .find(|r| r.process.eq_ignore_ascii_case(process))
+}
+
+/// The rules some process can actually match: a rule preceded by an earlier rule for the same
+/// process (ASCII case-insensitive, as in [`matching_rule`]) never matches, so it is skipped.
+pub fn reachable_app_rules(rules: &[AppRule]) -> impl Iterator<Item = &AppRule> {
+    rules.iter().enumerate().filter_map(move |(i, rule)| {
+        let shadowed = rules[..i]
+            .iter()
+            .any(|earlier| earlier.process.eq_ignore_ascii_case(&rule.process));
+        (!shadowed).then_some(rule)
+    })
+}
+
 // ───────────────────────────── §8 advanced ─────────────────────────────
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
