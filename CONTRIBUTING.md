@@ -10,7 +10,7 @@ design in `docs/` is the contract: code that changes a contract must change the 
 - **Linux only:** `pkg-config` and `libfontconfig1-dev`. Slint's software renderer links
   fontconfig at build time. CI installs them with:
   ```bash
-  sudo apt-get install -y --no-install-recommends pkg-config libfontconfig1-dev
+  sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libfontconfig1-dev
   ```
 - **Windows targets** for the cross-check (macOS and Linux):
   ```bash
@@ -38,6 +38,7 @@ cargo check --workspace --locked --target aarch64-pc-windows-msvc
 CI also runs the minimum-version check on Rust 1.95, which must match `rust-version`:
 
 ```bash
+rustup toolchain install 1.95
 rustup run 1.95 cargo check --workspace --all-targets --locked
 ```
 

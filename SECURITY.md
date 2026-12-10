@@ -13,13 +13,19 @@ Report it privately with GitHub's **Report a vulnerability** button, on the repo
 **Security** tab. This is GitHub private vulnerability reporting, and the report is visible only
 to the maintainers until they publish an advisory.
 
+If the button is not shown, private reporting is not enabled on this repository yet. In that case,
+open a regular issue that only asks for a private contact channel for a security report. Do not
+put any details of the vulnerability in that issue. A maintainer will reply in the issue with a
+private channel, on a best-effort basis.
+
 Response times are best effort. We will try to acknowledge a report and keep you informed, but
 there is no fixed service-level commitment.
 
 ## Scope
 
-MacPadify runs with the privileges of the logged-in user, and optionally elevated. The areas
-below are in scope.
+MacPadify runs with the privileges of the logged-in user, and optionally elevated. The Windows
+integration is built phase by phase (see `docs/ROADMAP.md`). The areas below are in scope as they
+are designed in `docs/` and as they land.
 
 - **Input hook.** The low-level mouse hook (`WH_MOUSE_LL`, `crates/mp-platform/src/windows/hook.rs`)
   that suppresses and replaces OS mouse events, and the rule that ignores events MacPadify

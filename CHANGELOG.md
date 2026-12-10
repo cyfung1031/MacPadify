@@ -32,15 +32,17 @@ Windows input, output, the settings window and system integration are not implem
 
 - Performance: command batches and event buffers are inline, and a test checks that the
   three-finger drag path does not allocate (#10).
-- Settings load cannot fail. Unreadable or invalid content falls back to defaults (#5).
+- Settings load cannot fail. Unreadable or invalid content falls back to defaults (#11).
 - Protocol: the IPC wire shape is kept stable, and unknown app-rule fields are preserved.
 
 ### Fixed
 
 - Engine semantics (#12):
-  - resting thumbs are latched when they land and promoted only on joint motion;
+  - a thumb is latched when three fingers land above it, and promoted only on joint motion;
   - resting thumbs are not counted as fingers;
-  - drag arming ignores jumps, and a backward clock cannot stretch the arming window;
+  - a backward clock cannot stretch the drag arming window.
+- Engine drag arming and release timing (#4):
+  - drag arming ignores jumps;
   - releases are stamped at their deadline.
 - IPC (#12): recoverable frame errors are skipped instead of closing the connection, and both the
   pre-handshake and post-handshake error handling are bounded.
