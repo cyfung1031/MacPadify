@@ -95,10 +95,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable
-          targets: x86_64-pc-windows-msvc, aarch64-pc-windows-msvc
+          targets: x86_64-pc-windows-msvc, aarch64-pc-windows-msvc, i686-pc-windows-msvc
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo check --workspace --locked --target x86_64-pc-windows-msvc
       - run: cargo check --workspace --locked --target aarch64-pc-windows-msvc
+      # 32-bit Windows: struct packing and pointer width differ (NOTIFYICONDATAW is packed there),
+      # so tests are checked too.
+      - run: cargo check --workspace --all-targets --locked --target i686-pc-windows-msvc
       # Linux builds do not compile cfg(windows) items, so their rustdoc links are checked only here.
       - name: Docs (Windows target)
         run: cargo doc --workspace --no-deps --locked --target x86_64-pc-windows-msvc
