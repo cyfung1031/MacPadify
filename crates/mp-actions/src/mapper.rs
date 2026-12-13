@@ -3,7 +3,8 @@
 use std::sync::Arc;
 
 use mp_config::{
-    Action, AppRule, DragStyle, FingerChoice, MouseButton, MouseClickKind, PageSwipe, Settings,
+    Action, AppRule, DeviceOverrides, DragStyle, FingerChoice, MouseButton, MouseClickKind,
+    PageSwipe, Settings,
 };
 use mp_core::{Button, CommandBatch, Direction, Micros, OutputCommand, Vec2};
 use mp_engine::{GestureEvent, GestureKind, Phase, RotateDir};
@@ -23,6 +24,9 @@ pub struct MapContext<'a> {
     pub dpi: f32,
     /// Try-it sandbox: system-level actions are reported, not executed (UI_DESIGN.md §5).
     pub sandbox: bool,
+    /// Settings of the touchpad the events came from, if it has any (SETTINGS_SPEC.md §7).
+    /// Its drag speed and acceleration replace the global ones.
+    pub device: Option<&'a DeviceOverrides>,
 }
 
 /// Mapper output for one event. `skipped` feeds the gesture log ("would run: Task View").
@@ -195,9 +199,12 @@ impl ActionMapper {
                     return CommandBatch::new();
                 }
                 let d = &self.settings.dragging;
+                let pad = ctx.device;
                 let (cursor_speed, cursor_accel, frames) = (
-                    d.cursor_speed,
-                    d.cursor_acceleration,
+                    pad.and_then(|o| o.dragging_cursor_speed)
+                        .unwrap_or(d.cursor_speed),
+                    pad.and_then(|o| o.dragging_cursor_acceleration)
+                        .unwrap_or(d.cursor_acceleration),
                     usize::from(d.smoothing_frames),
                 );
                 let speed = self.frame_speed(ev.t, delta);
@@ -673,6 +680,46 @@ mod tests {
     }
 
     #[test]
+    fn a_touchpads_drag_speed_and_acceleration_replace_the_global_ones() {
+        let drag_x = |s: Settings, pad: Option<&DeviceOverrides>| {
+            let mut m = ActionMapper::new(Arc::new(s));
+            let ctx = MapContext {
+                device: pad,
+                ..ctx_dpi(25.4)
+            };
+            let out = run(
+                &mut m,
+                &[
+                    drag(Phase::Begin, 0, 0.0, 0.0),
+                    drag(Phase::Change, 10_000, 10.0, 0.0),
+                ],
+                &ctx,
+            );
+            total_move(&out).0
+        };
+        let fast = DeviceOverrides {
+            dragging_cursor_speed: Some(1.0),
+            ..DeviceOverrides::default()
+        };
+        assert_eq!(drag_x(linear_settings(), None), 10);
+        assert_eq!(drag_x(linear_settings(), Some(&fast)), 20);
+        assert_eq!(
+            drag_x(linear_settings(), Some(&DeviceOverrides::default())),
+            10,
+            "no override: the global speed"
+        );
+
+        let mut accelerated = linear_settings();
+        accelerated.dragging.cursor_acceleration = 1.0;
+        let linear_pad = DeviceOverrides {
+            dragging_cursor_acceleration: Some(0.0),
+            ..DeviceOverrides::default()
+        };
+        assert_ne!(drag_x(accelerated.clone(), None), 10);
+        assert_eq!(drag_x(accelerated, Some(&linear_pad)), 10);
+    }
+
+    #[test]
     fn drag_sub_pixel_motion_is_not_lost_and_is_delivered_on_end() {
         // 0.3 px per frame, 10 frames: 3 px in total, none of it dropped.
         let mut m = ActionMapper::new(Arc::new(linear_settings()));
@@ -1029,6 +1076,7 @@ mod tests {
             foreground_process: Some("GAME.exe"),
             dpi: 25.4,
             sandbox: false,
+            device: None,
         };
         let desktop = ctx_dpi(25.4);
         assert!(run(

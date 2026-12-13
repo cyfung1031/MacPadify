@@ -250,6 +250,7 @@ fn clamp_ranges(s: &mut Settings) {
     for dev in s.devices.values_mut() {
         optional_unit(&mut dev.tracking_speed);
         optional_unit(&mut dev.dragging_cursor_speed);
+        optional_unit(&mut dev.dragging_cursor_acceleration);
     }
 
     // Fine tuning (§8). The ranges are the implementation's safety bounds; the spec lists the
@@ -832,12 +833,15 @@ mod tests {
                 enabled: true,
                 tracking_speed: Some(f32::NAN),
                 dragging_cursor_speed: Some(3.0),
+                dragging_cursor_acceleration: Some(-1.0),
+                three_finger_drag: true,
             },
         );
         normalize(&mut s);
         let dev = &s.devices[&key];
         assert_eq!(dev.tracking_speed, None, "NaN is no override");
         assert_eq!(dev.dragging_cursor_speed, Some(1.0));
+        assert_eq!(dev.dragging_cursor_acceleration, Some(0.0));
     }
 
     #[test]
@@ -851,6 +855,8 @@ mod tests {
                 enabled: false,
                 tracking_speed: Some(0.25),
                 dragging_cursor_speed: None,
+                dragging_cursor_acceleration: Some(0.5),
+                three_finger_drag: false,
             },
         );
         let before = s.clone();

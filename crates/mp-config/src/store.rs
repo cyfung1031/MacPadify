@@ -1096,6 +1096,8 @@ mod tests {
                 enabled: false,
                 tracking_speed: Some(0.9),
                 dragging_cursor_speed: None,
+                dragging_cursor_acceleration: Some(0.25),
+                three_finger_drag: false,
             },
         );
         let mut rule = AppRule {

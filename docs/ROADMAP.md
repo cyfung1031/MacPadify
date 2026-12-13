@@ -57,7 +57,8 @@ Status: `Scroll`, `Pinch`, `Rotate`, `ThumbPinch`, `Pointer` and `Click` exist a
 `stub_recognizer!`s that propose nothing; the tracker already classifies pinch thumbs.
 - `Scroll` (macpadify engine + momentum), `Pinch`, `Rotate`, `ThumbPinch`, `Pointer`,
   bottom-left secondary click (the `hook.rs` suppressor already swallows touchpad motion and
-  wheel), app rules, per-device overrides.
+  wheel), the app rules editor, per-device tracking speed (per-device name, on/off,
+  three-finger drag on/off and drag speed/acceleration are done).
 - Exit item: when `Click`, `Rotate` or `ThumbPinch` work, set `ENGINE_CLICK_READY`,
   `ENGINE_ROTATE_READY` or `ENGINE_THUMB_PINCH_READY` (`mp-config::system_plan`). Until then
   the settings window marks their rows "later version" (SETTINGS_SPEC §9), and
