@@ -246,6 +246,41 @@ pub fn warning_text(message_id: &str) -> &'static str {
     }
 }
 
+/// English template for an agent error id, as in `i18n/en-US.ftl`. `{ $detail }` stands for the
+/// error's detail. `None` for an id this window does not know.
+///
+/// Some details are developer text (a panic message, a roadmap tag); their templates leave the
+/// detail out, and it still reaches the log.
+pub fn error_template(message_id: &str) -> Option<&'static str> {
+    Some(match message_id {
+        "err-settings-save" => "Couldn't save settings: { $detail }",
+        "err-windows-originals" => {
+            "The saved Windows touchpad originals need attention: { $detail }"
+        }
+        "err-engine-recovered" => {
+            "The gesture engine hit a problem and restarted. Gestures in progress were cancelled."
+        }
+        "err-protocol-mismatch" => {
+            "The settings window and MacPadify are different versions. Restart MacPadify."
+        }
+        "err-elevation" => "Couldn't restart MacPadify as administrator: { $detail }",
+        "err-not-implemented" => "This isn't available in this version of MacPadify yet.",
+        "err-settings-unresponsive" => "The settings window stopped responding and was closed.",
+        "err-settings-open" => "A settings window is already open.",
+        _ => return None,
+    })
+}
+
+/// Status-line text for an agent error: its template with the detail filled in. An unknown id
+/// still gives a sentence, with the detail when there is one, never the raw id alone.
+pub fn error_text(message_id: &str, detail: &str) -> String {
+    match error_template(message_id) {
+        Some(t) => t.replace("{ $detail }", detail),
+        None if detail.is_empty() => format!("MacPadify reported a problem ({message_id})."),
+        None => format!("MacPadify reported a problem: {detail}"),
+    }
+}
+
 // ───────────────────────────── Settings ⇄ Bridge ─────────────────────────────
 
 pub fn install_options(b: &Bridge<'_>) {
@@ -426,6 +461,77 @@ pub fn read(b: &Bridge<'_>, base: &Settings) -> Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `key = value` pairs of the Fluent file, comments and blank lines skipped.
+    fn ftl_entries() -> Vec<(String, String)> {
+        include_str!("../i18n/en-US.ftl")
+            .lines()
+            .filter(|l| !l.trim_start().starts_with('#') && l.contains(" = "))
+            .map(|l| {
+                let (k, v) = l.split_once(" = ").expect("key = value");
+                (k.trim().to_owned(), v.trim().to_owned())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn warning_and_error_texts_match_the_fluent_file() {
+        let entries = ftl_entries();
+        let mut checked = 0;
+        for (k, v) in &entries {
+            if k.starts_with("warn-") {
+                assert_eq!(warning_text(k), v, "{k}");
+                checked += 1;
+            } else if k.starts_with("err-") {
+                assert_eq!(error_template(k), Some(v.as_str()), "{k}");
+                checked += 1;
+            }
+        }
+        assert!(checked >= 10, "the Fluent file was read");
+    }
+
+    #[test]
+    fn every_error_the_agent_sends_has_text() {
+        for id in [
+            "err-settings-save",
+            "err-windows-originals",
+            "err-engine-recovered",
+            "err-protocol-mismatch",
+            "err-elevation",
+            "err-not-implemented",
+            mp_ipc::protocol::ERR_SETTINGS_UNRESPONSIVE,
+            crate::SETTINGS_OPEN_ERROR,
+        ] {
+            assert!(error_template(id).is_some(), "{id} has no text");
+            assert!(
+                ftl_entries().iter().any(|(k, _)| k == id),
+                "{id} is missing from en-US.ftl"
+            );
+        }
+    }
+
+    #[test]
+    fn error_text_fills_in_the_detail_or_leaves_out_developer_text() {
+        assert_eq!(
+            error_text("err-settings-save", "disk full"),
+            "Couldn't save settings: disk full"
+        );
+        let recovered = error_text("err-engine-recovered", "index out of bounds");
+        assert!(!recovered.contains("index out of bounds"));
+        assert!(!error_text("err-not-implemented", "[P2] recording").contains("[P2]"));
+    }
+
+    #[test]
+    fn unknown_error_is_a_sentence_not_a_raw_id() {
+        assert_eq!(
+            error_text("err-new", "something broke"),
+            "MacPadify reported a problem: something broke"
+        );
+        assert_eq!(
+            error_text("err-new", ""),
+            "MacPadify reported a problem (err-new)."
+        );
+    }
 
     #[test]
     fn every_binding_key_resolves() {

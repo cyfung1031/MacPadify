@@ -12,54 +12,54 @@ export component DraggingPane inherits ScrollView {
             key: "dragging.style";
             preview: "drag3";
             // TODO [P6]: three illustrated cards (UI_DESIGN.md §3) instead of a dropdown.
-            Choice { model: Bridge.drag-style-options; current-index <=> Bridge.drag-style; }
+            Choice { accessible-label: "Dragging style"; model: Bridge.drag-style-options; current-index <=> Bridge.drag-style; }
         }
         if Bridge.drag-style == 1: Row {
             title: "Drag button";
             key: "dragging.button";
-            Choice { model: Bridge.drag-button-options; current-index <=> Bridge.drag-button; }
+            Choice { accessible-label: "Drag button"; model: Bridge.drag-button-options; current-index <=> Bridge.drag-button; }
         }
         if Bridge.drag-style == 1: Row {
             title: "Keep holding after lifting fingers (ms)";
             subtitle: "Lift and re-place fingers without dropping. 0 = drop immediately";
             key: "dragging.release_delay_ms";
-            Number { minimum: 0; maximum: 2000; value <=> Bridge.release-delay-ms; }
+            Number { accessible-label: "Keep holding after lifting fingers (ms)"; minimum: 0; maximum: 2000; value <=> Bridge.release-delay-ms; }
         }
         if Bridge.drag-style == 1: Row {
             title: "Drag speed";
             key: "dragging.cursor_speed";
-            TickSlider { low: "Slow"; high: "Fast"; value <=> Bridge.drag-cursor-speed; }
+            TickSlider { label: "Drag speed"; low: "Slow"; high: "Fast"; value <=> Bridge.drag-cursor-speed; }
         }
         if Bridge.drag-style == 1: Row {
             title: "Drag acceleration";
             key: "dragging.cursor_acceleration";
-            TickSlider { low: "Linear"; high: "Strong"; value <=> Bridge.drag-cursor-acceleration; }
+            TickSlider { label: "Drag acceleration"; low: "Linear"; high: "Strong"; value <=> Bridge.drag-cursor-acceleration; }
         }
         if Bridge.drag-style == 1: Row {
             title: "Continue with two fingers";
             key: "dragging.continue_with_two_fingers";
-            Toggle { checked <=> Bridge.drag-continue-with-two; }
+            Toggle { accessible-label: "Continue with two fingers"; checked <=> Bridge.drag-continue-with-two; }
         }
         if Bridge.drag-style == 1: Disclosure {
             Row {
                 title: "Start distance (mm)";
                 key: "dragging.start_distance_mm";
-                TickSlider { low: "0.5"; high: "10"; minimum: 0.5; maximum: 10; value <=> Bridge.drag-start-distance-mm; }
+                TickSlider { label: "Start distance (mm)"; low: "0.5"; high: "10"; minimum: 0.5; maximum: 10; value <=> Bridge.drag-start-distance-mm; }
             }
             Row {
                 title: "Ignore jumps above (mm, 0 = off)";
                 key: "dragging.max_jump_mm";
-                TickSlider { low: "0"; high: "30"; minimum: 0; maximum: 30; value <=> Bridge.drag-max-jump-mm; }
+                TickSlider { label: "Ignore jumps above (mm, 0 = off)"; low: "0"; high: "30"; minimum: 0; maximum: 30; value <=> Bridge.drag-max-jump-mm; }
             }
             Row {
                 title: "Smoothing (frames)";
                 key: "dragging.smoothing_frames";
-                Number { minimum: 1; maximum: 10; value <=> Bridge.drag-smoothing-frames; }
+                Number { accessible-label: "Smoothing (frames)"; minimum: 1; maximum: 10; value <=> Bridge.drag-smoothing-frames; }
             }
             Row {
                 title: "Finger settle time (ms)";
                 key: "advanced.finger_settle_ms";
-                Number { minimum: 20; maximum: 200; value <=> Bridge.finger-settle-ms; }
+                Number { accessible-label: "Finger settle time (ms)"; minimum: 20; maximum: 200; value <=> Bridge.finger-settle-ms; }
             }
         }
     }

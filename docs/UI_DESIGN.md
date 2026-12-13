@@ -197,5 +197,16 @@ The UI never computes conflicts itself; it renders `warnings` returned by the ag
 ## 8. Accessibility & i18n
 
 - Every control has `accessible-label`; full keyboard navigation (Tab/Arrows/Space).
+  - A row's control is named by the row title. A `TickSlider` takes it as `label` and describes
+    its ends ("Slow to Fast").
+  - The "Fine tuning" expander is a button that reports expanded or collapsed. Space or Enter
+    toggles it.
+  - A row warning and the status line are polite live regions, so a screen reader reads them out
+    when they appear.
+  - The gesture preview and the live touchpad are images named by their caption.
 - Strings in `crates/mp-settings/i18n/<lang>.ftl` (Fluent) — keys mirror setting keys
   (`point_click-tap_to_click-title`, `…-subtitle`).
+- Agent errors are shown as sentences (`vm::error_text`), never as a raw `err-…` id. Each id the
+  agent sends has an `en-US.ftl` entry; `{ $detail }` stands for the error's detail, and
+  templates leave out details that are developer text (a panic message). A unit test keeps
+  `vm.rs` and `en-US.ftl` in step.

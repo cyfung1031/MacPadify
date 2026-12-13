@@ -14,6 +14,8 @@ export component Choice inherits ComboBox {
 }
 
 export component TickSlider inherits HorizontalLayout {
+    /// Screen-reader name of the slider: the row title.
+    in property <string> label;
     in property <string> low;
     in property <string> high;
     in property <float> minimum: 0;
@@ -21,15 +23,17 @@ export component TickSlider inherits HorizontalLayout {
     in-out property <float> value;
     spacing: 8px;
     min-width: 260px;
-    Text { text: root.low; font-size: 11px; vertical-alignment: center; }
+    Text { text: root.low; font-size: 11px; vertical-alignment: center; accessible-role: none; }
     Slider {
+        accessible-label: root.label;
+        accessible-description: root.low + " to " + root.high;
         enabled: Bridge.loaded;
         minimum: root.minimum;
         maximum: root.maximum;
         value <=> root.value;
         changed => { Bridge.edited(); }
     }
-    Text { text: root.high; font-size: 11px; vertical-alignment: center; }
+    Text { text: root.high; font-size: 11px; vertical-alignment: center; accessible-role: none; }
 }
 
 export component Number inherits SpinBox {

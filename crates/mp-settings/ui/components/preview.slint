@@ -13,6 +13,8 @@ export component GesturePreview inherits VerticalLayout {
     alignment: center;
 
     pad := Rectangle {
+        accessible-role: image;
+        accessible-label: root.spec.caption;
         width: 220px;
         height: 150px;
         border-radius: 12px;
@@ -55,6 +57,8 @@ export component GesturePreview inherits VerticalLayout {
 
 // Live contacts from the agent (UI_DESIGN.md §4 TouchpadLive).
 export component TouchpadLive inherits Rectangle {
+    accessible-role: image;
+    accessible-label: Bridge.touchpad-present ? "Touchpad, \{Bridge.live-contacts.length} contacts" : "No precision touchpad";
     border-radius: 12px;
     background: Palette.alternate-background;
     border-width: 1px;
