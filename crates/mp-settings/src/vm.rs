@@ -361,6 +361,8 @@ pub fn write(b: &Bridge<'_>, s: &Settings) {
     b.set_drag_cursor_acceleration(d.cursor_acceleration);
     b.set_drag_start_distance_mm(d.start_distance_mm);
     b.set_drag_continue_with_two(d.continue_with_two_fingers);
+    b.set_drag_continue_with_one(d.continue_with_one_finger);
+    b.set_drag_move_cursor_only(d.move_cursor_only);
     b.set_drag_max_jump_mm(d.max_jump_mm);
     b.set_drag_smoothing_frames(d.smoothing_frames.into());
 
@@ -443,6 +445,8 @@ pub fn read(b: &Bridge<'_>, base: &Settings) -> Settings {
     d.cursor_acceleration = b.get_drag_cursor_acceleration();
     d.start_distance_mm = b.get_drag_start_distance_mm();
     d.continue_with_two_fingers = b.get_drag_continue_with_two();
+    d.continue_with_one_finger = b.get_drag_continue_with_one();
+    d.move_cursor_only = b.get_drag_move_cursor_only();
     d.max_jump_mm = b.get_drag_max_jump_mm();
     d.smoothing_frames = b.get_drag_smoothing_frames().clamp(1, 10) as u8;
 
