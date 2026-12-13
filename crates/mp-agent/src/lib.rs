@@ -1,6 +1,8 @@
 //! Agent mode of `macpadify.exe` — ARCHITECTURE.md §2. Entry points are called by
 //! `crates/macpadify/src/main.rs`, which parses the command line.
 
+#![warn(missing_docs)]
+
 mod activate;
 mod app;
 mod engine_thread;
@@ -17,7 +19,9 @@ use mp_ipc::{write_message, UiToAgent};
 use mp_platform::mock::MockOptions;
 use mp_platform::{AutostartMode, InstanceRole, SuppressPolicy};
 
+/// How `run` starts the agent.
 pub struct AgentOptions {
+    /// Mock platform options (`--mock`, `--script`, `--loop`).
     pub mock: MockOptions,
     /// Open the settings window once running (plain double-click start); autostart passes false.
     pub open_settings: bool,

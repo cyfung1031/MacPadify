@@ -8,50 +8,83 @@ use mp_config::{
 use mp_core::{DeviceInfo, Micros, Vec2};
 
 #[derive(Debug, Clone, PartialEq)]
+/// Settings compiled for one device: what the engine recognizes and its thresholds in engine units.
 pub struct EngineConfig {
+    /// Physical size of the pad.
     pub pad_size_mm: Vec2,
 
     // Tracker
+    /// How long a new contact is quarantined before it counts as settled.
     pub settle: Micros,
+    /// Palm rejection mode.
     pub palm_rejection: PalmRejection,
+    /// Height of the band above the bottom edge where a contact may be a thumb, mm.
     pub thumb_zone_mm: f32,
 
     // Recognizer enables (a disabled recognizer is never constructed)
+    /// One-finger pointer motion (`pointer_engine = macpadify`).
     pub pointer: bool,
+    /// Three-finger tap (Look up, or a `tap_three` binding).
     pub tap_three_finger: bool,
+    /// Four-finger tap (a `tap_four` binding).
     pub tap_four_finger: bool,
+    /// Two-finger double tap for smart zoom.
     pub smart_zoom: bool,
+    /// Secondary click by clicking in the bottom-left corner.
     pub secondary_click_bottom_left: bool,
+    /// Physical click with three fingers (a `click_three` binding).
     pub middle_click_three: bool,
+    /// Force click for Look up.
     pub force_click_look_up: bool,
+    /// Two-finger scrolling (`scroll_engine = macpadify`).
     pub scroll: bool,
+    /// Two-finger pinch zoom (MacPadify scroll engine with zoom on).
     pub pinch: bool,
+    /// Two-finger rotate.
     pub rotate: bool,
+    /// Two-finger horizontal page swipe.
     pub page_swipe_two: bool,
+    /// Three-finger horizontal page swipe.
     pub page_swipe_three: bool,
     /// Finger counts on which `Swipe` listens (3 and/or 4).
     pub swipe_fingers: Vec<u8>,
+    /// Two-finger swipe in from the right edge (Notification Center).
     pub edge_swipe: bool,
+    /// Thumb and three fingers pinch or spread (Launchpad, Show Desktop).
     pub thumb_pinch: bool,
+    /// Three-finger drag.
     pub three_finger_drag: bool,
 
     // Thresholds
+    /// Longest touch that still counts as a tap.
     pub tap_max_duration: Micros,
+    /// Most a finger may move during a tap, mm.
     pub tap_max_travel_mm: f32,
+    /// Longest gap between the taps of a double tap.
     pub double_tap_window: Micros,
+    /// Travel that commits a swipe, mm.
     pub swipe_min_distance_mm: f32,
+    /// How much the main axis must dominate the other for a swipe to have a direction.
     pub swipe_direction_ratio: f32,
+    /// Width of the edge band an edge swipe starts in, mm.
     pub edge_zone_mm: f32,
+    /// Relative scale change that commits a pinch.
     pub pinch_min_scale: f32,
+    /// Angle that commits a rotate, degrees.
     pub rotate_min_deg: f32,
+    /// After a swipe, how long further swipes of the same finger count are ignored.
     pub cooldown: Micros,
     /// Momentum decay time constant; `None` = momentum off.
     pub momentum_tau: Option<Micros>,
 
     // Three-finger drag
+    /// Finger travel that starts a three-finger drag, mm.
     pub drag_start_mm: f32,
+    /// How long the button stays down after the fingers drop below three.
     pub drag_release_delay: Micros,
+    /// Two fingers keep a started drag going.
     pub drag_continue_with_two: bool,
+    /// A one-frame step larger than this is a sensor glitch, not motion, mm (0 = no limit).
     pub drag_max_jump_mm: f32,
 }
 
@@ -91,6 +124,7 @@ fn custom_swipe_fingers(s: &Settings) -> impl Iterator<Item = u8> {
 }
 
 impl EngineConfig {
+    /// Compiles `s` for `device`. Pure; call it again whenever settings or the device change.
     pub fn compile(s: &Settings, device: &DeviceInfo) -> EngineConfig {
         let a = &s.advanced;
         let g = &s.gestures;

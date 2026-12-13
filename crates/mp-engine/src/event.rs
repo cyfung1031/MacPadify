@@ -8,9 +8,13 @@ use mp_core::{Micros, Vec2};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// Where an event is in its gesture.
 pub enum Phase {
+    /// A continuous gesture started.
     Begin,
+    /// A continuous gesture moved on.
     Change,
+    /// A continuous gesture finished normally.
     End,
     /// Ended without effect (e.g. drag cancelled by device loss). Mapper must still release buttons.
     Cancel,
@@ -19,7 +23,9 @@ pub enum Phase {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// Which kind of click a `Click` event is.
 pub enum ClickKind {
+    /// Secondary click from the bottom-left corner.
     Secondary,
     /// Physical click with three fingers.
     Middle,
@@ -28,64 +34,91 @@ pub enum ClickKind {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// Direction of a rotate gesture.
 pub enum RotateDir {
+    /// Clockwise on the pad.
     Clockwise,
+    /// Counter-clockwise on the pad.
     CounterClockwise,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+/// What was recognized.
 pub enum GestureKind {
     /// One-finger motion, only when `pointer_engine = macpadify`. mm.
     PointerMove {
+        /// Finger motion since the previous event, mm.
         delta: Vec2,
     },
+    /// A tap.
     Tap {
+        /// Fingers that tapped.
         fingers: u8,
     },
+    /// Two taps within the double-tap window.
     DoubleTap {
+        /// Fingers that tapped.
         fingers: u8,
     },
+    /// A physical click classified by position, finger count or pressure.
     Click {
+        /// Which click.
         kind: ClickKind,
     },
     /// Two-finger pan in mm of raw finger motion (the mapper applies natural scrolling).
     /// `momentum` marks synthesized inertia frames. Only when `scroll_engine = macpadify`.
     Scroll {
+        /// Finger motion since the previous event, mm.
         delta: Vec2,
+        /// A synthesized inertia frame after the fingers lifted.
         momentum: bool,
     },
     /// Two-finger horizontal page swipe (macOS "Scroll left or right with two fingers").
     PageSwipe {
+        /// Swipe direction.
         dir: Direction,
+        /// Fingers that swiped.
         fingers: u8,
     },
     /// Relative scale change since previous event (1.0 = none).
     Pinch {
+        /// Scale relative to the previous event.
         scale: f32,
     },
+    /// A rotate past the threshold.
     Rotate {
+        /// Which way.
         dir: RotateDir,
     },
+    /// A three- or four-finger swipe.
     Swipe {
+        /// Fingers that swiped.
         fingers: u8,
+        /// Swipe direction.
         dir: Direction,
     },
     /// Two-finger swipe inward from the right edge.
     EdgeSwipeFromRight,
     /// Thumb + three fingers. `inward = true` = pinch (Launchpad), false = spread (Show Desktop).
     ThumbPinch {
+        /// `true` for a pinch, `false` for a spread.
         inward: bool,
     },
     /// Three-finger drag. `delta` in mm, zero on Begin/End.
     Drag {
+        /// Finger motion since the previous event, mm.
         delta: Vec2,
     },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+/// One recognized gesture event.
 pub struct GestureEvent {
+    /// When it happened (engine clock).
     pub t: Micros,
+    /// Begin, change, end, cancel or discrete.
     pub phase: Phase,
+    /// What it is.
     pub kind: GestureKind,
 }
 

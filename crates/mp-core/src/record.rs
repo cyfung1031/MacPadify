@@ -29,6 +29,7 @@ pub struct RecordHeader {
     /// Creation time, free text (ISO 8601 by convention).
     pub created: String,
     #[serde(default)]
+    /// Free-text description of what was recorded.
     pub note: String,
 }
 
@@ -40,17 +41,26 @@ pub enum RecordError {
     Io(#[from] std::io::Error),
     /// The input could not be read at `line` (for example, invalid UTF-8).
     #[error("line {line}: read failed: {source}")]
-    Read { line: usize, source: std::io::Error },
+    Read {
+        /// 1-based line number.
+        line: usize,
+        /// The I/O error.
+        source: std::io::Error,
+    },
     /// A report line is not valid JSON or not a valid report.
     #[error("line {line}: {source}")]
     Json {
+        /// 1-based line number.
         line: usize,
+        /// The parse error.
         source: serde_json::Error,
     },
     /// The first non-blank line is not a valid header.
     #[error("line {line}: invalid header: {source}")]
     Header {
+        /// 1-based line number.
         line: usize,
+        /// The parse error.
         source: serde_json::Error,
     },
     /// A report or header could not be serialized.
@@ -61,10 +71,18 @@ pub enum RecordError {
     Empty,
     /// The header declares a format version this build does not read.
     #[error("unsupported mprec version {found} (this build reads version {expected})")]
-    Version { found: u32, expected: u32 },
+    Version {
+        /// The version in the header.
+        found: u32,
+        /// [`FORMAT_VERSION`].
+        expected: u32,
+    },
     /// A line is longer than [`MAX_LINE_BYTES`].
     #[error("line {line}: longer than {MAX_LINE_BYTES} bytes")]
-    LineTooLong { line: usize },
+    LineTooLong {
+        /// 1-based line number.
+        line: usize,
+    },
 }
 
 /// A whole recording held in memory. Prefer [`RecordReader`] for large files.

@@ -9,19 +9,30 @@ use crate::tracker::TouchState;
 /// Stable ids; also the arbiter's tie-break order (lower wins on equal priority).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum RecognizerId {
+    /// Physical clicks.
     Click,
+    /// Swipe in from the right edge.
     EdgeSwipe,
+    /// Three-finger drag.
     ThreeFingerDrag,
+    /// Thumb plus three fingers pinch or spread.
     ThumbPinch,
+    /// Three- and four-finger swipes.
     Swipe,
+    /// Two-finger pinch zoom.
     Pinch,
+    /// Two-finger scroll and page swipe.
     Scroll,
+    /// Two-finger rotate.
     Rotate,
+    /// Taps and double taps.
     Tap,
+    /// One-finger pointer motion.
     Pointer,
 }
 
 #[derive(Debug, Clone, PartialEq)]
+/// A recognizer's answer to one frame or tick.
 pub enum Proposal {
     /// Not interested in the current touch.
     Idle,
@@ -37,17 +48,21 @@ pub enum Proposal {
     Fail,
 }
 
+/// One gesture's recognizer. The arbiter feeds it frames and ticks and decides ownership.
 pub trait Recognizer: Send {
+    /// Which recognizer this is.
     fn id(&self) -> RecognizerId;
     /// Higher wins when several propose `Begin` on the same frame.
     fn priority(&self) -> u8;
     /// Finger counts this recognizer can keep handling once it owns the touch.
     fn accepts_count(&self, n: u8) -> bool;
+    /// Judges one touch snapshot.
     fn update(&mut self, s: &TouchState, cfg: &EngineConfig) -> Proposal;
     /// Called when a deadline from `next_deadline` passes (release delay, tap timeout, momentum).
     fn tick(&mut self, _now: Micros, _cfg: &EngineConfig) -> Proposal {
         Proposal::Idle
     }
+    /// When `tick` must next be called, if ever.
     fn next_deadline(&self) -> Option<Micros> {
         None
     }
@@ -109,6 +124,7 @@ macro_rules! stub_recognizer {
         }
 
         impl $ty {
+            /// An inert recognizer.
             pub fn new() -> Self {
                 Self::default()
             }
