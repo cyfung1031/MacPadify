@@ -120,6 +120,12 @@ value, so restore deletes it). The file is version 2 (`version = 2`, `absent = [
 - Toggling elevation requires one UAC prompt: `ShellExecuteExW(lpVerb="runas")` of
   `macpadify.exe --apply-elevation=on|off` (replaces the reference's separate
   Elevator exe and StartupAction-in-settings-file handoff).
+- Status: the task is created from task XML with `schtasks.exe /Create /XML` (and started with
+  `schtasks /Run`) rather than `ITaskService`; `--apply-elevation` asks the running agent to
+  quit, switches the mode and starts the agent again (through the task when on, through
+  `explorer.exe` when off, so it runs unelevated). **VERIFY** on hardware, including a standard
+  user who elevates with an administrator's credentials (the task would then name the
+  administrator's SID).
 - Future: `uiAccess=true` manifest + Authenticode + install under Program Files. That is an
   optional *installed* edition; the portable exe never needs it.
 

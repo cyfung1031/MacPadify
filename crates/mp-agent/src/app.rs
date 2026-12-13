@@ -1191,10 +1191,16 @@ mod tests {
         );
     }
 
-    // Own counter: the other tests share `LAUNCHES` and run in parallel.
-    static WAIT_LAUNCHES: AtomicUsize = AtomicUsize::new(0);
+    // Per test thread: tests run in parallel, and the App calls `launch_settings` on the
+    // thread that drives it, so each test sees only its own launches.
+    thread_local! {
+        static WAIT_LAUNCHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
     fn count_wait_launch() {
-        WAIT_LAUNCHES.fetch_add(1, Ordering::SeqCst);
+        WAIT_LAUNCHES.with(|n| n.set(n.get() + 1));
+    }
+    fn wait_launches() -> usize {
+        WAIT_LAUNCHES.with(std::cell::Cell::get)
     }
 
     fn activate_token(msgs: &[AgentToUi]) -> Option<u64> {
@@ -1216,7 +1222,7 @@ mod tests {
     #[test]
     fn an_answered_activate_keeps_the_window_and_starts_nothing() {
         let (mut app, window) = app_with_window("answered");
-        let before = WAIT_LAUNCHES.load(Ordering::SeqCst);
+        let before = wait_launches();
         app.open_settings();
         let token = activate_token(&drain(&window)).expect("the window is asked to show itself");
 
@@ -1227,13 +1233,13 @@ mod tests {
         app.tick(Instant::now() + crate::activate::ACTIVATE_WAIT * 2);
 
         assert!(app.clients.contains_key(&1), "an answered window is kept");
-        assert_eq!(WAIT_LAUNCHES.load(Ordering::SeqCst) - before, 0);
+        assert_eq!(wait_launches() - before, 0);
     }
 
     #[test]
     fn a_missing_answer_drops_the_window_and_starts_one_fresh_window_once() {
         let (mut app, window) = app_with_window("unanswered");
-        let before = WAIT_LAUNCHES.load(Ordering::SeqCst);
+        let before = wait_launches();
         app.open_settings();
         let late = Instant::now() + crate::activate::ACTIVATE_WAIT + Duration::from_secs(1);
 
@@ -1248,10 +1254,10 @@ mod tests {
             AgentToUi::Error { message_id, .. }
                 if message_id == mp_ipc::protocol::ERR_SETTINGS_UNRESPONSIVE
         )));
-        assert_eq!(WAIT_LAUNCHES.load(Ordering::SeqCst) - before, 1);
+        assert_eq!(wait_launches() - before, 1);
         app.tick(late + crate::activate::ACTIVATE_WAIT * 2);
         assert_eq!(
-            WAIT_LAUNCHES.load(Ordering::SeqCst) - before,
+            wait_launches() - before,
             1,
             "exactly one relaunch per unanswered Activate"
         );
@@ -1276,7 +1282,7 @@ mod tests {
     #[test]
     fn a_second_click_while_waiting_sends_one_activate_and_starts_nothing() {
         let (mut app, window) = app_with_window("double");
-        let before = WAIT_LAUNCHES.load(Ordering::SeqCst);
+        let before = wait_launches();
         app.open_settings();
         app.open_settings();
         let activates = drain(&window)
@@ -1284,7 +1290,7 @@ mod tests {
             .filter(|m| matches!(m, AgentToUi::Activate { .. }))
             .count();
         assert_eq!(activates, 1, "a second click does not ask again");
-        assert_eq!(WAIT_LAUNCHES.load(Ordering::SeqCst) - before, 0);
+        assert_eq!(wait_launches() - before, 0);
     }
 
     #[test]
