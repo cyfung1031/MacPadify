@@ -377,6 +377,11 @@ pub struct Dragging {
     pub start_distance_mm: f32,
     /// Keep dragging when one of the three fingers lifts.
     pub continue_with_two_fingers: bool,
+    /// Keep the button held when only one finger stays down, so a single finger finishes the
+    /// drag. With the Windows pointer engine, Windows moves the pointer for that finger.
+    pub continue_with_one_finger: bool,
+    /// Three-finger motion moves the pointer without pressing a button.
+    pub move_cursor_only: bool,
     /// 0 = off.
     pub max_jump_mm: f32,
     /// Frames averaged to smooth drag motion (1 = none).
@@ -393,6 +398,8 @@ impl Default for Dragging {
             cursor_acceleration: 0.5,
             start_distance_mm: 2.0,
             continue_with_two_fingers: true,
+            continue_with_one_finger: false,
+            move_cursor_only: false,
             max_jump_mm: 0.0,
             smoothing_frames: 1,
         }

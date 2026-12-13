@@ -83,6 +83,11 @@ pub struct EngineConfig {
     pub drag_release_delay: Micros,
     /// Two fingers keep a started drag going.
     pub drag_continue_with_two: bool,
+    /// One finger keeps a started drag going (`dragging.continue_with_one_finger`).
+    pub drag_continue_with_one: bool,
+    /// While one finger continues a drag, the drag moves the cursor. False while Windows moves
+    /// the pointer for one finger (the Windows pointer engine): both moving it would double it.
+    pub drag_one_finger_moves: bool,
     /// A one-frame step larger than this is a sensor glitch, not motion, mm (0 = no limit).
     pub drag_max_jump_mm: f32,
 }
@@ -198,6 +203,8 @@ impl EngineConfig {
             drag_start_mm: s.dragging.start_distance_mm,
             drag_release_delay: Micros::from_ms(s.dragging.release_delay_ms.into()),
             drag_continue_with_two: s.dragging.continue_with_two_fingers,
+            drag_continue_with_one: s.dragging.continue_with_one_finger,
+            drag_one_finger_moves: mp_config::runs_macpadify_pointer(s),
             drag_max_jump_mm: s.dragging.max_jump_mm,
         }
     }
