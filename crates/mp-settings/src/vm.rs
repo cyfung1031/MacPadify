@@ -231,6 +231,9 @@ pub fn warning_text(message_id: &str) -> &'static str {
         "warn-binding-shadowed" => {
             "Another gesture uses this finger count and direction, so this action never runs."
         }
+        "warn-zoom-macpadify-pinch" => {
+            "Windows pinch zoom is off because the MacPadify scroll engine owns pinch."
+        }
         "warn-settings-reset" => "Settings file was unreadable and has been reset.",
         "warn-settings-unreadable" => "Settings file can't be read. Using default settings.",
         "warn-settings-newer" => {

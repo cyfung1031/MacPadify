@@ -8,6 +8,7 @@ warn-moved-to-four-fingers-drag = Set to four fingers because Three finger drag 
 warn-pages-two-fingers-drag = Set to two fingers because Three finger drag uses three.
 warn-pages-conflict-desktops = Three-finger horizontal swipes switch desktops.
 warn-binding-shadowed = Another gesture uses this finger count and direction, so this action never runs.
+warn-zoom-macpadify-pinch = Windows pinch zoom is off because the MacPadify scroll engine owns pinch.
 warn-settings-reset = Settings file was unreadable and has been reset.
 warn-settings-unwritable = Settings can't be saved in the data folder. Changes last until MacPadify quits.
 warn-settings-unreadable = Settings file can't be read. Using default settings.
