@@ -2,6 +2,7 @@
 //! Each file names its Win32 APIs; spec: docs/WINDOWS_INTEGRATION.md.
 
 pub mod autostart;
+pub mod dialog;
 pub mod displays;
 pub mod elevation;
 pub mod foreground;

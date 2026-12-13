@@ -228,9 +228,17 @@ pub fn warning_text(message_id: &str) -> &'static str {
         }
         "warn-pages-two-fingers-drag" => "Set to two fingers because Three finger drag uses three.",
         "warn-pages-conflict-desktops" => "Three-finger horizontal swipes switch desktops.",
+        "warn-binding-shadowed" => {
+            "Another gesture uses this finger count and direction, so this action never runs."
+        }
+        "warn-zoom-macpadify-pinch" => {
+            "Windows pinch zoom is off because the MacPadify scroll engine owns pinch."
+        }
         "warn-settings-reset" => "Settings file was unreadable and has been reset.",
         "warn-settings-unreadable" => "Settings file can't be read. Using default settings.",
-        "warn-settings-newer" => "Settings were saved by a newer MacPadify. Using default settings; the file is unchanged.",
+        "warn-settings-newer" => {
+            "Settings were saved by a newer MacPadify. Using default settings; the file is unchanged."
+        }
         "warn-settings-unwritable" => {
             "Settings can't be saved in the data folder. Changes last until MacPadify quits."
         }
@@ -240,7 +248,7 @@ pub fn warning_text(message_id: &str) -> &'static str {
 
 // ───────────────────────────── Settings ⇄ Bridge ─────────────────────────────
 
-pub fn install_options(b: &Bridge) {
+pub fn install_options(b: &Bridge<'_>) {
     b.set_look_up_options(labels(LOOK_UP));
     b.set_secondary_click_options(labels(SECONDARY_CLICK));
     b.set_engine_options(labels(ENGINE));
@@ -256,7 +264,7 @@ pub fn install_options(b: &Bridge) {
     b.set_action_options(ModelRc::new(VecModel::from(actions)));
 }
 
-pub fn write(b: &Bridge, s: &Settings) {
+pub fn write(b: &Bridge<'_>, s: &Settings) {
     let g = &s.general;
     b.set_enabled(g.enabled);
     b.set_launch_at_login(g.launch_at_login);
@@ -334,7 +342,7 @@ pub fn write(b: &Bridge, s: &Settings) {
 
 /// Read every edited property on top of `base` (keeps fields the UI does not show:
 /// devices, app rules, custom actions).
-pub fn read(b: &Bridge, base: &Settings) -> Settings {
+pub fn read(b: &Bridge<'_>, base: &Settings) -> Settings {
     let mut s = base.clone();
     let u = |v: i32| v.max(0) as u32;
 
@@ -429,6 +437,16 @@ mod tests {
             MAIN_BINDINGS.len() + EXTRA_BINDINGS.len(),
             24,
             "one row per Bindings field"
+        );
+    }
+
+    #[test]
+    fn shadowed_binding_warning_has_text() {
+        // mp-config emits this id for a binding that a gesture setting hides; without an arm the
+        // settings window shows an empty note.
+        assert_eq!(
+            warning_text("warn-binding-shadowed"),
+            "Another gesture uses this finger count and direction, so this action never runs."
         );
     }
 

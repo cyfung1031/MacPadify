@@ -130,13 +130,69 @@ fractions), taps, pressed, start-at-right-edge, caption. Looping 2.4 s. Respect 
 ## 7. State flow (MVVM)
 
 ```
-Agent ─(Settings, Devices, Status, Frames, GestureEvents)─► ipc client thread
+Agent ─(Welcome, Settings, Devices, Status, Frames, GestureEvents)─► ipc client thread
       ─► vm.rs (AppVm: owns Settings copy, warnings, device list)
       ─► Slint globals (SettingsBridge) via slint::invoke_from_event_loop
-User edits ─► Slint callback ─► vm.apply(Edit) ─► SetSettings ─► agent reply replaces copy
+User edits ─► Slint callback ─► vm.read (window's current values) ─► SetSettings
 ```
 The UI never computes conflicts itself; it renders `warnings` returned by the agent.
-Offline (agent not running): banner "MacPadify isn't running — Start", all controls disabled.
+
+- **Loaded gate.** The window edits nothing until `Welcome` delivers the agent's settings on the
+  current connection (`Bridge.loaded`, `edit_gate.rs`). Every settings control is disabled until
+  then, and an edit that reaches Rust anyway is refused and the agent's state is shown again. Until
+  `Welcome` the controls show built-in placeholder values, disabled; they are never sent.
+- **Snapshots.** Every `SetSettings` is built from the values on screen, so an edit never drops a
+  control the user just moved. Bindings are read the same way.
+- **Replies.** The agent answers each `SetSettings` with one `SettingsApplied` and broadcasts it to
+  every client, so a window also receives replies to other windows' edits. Each edit carries a
+  `seq` (random base per window process, so windows never collide) and the reply echoes it as
+  `reply_to`. The rules (`edit_gate.rs`, `EditGate::replied`):
+  - The reply to the window's own newest edit is shown.
+  - A reply to an older edit of its own is held: a newer edit is still pending.
+  - Any other reply (another window's edit, or no `seq`) is shown only when nothing of its own is
+    in flight. Otherwise it is held; the reply to its newest edit comes later and supersedes it,
+    because the agent answers in the order it processed the edits.
+
+  This keeps a window's own controls from moving back under the user while its edits are pending.
+  It does not make two windows safe to run together, so the agent allows only one (next bullet).
+- **One settings window.** `Hello` carries `window: true` from the settings window. The agent
+  refuses a second such `Hello` with `err-settings-open`, brings the open window to the front, and
+  drops the refused connection; the refused process exits. One-shot launchers (`Quit` on take-over)
+  send `window: false` and are never refused. `OpenSettings` focuses the connected window, or starts
+  one only if none is connected and no start is still waiting to connect (10 s). Two windows must
+  never coexist: each full-replace `SetSettings` is built from one window's state, so a second
+  window with stale fields would overwrite the first window's edit.
+- **Link.** The IPC thread numbers each connection and stores the number in a link while it is
+  open; the link is cleared the moment the agent connection drops, before the window hears
+  `Disconnected`. The window records the connection number at `Welcome`, and sends an edit only
+  while the live link still equals that number. So an edit built from settings loaded on a dropped
+  connection is never sent on a replacement connection before that connection's own `Welcome`.
+- **Reconnect.** Messages queued while the agent was away are discarded, not re-sent (`ipc_client.rs`).
+  After a reconnect the window shows the agent's `Welcome` state; it never replays old edits.
+- **Frozen window** (UI thread hung, connection alive). A window whose UI thread hangs keeps its
+  IPC connection open, so the agent would send every tray click to it and Settings could never
+  reopen. The agent therefore checks liveness on demand, and only when the user asks for Settings
+  while a window is connected (`activate.rs`):
+  1. The agent sends `Activate { token }` and waits `ACTIVATE_WAIT` (3 s).
+  2. The window answers from its UI thread, after it has shown itself, with
+     `Activated { token }`. A frozen UI cannot answer, and the IPC thread never answers for it.
+  3. An answer with the awaited token ends the wait; nothing else happens. A stale token, an answer
+     from another client, or a second click while waiting changes nothing.
+  4. If the deadline passes with no answer, the agent sends `Error` `err-settings-unresponsive`,
+     removes the client (its connection closes after that error), and starts one fresh window.
+     The old window's IPC thread sees the error and exits the process after flushing the log, so
+     it never reconnects and the next click always has a live window to reach.
+  The check is not periodic: nothing is sent or waited for unless a request comes in. The refusal
+  of a second window (`refuse_second_window`, when a second process starts) also asks the open
+  window with `Activate`, so it takes the same wait. The decision is the pure `ActivateWait`
+  (tested: answered, unanswered, stale token, foreign answer, second click, disconnect), and the
+  wake-up time is the pure `next_wake`.
+  Windows modal move and size loops: winit posts user events with `PostMessageW`, which the modal
+  loop dispatches, so the reply is expected to still be delivered during a title-bar drag. If a
+  platform delays it beyond 3 s, the window is replaced. This is not verified here: to be checked
+  on Windows (ROADMAP P3).
+- **Offline** (agent not running): banner "MacPadify isn't running — Start", all settings controls
+  disabled and the last loaded values shown.
 
 ## 8. Accessibility & i18n
 

@@ -61,7 +61,9 @@ pub trait Classify {
 impl Classify for UiToAgent {
     fn handshake(&self) -> Handshake {
         match self {
-            UiToAgent::Hello { protocol } if *protocol == PROTOCOL_VERSION => Handshake::Complete,
+            UiToAgent::Hello { protocol, .. } if *protocol == PROTOCOL_VERSION => {
+                Handshake::Complete
+            }
             UiToAgent::Hello { .. } => Handshake::Mismatch,
             UiToAgent::OpenSettings => Handshake::Exempt,
             _ => Handshake::Session,
@@ -256,12 +258,14 @@ mod tests {
     fn hello() -> UiToAgent {
         UiToAgent::Hello {
             protocol: PROTOCOL_VERSION,
+            window: true,
         }
     }
 
     fn bad_hello() -> UiToAgent {
         UiToAgent::Hello {
             protocol: PROTOCOL_VERSION + 1,
+            window: true,
         }
     }
 

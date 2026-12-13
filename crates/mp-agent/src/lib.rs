@@ -1,6 +1,7 @@
 //! Agent mode of `macpadify.exe` — ARCHITECTURE.md §2. Entry points are called by
 //! `crates/macpadify/src/main.rs`, which parses the command line.
 
+mod activate;
 mod app;
 mod engine_thread;
 mod ipc_server;
@@ -54,9 +55,9 @@ pub fn run(opts: AgentOptions, paths: Paths) -> i32 {
         }
     }
     match app::App::start(platform, paths) {
-        Ok((app, rx)) => {
+        Ok((mut app, rx)) => {
             if opts.open_settings {
-                launch_settings_ui();
+                app.open_settings();
             }
             app.run(rx);
             0
@@ -89,8 +90,14 @@ pub fn restore_windows(paths: &Paths) -> i32 {
     let Some(mut platform) = take_over() else {
         return 1;
     };
-    system::Originals::load(paths).restore(platform.system_touchpad.as_mut());
-    0
+    let mut originals = system::Originals::load(paths);
+    match originals.restore(platform.system_touchpad.as_mut()) {
+        Ok(()) => 0,
+        Err(e) => {
+            report_restore_failure(&e, originals.restore_retry_hint());
+            1
+        }
+    }
 }
 
 /// `macpadify --uninstall`: the portable app's uninstaller. Removes autostart and the elevated
@@ -99,12 +106,42 @@ pub fn uninstall(paths: &Paths) -> i32 {
     let Some(mut platform) = take_over() else {
         return 1;
     };
-    system::Originals::load(paths).restore(platform.system_touchpad.as_mut());
-    if let Err(e) = platform.autostart.set_mode(AutostartMode::Off) {
+    // Autostart goes even when the restore fails, so the agent does not re-apply its settings
+    // at the next sign-in. A kept originals file stays for `--restore-windows`.
+    let mut originals = system::Originals::load(paths);
+    let restored = originals.restore(platform.system_touchpad.as_mut());
+    let hint = originals.restore_retry_hint();
+    let autostart = platform.autostart.set_mode(AutostartMode::Off);
+    if let Err(e) = &autostart {
         log::error!("removing autostart failed: {e}");
-        return 1;
     }
-    0
+    match (restored, autostart) {
+        (Ok(()), Ok(())) => 0,
+        (restored, _) => {
+            if let Err(e) = restored {
+                report_restore_failure(&e, hint);
+            }
+            1
+        }
+    }
+}
+
+/// Logs and prints (the GUI-subsystem exe has no console, so the log is the lasting record).
+fn report_restore_failure(e: &mp_platform::Error, hint: Option<&str>) {
+    let message = restore_failure_message(e, hint);
+    log::error!("{message}");
+    eprintln!("{message}");
+}
+
+/// The text for a failed restore. `hint` says what happens to the originals file when it is
+/// kept; a damaged file is instead named by the error itself, with the step the user must take.
+fn restore_failure_message(e: &mp_platform::Error, hint: Option<&str>) -> String {
+    match hint {
+        Some(hint) => {
+            format!("MacPadify could not put the Windows touchpad settings back: {e}. {hint}")
+        }
+        None => format!("MacPadify could not put the Windows touchpad settings back: {e}."),
+    }
 }
 
 /// `macpadify --apply-elevation=on|off`, started elevated through UAC by the agent.
@@ -142,9 +179,7 @@ fn send_to_running_agent(msg: UiToAgent) {
     let name = mp_platform::ipc::endpoint_name();
     match mp_platform::ipc::connect(&name) {
         Ok(mut s) => {
-            let hello = UiToAgent::Hello {
-                protocol: mp_ipc::PROTOCOL_VERSION,
-            };
+            let hello = launcher_hello();
             let sent = if msg == UiToAgent::OpenSettings {
                 write_message(&mut s, &msg)
             } else {
@@ -155,6 +190,16 @@ fn send_to_running_agent(msg: UiToAgent) {
             }
         }
         Err(e) => log::warn!("cannot reach the running agent: {e}"),
+    }
+}
+
+/// The `Hello` a one-shot launcher (`--uninstall`, `--restore-windows`, `--open-settings`) sends
+/// first. `window` is `false`: a launcher is never the settings window, so it may take over while
+/// one is open (UI_DESIGN.md §7).
+fn launcher_hello() -> UiToAgent {
+    UiToAgent::Hello {
+        protocol: mp_ipc::PROTOCOL_VERSION,
+        window: false,
     }
 }
 
@@ -179,5 +224,64 @@ pub fn suppress_policy(s: &Settings) -> SuppressPolicy {
         pointer_motion: s.point_click.pointer_engine == Engine::Macpadify,
         wheel: s.scroll_zoom.scroll_engine == Engine::Macpadify,
         bottom_left_click: s.point_click.secondary_click == SecondaryClick::BottomLeft,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mp_config::{SystemPlan, SystemTouchpadKey as K};
+    use mp_platform::mock::MemorySystemTouchpad;
+
+    #[test]
+    fn damaged_file_message_names_the_quarantine_and_the_manual_step() {
+        let paths = system::scratch_paths("damaged-restore-message");
+        std::fs::create_dir_all(&paths.root).unwrap();
+        std::fs::write(paths.windows_originals(), "TapEnabled = [ broken").unwrap();
+        let mut originals = system::Originals::load(&paths);
+        let mut touchpad = MemorySystemTouchpad::default();
+
+        let e = originals.restore(&mut touchpad).unwrap_err();
+        let message = restore_failure_message(&e, originals.restore_retry_hint());
+
+        let quarantine = paths.root.join("windows-originals.corrupt.toml");
+        assert!(
+            message.contains(&quarantine.display().to_string()),
+            "{message}"
+        );
+        assert!(message.contains("then delete"), "{message}");
+        assert!(!message.contains("kept"), "{message}");
+    }
+
+    #[test]
+    fn failed_write_message_says_the_file_is_kept() {
+        let paths = system::scratch_paths("failed-restore-message");
+        let mut touchpad = MemorySystemTouchpad::default();
+        let state = touchpad.shared();
+        state.lock().unwrap().values.insert(K::TapEnabled, 1);
+        let mut originals = system::Originals::load(&paths);
+        let plan = SystemPlan([(K::TapEnabled, 0)].into_iter().collect());
+        originals.apply_plan(&mut touchpad, &plan, true).unwrap();
+        state.lock().unwrap().fail_applies = 1;
+
+        let e = originals.restore(&mut touchpad).unwrap_err();
+        let message = restore_failure_message(&e, originals.restore_retry_hint());
+
+        assert!(
+            message.contains("windows-originals.toml is kept"),
+            "{message}"
+        );
+        assert!(paths.windows_originals().exists());
+    }
+
+    #[test]
+    fn the_launcher_hello_is_a_session_opener_that_is_not_a_settings_window() {
+        match launcher_hello() {
+            UiToAgent::Hello { protocol, window } => {
+                assert_eq!(protocol, mp_ipc::PROTOCOL_VERSION);
+                assert!(!window, "a launcher must not count as the settings window");
+            }
+            other => panic!("the launcher sent {other:?} instead of a Hello"),
+        }
     }
 }

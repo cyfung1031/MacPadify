@@ -129,7 +129,7 @@ impl Arbiter {
     fn feed_owner(
         &mut self,
         i: usize,
-        input: Input,
+        input: Input<'_>,
         now: Micros,
         cfg: &EngineConfig,
         out: &mut Vec<GestureEvent>,
@@ -188,7 +188,7 @@ impl Arbiter {
     /// No owner: gather `Begin` proposals and grant the best one.
     fn arbitrate(
         &mut self,
-        input: Input,
+        input: Input<'_>,
         now: Micros,
         cfg: &EngineConfig,
         out: &mut Vec<GestureEvent>,
@@ -254,7 +254,7 @@ impl Arbiter {
 
     /// A discrete begin is ignored when the touch session is already spent (touch input only),
     /// or when it is a swipe of the cooldown's finger count.
-    fn suppressed(&self, events: &[GestureEvent], input: Input) -> bool {
+    fn suppressed(&self, events: &[GestureEvent], input: Input<'_>) -> bool {
         events
             .iter()
             .filter(|e| e.phase == Phase::Discrete)
@@ -284,7 +284,9 @@ fn gesture_fingers(kind: &GestureKind) -> Option<u8> {
         | GestureKind::PageSwipe { fingers, .. }
         | GestureKind::Swipe { fingers, .. } => Some(fingers),
         GestureKind::EdgeSwipeFromRight => Some(2),
-        GestureKind::ThumbPinch { .. } => Some(4),
+        // Thumb + three fingers. The thumb is not a finger (GESTURE_ENGINE.md §3), so the count is
+        // three, the unit `Swipe { fingers }` uses.
+        GestureKind::ThumbPinch { .. } => Some(3),
         _ => None,
     }
 }
@@ -312,7 +314,12 @@ fn at_rest(kind: GestureKind) -> GestureKind {
 }
 
 /// Input for one recognizer, or `None` when a tick is not due for it.
-fn poll(r: &mut dyn Recognizer, input: Input, now: Micros, cfg: &EngineConfig) -> Option<Proposal> {
+fn poll(
+    r: &mut dyn Recognizer,
+    input: Input<'_>,
+    now: Micros,
+    cfg: &EngineConfig,
+) -> Option<Proposal> {
     match input {
         Input::Touch(s) => Some(r.update(s, cfg)),
         Input::Tick => {
@@ -929,6 +936,76 @@ mod tests {
             vec![tap(10, 3), tap(150, 4), swipe(600, 4)],
             "swipes of the cooling count are dropped, taps are not; later swipes fire"
         );
+    }
+
+    fn thumb_pinch(t_ms: u64) -> GestureEvent {
+        GestureEvent {
+            t: Micros::from_ms(t_ms),
+            phase: Phase::Discrete,
+            kind: GestureKind::ThumbPinch { inward: true },
+        }
+    }
+
+    #[test]
+    fn thumb_pinch_cooldown_counts_fingers_not_the_thumb() {
+        // The tracker can show four contacts on the pinch's frame, before the thumb is latched
+        // (a thumb landing with the hand). The cooldown must still be keyed on the three fingers
+        // that swipes are counted in: a three-finger swipe right after it is debounced, a
+        // four-finger swipe is not.
+        let mut cfg = cfg();
+        cfg.cooldown = Micros::from_ms(350);
+        let (p, hp) = Fake::boxed(RecognizerId::ThumbPinch, 70, any_count);
+        let (s, hs) = Fake::boxed(RecognizerId::Swipe, 60, any_count);
+        let (mut arb, _) = arbiter(vec![(p, hp.clone()), (s, hs.clone())]);
+        script(&hp, vec![Proposal::Begin(EventBuf::one(thumb_pinch(10)))]);
+        script(
+            &hs,
+            vec![
+                Proposal::Idle,
+                Proposal::Idle,
+                Proposal::Begin(EventBuf::one(swipe(50, 3))),
+                Proposal::Idle,
+                Proposal::Begin(EventBuf::one(swipe(80, 4))),
+            ],
+        );
+        let mut out = Vec::new();
+        arb.update(&touch(10, 4), &cfg, &mut out);
+        assert_eq!(arb.cooldown, Some((3, Micros::from_ms(360))));
+        arb.update(&touch(30, 0), &cfg, &mut out);
+        arb.update(&touch(50, 3), &cfg, &mut out);
+        arb.update(&touch(60, 0), &cfg, &mut out);
+        arb.update(&touch(80, 4), &cfg, &mut out);
+        assert_eq!(
+            out,
+            vec![thumb_pinch(10), swipe(80, 4)],
+            "the three-finger swipe is debounced, the four-finger swipe is not"
+        );
+    }
+
+    #[test]
+    fn thumb_pinch_is_not_debounced_by_a_swipe_cooldown() {
+        // Only swipes are dropped during the cooldown (GESTURE_ENGINE.md §5). The cooldown here is
+        // started by a three-finger swipe, so its key is the same count the pinch carries. A pinch
+        // is not a swipe, so it still fires during the window, as taps and rotates do.
+        let mut cfg = cfg();
+        cfg.cooldown = Micros::from_ms(350);
+        let (p, hp) = Fake::boxed(RecognizerId::ThumbPinch, 70, any_count);
+        let (s, hs) = Fake::boxed(RecognizerId::Swipe, 60, any_count);
+        let (mut arb, _) = arbiter(vec![(p, hp.clone()), (s, hs.clone())]);
+        script(&hs, vec![Proposal::Begin(EventBuf::one(swipe(10, 3)))]);
+        script(
+            &hp,
+            vec![
+                Proposal::Idle,
+                Proposal::Idle,
+                Proposal::Begin(EventBuf::one(thumb_pinch(60))),
+            ],
+        );
+        let mut out = Vec::new();
+        arb.update(&touch(10, 3), &cfg, &mut out);
+        arb.update(&touch(30, 0), &cfg, &mut out);
+        arb.update(&touch(60, 3), &cfg, &mut out);
+        assert_eq!(out, vec![swipe(10, 3), thumb_pinch(60)]);
     }
 
     #[test]

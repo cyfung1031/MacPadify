@@ -3,11 +3,13 @@ import { Bridge } from "../bridge.slint";
 import { ComboBox, Slider, SpinBox, Switch } from "std-widgets.slint";
 
 export component Toggle inherits Switch {
+    enabled: Bridge.loaded;
     toggled => { Bridge.edited(); }
 }
 
 export component Choice inherits ComboBox {
     min-width: 220px;
+    enabled: Bridge.loaded;
     selected => { Bridge.edited(); }
 }
 
@@ -21,6 +23,7 @@ export component TickSlider inherits HorizontalLayout {
     min-width: 260px;
     Text { text: root.low; font-size: 11px; vertical-alignment: center; }
     Slider {
+        enabled: Bridge.loaded;
         minimum: root.minimum;
         maximum: root.maximum;
         value <=> root.value;
@@ -31,5 +34,6 @@ export component TickSlider inherits HorizontalLayout {
 
 export component Number inherits SpinBox {
     width: 120px;
+    enabled: Bridge.loaded;
     edited => { Bridge.edited(); }
 }

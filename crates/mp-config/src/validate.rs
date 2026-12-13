@@ -12,8 +12,9 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::action::KeyChord;
+use crate::action::{Action, KeyChord};
 use crate::schema::*;
+use crate::system_plan::{engine_takes_pinch, ENGINE_PINCH_READY};
 
 /// Lower bound of `advanced.finger_settle_ms` (quarantine before a new finger affects motion).
 /// Below about two report intervals (~10 ms each, references/windows-precision-touchpad.md §5,
@@ -32,7 +33,8 @@ const _: () = assert!(
     "finger_settle_ms lower bound must not exceed the upper bound"
 );
 
-/// A forced change. `key` is the TOML path of the row the UI shows the note under.
+/// A user-visible note: a forced change, or an advisory about a state that holds. `key` is the
+/// TOML path of the row the UI shows the note under.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Warning {
     pub key: String,
@@ -50,9 +52,19 @@ impl Warning {
 }
 
 /// Clamp every numeric field into range, normalize text fields, and resolve cross-field
-/// conflicts in place. Idempotent: a second call changes nothing and returns no warnings.
+/// conflicts in place, returning the notes to show. Idempotent: a second call changes nothing and
+/// reports no forced change again. Notes about a kept state repeat on every call while the state
+/// holds: a shadowed binding (rule 2b) and the pinch advisory (rule 4).
 pub fn normalize(s: &mut Settings) -> Vec<Warning> {
+    normalize_with(s, ENGINE_PINCH_READY)
+}
+
+/// [`normalize`] with the engine's pinch readiness passed in, so both states can be tested.
+fn normalize_with(s: &mut Settings, pinch_ready: bool) -> Vec<Warning> {
     let mut w = Vec::new();
+    // The version describes the schema this build writes, not the data it was given: `version`
+    // arrives from IPC JSON and must not survive a save.
+    s.version = CURRENT_VERSION;
     clamp_ranges(s);
     normalize_text(s);
 
@@ -101,8 +113,88 @@ pub fn normalize(s: &mut Settings) -> Vec<Warning> {
         ));
     }
 
+    // Rule 2b: a binding that a gesture setting claims first is kept, but it can never run, so
+    // it is reported under its row. Reported rather than cleared: the user's choice survives a
+    // later change to the gesture setting.
+    for key in shadowed_bindings(s) {
+        w.push(Warning::new(key, "warn-binding-shadowed"));
+    }
+
+    // Rule 4 is an advisory, not a change: while the engine takes pinch, Windows pinch zoom is
+    // off (`system_plan`), so say why the zoom row still reads On.
+    if engine_takes_pinch(s, pinch_ready) {
+        w.push(Warning::new(
+            "scroll_zoom.zoom_in_out",
+            "warn-zoom-macpadify-pinch",
+        ));
+    }
+
     // Rule 5 is runtime (hook install failure) and reported by the agent, not here.
     w
+}
+
+/// Rows of the swipe bindings that a gesture setting claims before them. The mapper
+/// (`mp_actions::mapper::binding_key`) tries, for a swipe, desktops, then three-finger pages
+/// (horizontal only), then Mission Control (up) and App Exposé (down), and only then the
+/// per-direction binding. Returns the rows the user set (`none` shadows nothing visible) whose
+/// finger count and direction a setting claims. Keep in step with `binding_key`.
+fn shadowed_bindings(s: &Settings) -> Vec<&'static str> {
+    let g = &s.gestures;
+    let b = &s.bindings;
+    let pages_claim_three = matches!(
+        g.swipe_between_pages,
+        PageSwipe::Three | PageSwipe::TwoOrThree
+    );
+    let desktops = g.swipe_between_desktops.fingers();
+    let mission = g.mission_control.fingers();
+    let app_expose = g.app_expose.fingers();
+    let horizontal_three = desktops == Some(3) || pages_claim_three;
+    let rows = [
+        (
+            horizontal_three,
+            "bindings.swipe_left_three",
+            &b.swipe_left_three,
+        ),
+        (
+            horizontal_three,
+            "bindings.swipe_right_three",
+            &b.swipe_right_three,
+        ),
+        (
+            mission == Some(3),
+            "bindings.swipe_up_three",
+            &b.swipe_up_three,
+        ),
+        (
+            app_expose == Some(3),
+            "bindings.swipe_down_three",
+            &b.swipe_down_three,
+        ),
+        (
+            desktops == Some(4),
+            "bindings.swipe_left_four",
+            &b.swipe_left_four,
+        ),
+        (
+            desktops == Some(4),
+            "bindings.swipe_right_four",
+            &b.swipe_right_four,
+        ),
+        (
+            mission == Some(4),
+            "bindings.swipe_up_four",
+            &b.swipe_up_four,
+        ),
+        (
+            app_expose == Some(4),
+            "bindings.swipe_down_four",
+            &b.swipe_down_four,
+        ),
+    ];
+    rows.into_iter()
+        .filter(|(claimed, _, action)| *claimed && **action != Action::None)
+        .map(|(_, key, _)| key)
+        .collect()
 }
 
 /// Numeric bounds. `unit` fields are 0‥1; `range` fields clamp to `[lo, hi]`.
@@ -249,6 +341,13 @@ mod tests {
             .collect()
     }
 
+    fn warns_with(s: &mut Settings, pinch_ready: bool) -> Vec<(String, String)> {
+        normalize_with(s, pinch_ready)
+            .into_iter()
+            .map(|w| (w.key, w.message_id))
+            .collect()
+    }
+
     // ───────────── defaults and idempotence ─────────────
 
     #[test]
@@ -260,20 +359,47 @@ mod tests {
     }
 
     #[test]
-    fn normalize_is_idempotent() {
+    fn second_pass_changes_nothing_and_repeats_only_advisories() {
+        // Forced changes are reported by the first pass only. The pinch advisory describes a
+        // state, so the second pass reports it again while that state holds.
         let mut s = Settings::default();
         s.point_click.tracking_speed = 9.0;
         s.dragging.style = DragStyle::ThreeFinger;
         s.gestures.mission_control = FingerChoice::Three;
         s.gestures.swipe_between_pages = PageSwipe::Three;
         s.general.language = "  ".into();
-        normalize(&mut s);
-        let once = s.clone();
+        s.scroll_zoom.scroll_engine = Engine::Macpadify;
+        let first = normalize_with(&mut s, true);
+        assert!(first.contains(&Warning::new(
+            "scroll_zoom.zoom_in_out",
+            "warn-zoom-macpadify-pinch"
+        )));
         assert!(
-            normalize(&mut s).is_empty(),
-            "second pass must have nothing to report"
+            first.len() > 1,
+            "the first pass must report the forced changes"
+        );
+        let once = s.clone();
+        assert_eq!(
+            normalize_with(&mut s, true),
+            vec![Warning::new(
+                "scroll_zoom.zoom_in_out",
+                "warn-zoom-macpadify-pinch"
+            )],
+            "second pass: only the advisory"
         );
         assert_eq!(s, once);
+    }
+
+    #[test]
+    fn normalize_stamps_the_current_version() {
+        for in_memory in [0, 2, 7] {
+            let mut s = Settings {
+                version: in_memory,
+                ..Settings::default()
+            };
+            normalize(&mut s);
+            assert_eq!(s.version, CURRENT_VERSION, "in-memory version {in_memory}");
+        }
     }
 
     #[test]
@@ -444,6 +570,89 @@ mod tests {
             "{w:?}"
         );
         assert_eq!(s.gestures.swipe_between_pages, PageSwipe::TwoFingerScroll);
+    }
+
+    // ───────────── advisory: the engine takes pinch ─────────────
+
+    fn pinch_advisory() -> (String, String) {
+        (
+            "scroll_zoom.zoom_in_out".into(),
+            "warn-zoom-macpadify-pinch".into(),
+        )
+    }
+
+    #[test]
+    fn pinch_advisory_only_while_the_engine_takes_pinch() {
+        // Advisory, not a forced change: reported on every pass while it holds, and only when
+        // Windows pinch zoom is off because of the engine (zoom wanted, MacPadify scroll engine,
+        // master switch on, engine can pinch).
+        let cases = [
+            (
+                "macpadify, zoom on, ready",
+                Engine::Macpadify,
+                true,
+                true,
+                true,
+                true,
+            ),
+            (
+                "macpadify, zoom on, not ready",
+                Engine::Macpadify,
+                true,
+                true,
+                false,
+                false,
+            ),
+            (
+                "macpadify, zoom off, ready",
+                Engine::Macpadify,
+                false,
+                true,
+                true,
+                false,
+            ),
+            (
+                "windows engine, zoom on, ready",
+                Engine::Windows,
+                true,
+                true,
+                true,
+                false,
+            ),
+            (
+                "macpadify, master switch off, ready",
+                Engine::Macpadify,
+                true,
+                false,
+                true,
+                false,
+            ),
+        ];
+        for (case, engine, zoom, enabled, ready, want) in cases {
+            let mut s = Settings::default();
+            s.scroll_zoom.scroll_engine = engine;
+            s.scroll_zoom.zoom_in_out = zoom;
+            s.general.enabled = enabled;
+            assert_eq!(
+                warns_with(&mut s, ready).contains(&pinch_advisory()),
+                want,
+                "{case}"
+            );
+            assert_eq!(
+                warns_with(&mut s, ready).contains(&pinch_advisory()),
+                want,
+                "{case}, second pass"
+            );
+        }
+    }
+
+    /// Shipped state: the engine cannot pinch yet, so the advisory stays silent. This fails once
+    /// `ENGINE_PINCH_READY` is flipped, which is intended: the ROADMAP P5 exit step re-checks it.
+    #[test]
+    fn shipped_build_stays_silent_about_pinch() {
+        let mut s = Settings::default();
+        s.scroll_zoom.scroll_engine = Engine::Macpadify;
+        assert!(!warns(&mut s).contains(&pinch_advisory()));
     }
 
     // ───────────── ranges: clamping ─────────────
@@ -781,5 +990,214 @@ mod tests {
         s.app_rules.push(rule.clone());
         normalize(&mut s);
         assert_eq!(s.app_rules, vec![rule]);
+    }
+
+    // ───────────── rule 2b: bindings that a gesture setting shadows ─────────────
+
+    /// A gesture setting change, applied to a test's settings.
+    type Claim = fn(&mut Settings);
+
+    /// Defaults with three-finger drag off and no swipe setting claiming anything, so each test
+    /// sets only the claim it means (the defaults claim four fingers for three of them).
+    fn unclaimed() -> Settings {
+        let mut s = Settings::default();
+        s.dragging.style = DragStyle::Off;
+        s.gestures.swipe_between_desktops = FingerChoice::Off;
+        s.gestures.mission_control = FingerChoice::Off;
+        s.gestures.app_expose = FingerChoice::Off;
+        s
+    }
+
+    fn binding_mut<'a>(b: &'a mut Bindings, key: &str) -> &'a mut Action {
+        match key {
+            "swipe_left_three" => &mut b.swipe_left_three,
+            "swipe_right_three" => &mut b.swipe_right_three,
+            "swipe_up_three" => &mut b.swipe_up_three,
+            "swipe_down_three" => &mut b.swipe_down_three,
+            "swipe_left_four" => &mut b.swipe_left_four,
+            "swipe_right_four" => &mut b.swipe_right_four,
+            "swipe_up_four" => &mut b.swipe_up_four,
+            "swipe_down_four" => &mut b.swipe_down_four,
+            other => panic!("not a swipe binding: {other}"),
+        }
+    }
+
+    fn user_action() -> Action {
+        Action::system(SystemAction::ShowDesktop)
+    }
+
+    #[test]
+    fn every_clash_pair_warns_on_the_shadowed_binding_and_keeps_it() {
+        // (claiming setting, shadowed binding). Each pair is a three- or four-finger swipe that a
+        // gesture setting claims first in `mp_actions::mapper::binding_key`.
+        let clashes: Vec<(Claim, &str)> = vec![
+            (
+                |s| s.gestures.swipe_between_desktops = FingerChoice::Three,
+                "swipe_left_three",
+            ),
+            (
+                |s| s.gestures.swipe_between_desktops = FingerChoice::Three,
+                "swipe_right_three",
+            ),
+            (
+                |s| s.gestures.swipe_between_pages = PageSwipe::Three,
+                "swipe_left_three",
+            ),
+            (
+                |s| s.gestures.swipe_between_pages = PageSwipe::Three,
+                "swipe_right_three",
+            ),
+            (
+                |s| s.gestures.swipe_between_pages = PageSwipe::TwoOrThree,
+                "swipe_right_three",
+            ),
+            (
+                |s| s.gestures.mission_control = FingerChoice::Three,
+                "swipe_up_three",
+            ),
+            (
+                |s| s.gestures.app_expose = FingerChoice::Three,
+                "swipe_down_three",
+            ),
+            (
+                |s| s.gestures.swipe_between_desktops = FingerChoice::Four,
+                "swipe_left_four",
+            ),
+            (
+                |s| s.gestures.swipe_between_desktops = FingerChoice::Four,
+                "swipe_right_four",
+            ),
+            (
+                |s| s.gestures.mission_control = FingerChoice::Four,
+                "swipe_up_four",
+            ),
+            (
+                |s| s.gestures.app_expose = FingerChoice::Four,
+                "swipe_down_four",
+            ),
+        ];
+        for (claim, key) in clashes {
+            let mut s = unclaimed();
+            claim(&mut s);
+            *binding_mut(&mut s.bindings, key) = user_action();
+            let w = warns(&mut s);
+            assert_eq!(
+                w,
+                vec![(format!("bindings.{key}"), "warn-binding-shadowed".into())],
+                "{key}"
+            );
+            assert_eq!(
+                *binding_mut(&mut s.bindings, key),
+                user_action(),
+                "{key} kept"
+            );
+        }
+    }
+
+    #[test]
+    fn non_clashing_settings_and_unset_bindings_do_not_warn() {
+        // Same finger count and direction only: a vertical claim never shadows a horizontal
+        // binding and the reverse, a claim on the other finger count shadows nothing, and an
+        // unset binding (`none`) has nothing to hide.
+        let claims: Vec<(Claim, &str)> = vec![
+            (
+                |s| s.gestures.mission_control = FingerChoice::Three,
+                "swipe_left_three",
+            ),
+            (
+                |s| s.gestures.mission_control = FingerChoice::Three,
+                "swipe_down_three",
+            ),
+            (
+                |s| s.gestures.app_expose = FingerChoice::Four,
+                "swipe_up_four",
+            ),
+            (
+                |s| s.gestures.swipe_between_desktops = FingerChoice::Three,
+                "swipe_up_three",
+            ),
+            (
+                |s| s.gestures.swipe_between_desktops = FingerChoice::Four,
+                "swipe_left_three",
+            ),
+            (
+                |s| s.gestures.swipe_between_pages = PageSwipe::TwoFingerScroll,
+                "swipe_left_three",
+            ),
+            (
+                |s| s.gestures.swipe_between_pages = PageSwipe::TwoOrThree,
+                "swipe_up_three",
+            ),
+            (
+                |s| s.gestures.swipe_between_pages = PageSwipe::Three,
+                "swipe_left_four",
+            ),
+            (
+                |s| s.gestures.swipe_between_desktops = FingerChoice::Off,
+                "swipe_left_three",
+            ),
+            (
+                |s| s.gestures.mission_control = FingerChoice::Four,
+                "swipe_up_three",
+            ),
+        ];
+        for (claim, key) in claims {
+            let mut s = unclaimed();
+            claim(&mut s);
+            *binding_mut(&mut s.bindings, key) = user_action();
+            assert!(warns(&mut s).is_empty(), "{key}");
+        }
+        // The claimed rows themselves, with every swipe binding unset, are silent too.
+        let mut s = unclaimed();
+        s.gestures.swipe_between_desktops = FingerChoice::Three;
+        s.gestures.mission_control = FingerChoice::Four;
+        s.gestures.app_expose = FingerChoice::Three;
+        assert!(warns(&mut s).is_empty());
+    }
+
+    #[test]
+    fn three_finger_drag_turns_a_three_finger_claim_into_a_four_finger_one() {
+        // Rule 1 moves Mission Control to four fingers, so the four-finger binding is the one hidden.
+        let mut s = Settings::default();
+        s.gestures.mission_control = FingerChoice::Three;
+        s.bindings.swipe_up_four = user_action();
+        s.bindings.swipe_up_three = user_action();
+        let w = warns(&mut s);
+        assert_eq!(
+            w,
+            vec![
+                (
+                    "gestures.mission_control".into(),
+                    "warn-moved-to-four-fingers-drag".into()
+                ),
+                (
+                    "bindings.swipe_up_four".into(),
+                    "warn-binding-shadowed".into()
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_rule_2_fallback_and_a_shadowed_three_finger_row_are_both_reported() {
+        // Desktops win the horizontal three-finger clash (rule 2), which also hides the row.
+        let mut s = unclaimed();
+        s.gestures.swipe_between_desktops = FingerChoice::Three;
+        s.gestures.swipe_between_pages = PageSwipe::TwoOrThree;
+        s.bindings.swipe_left_three = user_action();
+        let w = warns(&mut s);
+        assert_eq!(
+            w,
+            vec![
+                (
+                    "gestures.swipe_between_pages".into(),
+                    "warn-pages-conflict-desktops".into()
+                ),
+                (
+                    "bindings.swipe_left_three".into(),
+                    "warn-binding-shadowed".into()
+                ),
+            ]
+        );
     }
 }

@@ -78,8 +78,9 @@ Why two processes (decision record):
   into its own process (and its own threads) removes that class of bug entirely.
 - The agent can run elevated (to inject into elevated windows, see UIPI in
   `WINDOWS_INTEGRATION.md`) while the UI runs as a normal user.
-- A UI crash never stops gestures; an agent restart never loses unsaved UI state (the UI
-  reconnects and re-sends).
+- A UI crash never stops gestures. After an agent restart the UI reconnects and shows the agent's
+  `Welcome` state; it does not re-send edits from the earlier connection, so a stale queue can't
+  overwrite newer settings (UI_DESIGN.md §7).
 - The UI's memory (renderer, fonts, models) is only paid while the window is open: the
   settings process exits when its window closes.
 
@@ -91,7 +92,14 @@ Why one executable (decision record):
 - Modes are chosen by the command line (`crates/macpadify/src/main.rs`): no arguments starts
   the agent and opens settings, or focuses the window of an agent that is already running;
   `--background` (autostart), `--settings`, and the maintenance commands `--restore-windows`
-  and `--uninstall`, the portable app's uninstaller.
+  and `--uninstall`, the portable app's uninstaller. `--help` and `--version` print and exit.
+  The command line is parsed by `crates/macpadify/src/cli.rs` (a pure function, so every rule is
+  unit-tested): an invalid line is rejected before logging starts. The error is appended to
+  `logs/cli-errors.log` when a logs folder can be resolved, so a second process never rotates the
+  agent's `agent.log`. It is then shown to the user: on the console, or in a message box in the
+  Windows release build (which has no console), except for a `--background` run, which only logs,
+  since no one is watching an autostart. The process then exits with code 2. The same rule decides
+  the dialog for a missing data folder.
 
 Single writer rule: **only the agent reads/writes the settings file.** The UI sends
 `SetSettings` and receives the validated result. There is no file watching.
@@ -181,13 +189,13 @@ Rules
 WM_INPUT (HID report, device units)
   │ mp-platform::windows::rawinput::parse()               [input thread]
   ▼
-RawReport { device, t_host_us, scan_time, contact_count?, contacts[raw units], buttons }
+RawReport { device, t, scan_time, contact_count?, contacts[raw units], button }
   │ crossbeam channel (bounded 256; drop-oldest with a counter on overflow)
   │ contacts are inline ArrayVec<_, 10>: a report is a plain value, no heap per report
   ▼
 FrameAssembler (mp-core)  — stitches hybrid/partial reports, converts units → mm
   ▼
-Frame { device, t_us, contacts[mm, tip, confidence, size], button_down }
+Frame { device, t, contacts[mm, phase: ContactPhase, confidence, size], button }
   │                                                       [engine thread]
   ▼
 Engine (mp-engine)
@@ -205,6 +213,14 @@ OutputCommand { MouseButton, MoveRelative, Wheel, KeyChord, Launch, ... }
   ▼
 OutputSink (mp-platform::windows::sendinput)
 ```
+
+Time base: `t` is host time in microseconds (QueryPerformanceCounter). A frame takes the time of
+its first report, read from the device's Scan Time (100 µs units, 16-bit wrap) where the device
+reports it, so a burst of buffered reports keeps the device spacing; without Scan Time, host time
+is used. Scan time may lead host time by at most 50 ms. A step back of more than 50 ms is a device
+clock restart. Either way the clock is rebased on host time, and frame times never decrease. A
+contact silent for `LIFT_SILENCE` (40 ms) is lifted at its deadline, not at the time of the next
+report.
 
 Timers: the engine exposes `next_deadline() -> Option<Micros>`. The engine thread waits with
 `recv_deadline(next_deadline)` and calls `on_tick(now)` on timeout (drag release delay,
@@ -227,15 +243,17 @@ it holds 1 ms timer resolution (`mp_platform::perf::precise_timers`), because th
 | hook | `WH_MOUSE_LL` | `GetMessageW` | take > 1 ms per callback (Windows drops slow hooks) |
 | ipc | pipe server, per-client writers | pipe I/O | mutate settings directly (sends to main) |
 
-The engine thread keeps one `FrameAssembler` + `Engine` per device but one `ActionMapper` for
-the one OS pointer. Continuous gestures (drag, pointer, scroll, pinch) are owned by one device at
-a time (`mp-agent/src/ownership.rs`): the first `Begin` owns until its own `End`/`Cancel`, and
-other devices' continuous events are dropped meanwhile; when the owning device is removed its
-button is released. Overdue deadlines run before queued input, and every deadline up to a
-report's time runs before that report. Within a device, assembler and engine deadlines fire
-earliest first, each at its own time (`run_due`), exactly as mp-replay and the pipeline tests
-run them. A settings change resets each device's assembler together with its engine; the
-assembler's lift silence is the fixed `mp_core::LIFT_SILENCE`, not a setting.
+The engine thread keeps one `FrameAssembler` + `Engine` per device but one `ActionMapper` for the
+one OS pointer. Continuous gestures (drag, pointer, scroll, pinch) are owned by one device at a time
+(`mp-agent/src/ownership.rs`): the first `Begin` owns until its own `End`/`Cancel`, and other
+devices' continuous events are dropped meanwhile. When the owning device is removed, or re-announced
+with changed info, its button is released. An identical re-announce is ignored, so it does not
+cancel a live gesture. Overdue deadlines run before queued input, and every deadline up to a
+report's time runs before that report. Within a device, assembler and engine deadlines fire earliest
+first, each at its own time: the agent's `run_due`, and `mp_engine::DevicePipeline::run_due` which
+mp-replay and the pipeline tests use, run the same order. A settings change resets each device's
+assembler together with its engine; the assembler's lift silence is the fixed
+`mp_core::LIFT_SILENCE`, not a setting.
 
 Input, engine and output threads run at `THREAD_PRIORITY_ABOVE_NORMAL`. At start the process
 opts out of Windows 11 power throttling (EcoQoS), which otherwise parks windowless
@@ -273,7 +291,7 @@ mock bundle elsewhere, so `macpadify --mock` runs on macOS for UI/IPC developmen
 startup: SettingsStore::load()  → migrate(version) → validate::normalize()
          → apply_system(SystemTouchpad)   (only keys MacPadify manages, remembering originals)
          → broadcast Arc<Settings>
-UI edit: SetSettings(s) → validate::normalize → broadcast → reply SettingsApplied
+UI edit: SetSettings(s, seq) → validate::normalize → broadcast → reply SettingsApplied(reply_to = seq)
          → apply only the OS side effects that changed (plan, autostart, hotkey, tray, hook)
          → persist 500 ms after the last edit (a slider drag is one write, not hundreds)
 quit:    flush pending save → stop threads → if restore_windows_gestures_on_exit →
@@ -286,11 +304,18 @@ Data folder (`mp_config::Paths::resolve`), first match wins:
    it (USB stick, synced folder);
 3. `%APPDATA%\MacPadify`.
 
+If none of these resolves (no override, no portable folder and no `APPDATA`), there is no
+logs folder either: an interactive run shows the error, but a `--background` run exits with code 1
+and leaves no trace. Writing such failures to the Windows Event Log is a possible follow-up.
+Log rotation state is per process, so two processes that write `cli-errors.log` at once may each
+rotate it; no line is lost.
+
 | File | Notes |
 |---|---|
 | `settings.toml` | Human-readable; preserving comments is a non-goal. Atomic write + fsync. |
-| `windows-originals.toml` | Windows values before MacPadify changed them; written durably *before* the first change, deleted after restore. |
+| `windows-originals.toml` | Windows values before MacPadify changed them (or that the key was absent); written durably *before* the first change, deleted after restore. A damaged file is moved to `windows-originals.corrupt.toml`, and no Windows setting changes until that file is removed. |
 | `logs/agent.log`, `logs/settings.log` | Capped at 1 MiB, one rotation (`*.1.log`): at most 4 MiB total. Level from `MACPADIFY_LOG`, later `general.log_level`. |
+| `logs/cli-errors.log` | Command-line errors (rejected before logging starts). Same cap and rotation as above, at most 2 MiB. |
 | `recordings/*.mprec` | Only when the user records a gesture. |
 
 If the folder is read-only or the file can't be read, the agent runs on defaults in memory and
@@ -302,8 +327,9 @@ shows a warning (`warn-settings-unreadable` or `warn-settings-unwritable`). Bad 
 
 - Every platform call returns `mp_platform::Result<T>`; the agent degrades gracefully: no
   touchpad → tray shows "No precision touchpad", engine idles, UI explains.
-- Device hot-plug: `WM_INPUT_DEVICE_CHANGE` → `InputEvent::DeviceAdded/Removed` → device table
-  in the agent → pushed to UI.
+- Device hot-plug: `WM_INPUT_DEVICE_CHANGE` → `InputEvent::DeviceAdded/Removed` → device table in
+  the agent → pushed to UI. An identical re-announce is a no-op; a changed one tears the old
+  pipeline down first.
 - Stuck-button guard: whenever the agent stops, pauses, loses its device, or the engine is
   reset while a synthetic button is down, the output thread emits the matching button-up.
   (`OutputSink::release_all()` is part of the trait contract.)
@@ -321,7 +347,14 @@ shows a warning (`warn-settings-unreadable` or `warn-settings-unwritable`). Bad 
   buttons released). On sign-out or shutdown, `WM_ENDSESSION` waits for the orderly shutdown,
   so Windows settings are restored before the session ends.
 - Crash leftovers: `windows-originals.toml` survives a crash, so `macpadify --restore-windows`
-  (also part of `--uninstall`) can always undo MacPadify's changes to Windows.
+  (also part of `--uninstall`) can undo MacPadify's changes to Windows, unless the file is
+  damaged. If the restore fails, the command exits 1. A failed write keeps the file for a
+  retry; a damaged file is moved to `windows-originals.corrupt.toml` and must be handled by
+  hand (WINDOWS_INTEGRATION.md §4).
+- Retries: a failed settings save or side effect (touchpad write, autostart, pause hotkey,
+  tray, suppressor) is not recorded as done. It is retried on a timer with exponential backoff
+  (1 s doubling, capped at 60 s), never in a loop. A failed save is attempted once more at
+  shutdown.
 - Backpressure everywhere, nothing unbounded on the hot path:
   - input → engine: 256 reports;
   - engine → output: 256 batches;
@@ -387,13 +420,27 @@ shows a warning (`warn-settings-unreadable` or `warn-settings-unwritable`). Bad 
 ## 10. Versioning
 
 - `Settings.version` (u32) with forward migrations in `mp-config::migrate`.
-- `mp-ipc::PROTOCOL_VERSION`; `Hello` handshake rejects mismatches with a user-visible
+- `mp-ipc::PROTOCOL_VERSION` is 2. Protocol 2 added the edit reply correlation (`SetSettings.seq`,
+  `SettingsApplied.reply_to`) and `Hello.window` (one settings window at a time). A protocol 1
+  UI is refused with the same "Restart MacPadify to finish updating" path, because its replies
+  cannot be told apart from another window's.
+- `Hello` handshake rejects mismatches with a user-visible
   "Restart MacPadify to finish updating" message. The agent enforces it per connection
   (`mp-agent/src/session.rs`): until a `Hello` with the exact version arrives, every command
   except the one-shot launcher's `OpenSettings` is refused with `err-protocol-mismatch`, and no
   broadcast (status, devices, errors) is sent to the connection. The reader also bounds how long
   and how often a peer may fail the handshake (§2, IPC decode errors).
   One-shot clients that need a command (`Quit` on take-over) send `Hello` first.
+- **Take-over across the upgrade.** `--uninstall` and `--restore-windows` stop a running agent by
+  sending `Hello` (protocol 2, `window: false`) and then `Quit`. A protocol 1 agent refuses the
+  `Hello` with `err-protocol-mismatch` and never sees the `Quit`, so the command cannot stop it
+  and reports "the running MacPadify agent did not quit" after 5 s. Quit the old agent first
+  (tray menu, or end the task), then run the maintenance command.
+- **Window liveness messages** (protocol 2, unreleased, so no bump). `AgentToUi::Activate` carries
+  `token: u64`; the settings window answers `UiToAgent::Activated { token }` from its UI thread.
+  The agent drops a window that does not answer within 3 s, sending it
+  `AgentToUi::Error { message_id: "err-settings-unresponsive" }` first; that window exits the
+  process (UI_DESIGN.md §7 "Frozen window"). The check runs only on a user's Open Settings request.
 - `.mprec` header carries its own format version.
 
 ---

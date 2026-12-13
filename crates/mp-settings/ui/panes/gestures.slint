@@ -8,6 +8,7 @@ component BindingPicker inherits ComboBox {
     in property <string> binding-key;
     model: Bridge.action-options;
     min-width: 220px;
+    enabled: Bridge.loaded;
     selected => { Bridge.set-binding(root.binding-key, self.current-index); }
 }
 

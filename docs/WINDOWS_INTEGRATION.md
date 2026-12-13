@@ -69,17 +69,33 @@ Two mechanisms:
 
 `SystemPlan` (computed in `mp-config::system_plan`) = desired value per key. Agent stores
 originals in `%APPDATA%\MacPadify\windows-originals.toml` the first time it changes a key,
-and restores from there.
+and restores from there. An original is either the key's value or "absent" (the key had no
+value, so restore deletes it). The file is version 2 (`version = 2`, `absent = [...]`,
+`[values]`); a file without `version` is version 1 (values only) and still loads.
+
+- A key that leaves the plan (MacPadify turned off, or `manage_windows_gestures` turned off)
+  goes back to its original and leaves the file, when `restore_windows_gestures_on_exit` is
+  on. With it off, the key stays as MacPadify set it and the original stays recorded.
+- Restore returns an error on failure. `--restore-windows` and `--uninstall` then exit 1 with
+  a message; a failed read or write keeps the file for a retry (a damaged file is handled
+  below). `--uninstall` still removes autostart first.
+- A damaged or unreadable file is never overwritten and no Windows setting changes (fail
+  closed). A damaged file is moved to `windows-originals.corrupt.toml`, so it is not kept for a
+  retry: `--restore-windows` then fails and its message names that file. The user checks the
+  Windows touchpad settings by hand (the moved file lists the values MacPadify had saved),
+  then deletes it. Settings windows get an error on connect that names the same file. An
+  unreadable file is kept, and `--restore-windows` can run again once the cause is fixed.
 
 ## 5. Gesture ownership (who switches what off)
 
 | MacPadify owns | Windows setting forced |
 |---|---|
-| 3-finger drag or any 3-finger swipe | ThreeFingerSlide = off |
-| any 4-finger swipe | FourFingerSlide = off |
+| 3-finger drag or any 3-finger swipe bound (global, or in an app rule that can match and is not `disable_all`; SETTINGS_SPEC §9 rule 3) | ThreeFingerSlide = off |
+| any 4-finger swipe bound (same scope) | FourFingerSlide = off |
 | 3-finger tap (look up) | ThreeFingerTap = off |
-| 4-finger tap bound | FourFingerTap = off |
+| 4-finger tap bound (same scope) | FourFingerTap = off |
 | scroll_engine=macpadify | pan = off |
+| scroll_engine=macpadify and zoom_in_out, once `ENGINE_PINCH_READY` is set (until ROADMAP P5, Windows keeps pinch) | ZoomEnabled = off (the engine's `Pinch` owns pinch) |
 | secondary_click=bottom_left | rightClickZone = off |
 | dragging.style=double_tap* | tapAndDrag = on (OS does it) |
 | dragging.style=three_finger | tapAndDrag = off (reference README asks users to do this manually) |
