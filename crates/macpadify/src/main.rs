@@ -8,97 +8,82 @@
 //! macpadify --settings               the settings window (started by the agent)
 //! macpadify --restore-windows        stop MacPadify and put Windows' touchpad settings back
 //! macpadify --uninstall              --restore-windows + remove autostart and the logon task
+//! macpadify --help | --version       usage, or the version
 //! macpadify --apply-elevation=on|off (internal) run elevated through UAC by the agent
 //! macpadify --mock [--script f.mprec] [--loop]
 //!                                    mock platform (macOS/Linux dev loop, TESTING.md §1)
 //! ```
+//!
+//! The command line is parsed in `cli`, and failures are reported through `notify`.
 
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod cli;
 mod logging;
-
-use std::path::PathBuf;
+mod notify;
 
 use mp_agent::AgentOptions;
 use mp_config::Paths;
 use mp_platform::mock::MockOptions;
 
+use cli::{Command, Mode};
+
 /// Crash restarts before giving up (a crash loop must not spin forever).
 const MAX_RESTARTS: u32 = 3;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Mode {
-    Agent,
-    Settings,
-    RestoreWindows,
-    Uninstall,
-    ApplyElevation(bool),
-}
-
-struct Cli {
-    mode: Mode,
-    open_settings: bool,
-    restarts: u32,
-    mock: MockOptions,
-}
-
-fn parse_args() -> Result<Cli, String> {
-    let mut cli = Cli {
-        mode: Mode::Agent,
-        open_settings: true,
-        restarts: 0,
-        mock: MockOptions::default(),
-    };
-    let mut args = std::env::args().skip(1);
-    while let Some(a) = args.next() {
-        match a.as_str() {
-            "--background" => cli.open_settings = false,
-            "--settings" => cli.mode = Mode::Settings,
-            "--restore-windows" => cli.mode = Mode::RestoreWindows,
-            "--uninstall" => cli.mode = Mode::Uninstall,
-            "--apply-elevation=on" => cli.mode = Mode::ApplyElevation(true),
-            "--apply-elevation=off" => cli.mode = Mode::ApplyElevation(false),
-            "--mock" => cli.mock.force_mock = true,
-            "--script" => {
-                cli.mock.script = Some(PathBuf::from(args.next().ok_or("--script needs a path")?))
-            }
-            "--loop" => cli.mock.loop_script = true,
-            other => match other.strip_prefix("--restarts=") {
-                Some(n) => cli.restarts = n.parse().map_err(|_| format!("bad {other}"))?,
-                None => return Err(format!("unknown argument {other}")),
-            },
-        }
-    }
-    Ok(cli)
-}
-
 fn main() {
-    let cli = match parse_args() {
-        Ok(c) => c,
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let command = match cli::parse(&args) {
+        Ok(command) => command,
         Err(e) => {
-            eprintln!("{e}");
+            // Logging has not started, so the failure goes to the CLI error log and to the user.
+            let message = format!("{e}\n\nRun `macpadify --help` for the options.");
+            let dialog = cli::error_shows_dialog(&args);
+            notify::fatal(Paths::resolve().map(|p| p.logs()), &message, dialog);
             std::process::exit(2);
         }
     };
+    // Taken before `command` is matched: a background run must not get a dialog.
+    let dialog = cli::should_show_dialog(&command);
+    let run = match command {
+        Command::Run(run) => run,
+        Command::Help => {
+            notify::info(cli::USAGE);
+            std::process::exit(0);
+        }
+        Command::Version => {
+            notify::info(&format!("macpadify {}", env!("CARGO_PKG_VERSION")));
+            std::process::exit(0);
+        }
+    };
+
     let paths = Paths::resolve();
-    let log_name = if cli.mode == Mode::Settings {
+    let log_name = if run.mode == Mode::Settings {
         "settings"
     } else {
         "agent"
     };
     logging::init(paths.as_ref().map(|p| p.logs()), log_name);
-    install_panic_hook(cli.mode, cli.restarts);
+    install_panic_hook(run.mode, run.restarts);
 
     let Some(paths) = paths else {
-        log::error!("no folder for settings: set APPDATA or create MacPadifyData next to the exe");
+        notify::fatal(
+            None,
+            "no folder for settings: set APPDATA or create MacPadifyData next to the exe",
+            dialog,
+        );
         std::process::exit(1);
     };
-    let code = match cli.mode {
+    let code = match run.mode {
         Mode::Agent => mp_agent::run(
             AgentOptions {
-                mock: cli.mock,
-                open_settings: cli.open_settings,
-                wait_for_previous: cli.restarts > 0,
+                mock: MockOptions {
+                    force_mock: run.mock.enabled,
+                    script: run.mock.script,
+                    loop_script: run.mock.loop_script,
+                },
+                open_settings: run.open_settings,
+                wait_for_previous: run.restarts > 0,
             },
             paths,
         ),
