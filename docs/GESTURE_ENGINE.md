@@ -214,7 +214,7 @@ drops the oldest event in release builds, with an error logged.
 ```
 Idle ──3 settled fingers, travel ≥ start_distance_mm, origin = 3──► Dragging (emit Begin, record origin)
 Idle ──origin > 3, or origin = 3 and count ≠ 3──► Failed (until all lift)
-Dragging ──frame, drag count 3 (or 2 with continue_with_two), peak 3──► Dragging (emit Change; no timer)
+Dragging ──frame, drag count 3 (or 2 with continue_with_two, or 1 with continue_with_one), peak 3──► Dragging (emit Change; no timer)
 Dragging ──drag count not kept, or peak > 3──► Releasing (deadline = now + release_delay_ms)
 Releasing ──drag count 3 and peak 3 within delay──► Dragging (no new mouse-down)
 Releasing ──deadline──► Idle (emit End)
@@ -267,6 +267,11 @@ Decisions (recognizer `drag.rs`):
   from resuming.
 - **Two fingers while dragging** keep the drag when `continue_with_two_fingers` is on, and otherwise
   enter `Releasing`.
+- **One finger while dragging** keeps the drag only when `continue_with_one_finger` is on. Under
+  the Windows pointer engine it then emits nothing: Windows moves the pointer for one finger and
+  the button stays held. Under the MacPadify pointer engine the drag moves it (`Change`).
+- **`move_cursor_only`** is a mapper choice: the same recognizer events move the cursor, and no
+  button is pressed or released.
 - **`release_delay_ms = 0`** ends the drag on the frame that leaves `Dragging`, with no `Releasing` state.
 - **Still frames** while `Dragging` emit `Change` with zero delta. The mapper's `smoothing_frames`
   window counts frames (reference `CursorAveraging`). Dropping still frames would hold pending motion

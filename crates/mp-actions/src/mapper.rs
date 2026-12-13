@@ -59,6 +59,8 @@ pub struct ActionMapper {
     drag_speed: f32,
     /// Button currently held by a three-finger drag (released on End/Cancel).
     drag_button: Option<Button>,
+    /// A `dragging.move_cursor_only` drag is moving the cursor without a button.
+    drag_moving: bool,
 }
 
 impl ActionMapper {
@@ -72,6 +74,7 @@ impl ActionMapper {
             drag_last_t: None,
             drag_speed: 0.0,
             drag_button: None,
+            drag_moving: false,
         }
     }
 
@@ -156,6 +159,20 @@ impl ActionMapper {
                 if d.style == DragStyle::Off {
                     return CommandBatch::new();
                 }
+                if d.move_cursor_only {
+                    // Move only: let go of a button a previous drag still holds, press nothing.
+                    let mut out = self.drain_drag_tail();
+                    if let Some(held) = self.drag_button.take() {
+                        out.push(OutputCommand::Button {
+                            button: held,
+                            down: false,
+                        });
+                    }
+                    self.drag_moving = true;
+                    self.reset_drag_motion(Some(ev.t));
+                    return out;
+                }
+                self.drag_moving = false;
                 let button = logical_button(d.button);
                 // At most `MAX_TAIL_CHUNKS + 2` commands: the motion tail, the old button up, the
                 // new button down.
@@ -178,7 +195,7 @@ impl ActionMapper {
                 out
             }
             Phase::Change => {
-                if self.drag_button.is_none() {
+                if self.drag_button.is_none() && !self.drag_moving {
                     return CommandBatch::new();
                 }
                 let d = &self.settings.dragging;
@@ -201,6 +218,11 @@ impl ActionMapper {
                 out
             }
             Phase::End => {
+                if std::mem::take(&mut self.drag_moving) {
+                    let out = self.drain_drag_tail();
+                    self.reset_drag_motion(None);
+                    return out;
+                }
                 let Some(button) = self.drag_button.take() else {
                     self.reset_drag_motion(None);
                     return CommandBatch::new();
@@ -215,6 +237,7 @@ impl ActionMapper {
                 out
             }
             Phase::Cancel => {
+                self.drag_moving = false;
                 let Some(button) = self.drag_button.take() else {
                     self.reset_drag_motion(None);
                     return CommandBatch::new();
@@ -282,6 +305,7 @@ impl ActionMapper {
 
     /// Release of a drag whose app is disabled: the held button goes up, the motion tail is dropped.
     fn release_suppressed_drag(&mut self) -> Mapped {
+        self.drag_moving = false;
         let commands = self
             .drag_button
             .take()
@@ -310,6 +334,7 @@ impl ActionMapper {
         self.reset_drag_motion(None);
         self.pointer_px.reset();
         self.drag_button = None;
+        self.drag_moving = false;
         one(OutputCommand::ReleaseAll)
     }
 }
@@ -571,6 +596,32 @@ mod tests {
             run(&mut m, &[drag(Phase::End, 10_000, 0.0, 0.0)], &ctx),
             vec![button(Button::Primary, false)]
         );
+    }
+
+    /// `move_cursor_only`: the drag moves the cursor and never presses a button.
+    #[test]
+    fn a_move_only_drag_moves_without_a_button() {
+        let mut s = linear_settings();
+        s.dragging.move_cursor_only = true;
+        let mut m = ActionMapper::new(Arc::new(s));
+        let ctx = ctx_dpi(96.0);
+        let out = run(
+            &mut m,
+            &[
+                drag(Phase::Begin, 0, 0.0, 0.0),
+                drag(Phase::Change, 8_000, 25.4, 0.0),
+                drag(Phase::End, 16_000, 0.0, 0.0),
+            ],
+            &ctx,
+        );
+        assert!(
+            !out.iter()
+                .any(|c| matches!(c, OutputCommand::Button { .. })),
+            "{out:?}"
+        );
+        assert_eq!(total_move(&out), (96, 0));
+        // After the End, a stray Change moves nothing.
+        assert!(run(&mut m, &[drag(Phase::Change, 24_000, 5.0, 0.0)], &ctx).is_empty());
     }
 
     #[test]
