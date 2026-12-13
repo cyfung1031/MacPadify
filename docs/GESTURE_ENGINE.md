@@ -102,12 +102,16 @@ Classification
     the fingers lift (finger count zero). On the frame another contact joins a contact that was
     alone, that contact goes back to `Open` and is judged again, so a thumb (resting, promoted
     or pinch) from the previous gesture does not carry its role into the next one. One finger
-    joining is not a hand to rest under: the old thumb is then a finger.
-  - Promotion, one decision per lifetime. Once its net displacement from the landing point
-    exceeds the promotion threshold and the other fingers have also moved at least that far, the
-    contact becomes a `Finger` for the rest of its lifetime if it moved with them (positive dot
-    product). If it moved against them it is a pinch thumb and is never promoted. Net
-    displacement, not path length, so jitter never promotes.
+    joining is not a hand to rest under: the old thumb is then a finger. The new judgement
+    measures displacement from where the contact was left alone, not from where it first landed
+    (review F-1): a pinch thumb that moved during the pinch and has stayed still since is a
+    resting thumb under the next hand, not a fourth finger. One that has slid on its own since is
+    a finger.
+  - Promotion, one decision per lifetime. Once its net displacement from its anchor (the landing
+    point, or where it was left alone) exceeds the promotion threshold and the other fingers have
+    also moved at least that far, the contact becomes a `Finger` for the rest of its lifetime if
+    it moved with them (positive dot product). If it moved against them it is a pinch thumb and
+    is never promoted. Net displacement, not path length, so jitter never promotes.
     - Threshold = `min(THUMB_PROMOTE_MM, 0.5 × drag_start_mm)`, with `THUMB_PROMOTE_MM` = 1 mm.
       At the default 2 mm drag start that is 1 mm. At the 0.5 mm minimum it is 0.25 mm.
       `EngineConfig::drag_start_mm` is the only input, so the tracker stays allocation-free.
@@ -118,7 +122,9 @@ Classification
       thumbs resting at `Begin`. A thumb that lands after `Begin` and is later promoted is a new
       contact: it counts as a finger and follows §4.1.
   - Pinch thumb, any time while `Open`: the lowest contact in the zone with ≥3 touching
-    contacts, moving against the others at ≥0.02 mm/ms on both. It is `Thumb{promotable: false}`.
+    contacts, moving against the others at ≥0.02 mm/ms on both. A slower pinch (review F-2)
+    latches once the contact and the mean of the others have each moved `PINCH_MIN_TRAVEL_MM`
+    (2 mm, net) in opposite directions. It is `Thumb{promotable: false}`.
   - The promotion threshold is at most half of `drag_start_mm` for every value in the
     configurable range 0.5..=10.0. That alone does not stop a three-finger drag from beginning
     before promotion when the fingers move unevenly (review SEM-01: one finger leads by 2 mm
