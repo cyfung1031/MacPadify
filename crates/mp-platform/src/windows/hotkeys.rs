@@ -4,6 +4,7 @@ use mp_config::KeyChord;
 
 use crate::{Hotkeys, Result};
 
+/// Global hotkeys registered with `RegisterHotKey` (for example the pause chord).
 pub struct WindowsHotkeys;
 
 impl Default for WindowsHotkeys {
@@ -13,6 +14,7 @@ impl Default for WindowsHotkeys {
 }
 
 impl WindowsHotkeys {
+    /// Creates the hotkey registry with nothing registered.
     pub fn new() -> Self {
         WindowsHotkeys
     }

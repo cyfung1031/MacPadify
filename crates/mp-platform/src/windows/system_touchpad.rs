@@ -7,11 +7,15 @@ use mp_config::{SystemPlan, SystemTouchpadKey};
 
 use crate::{Result, SystemCapabilities, SystemTouchpad};
 
+/// `SystemParametersInfoW` action that reads `TOUCHPAD_PARAMETERS`.
 pub const SPI_GETTOUCHPADPARAMETERS: u32 = 0x00AE;
+/// `SystemParametersInfoW` action that writes `TOUCHPAD_PARAMETERS`.
 pub const SPI_SETTOUCHPADPARAMETERS: u32 = 0x00AF;
+/// HKCU key holding the precision-touchpad gesture DWORDs.
 pub const PRECISION_TOUCHPAD_KEY: &str =
     r"Software\Microsoft\Windows\CurrentVersion\PrecisionTouchPad";
 
+/// Reads and changes Windows' own touchpad gesture settings.
 pub struct WindowsSystemTouchpad;
 
 impl Default for WindowsSystemTouchpad {
@@ -21,6 +25,7 @@ impl Default for WindowsSystemTouchpad {
 }
 
 impl WindowsSystemTouchpad {
+    /// Creates the handle; nothing is read until it is used.
     pub fn new() -> Self {
         WindowsSystemTouchpad
     }

@@ -11,11 +11,13 @@ use crossbeam_channel::Sender;
 
 use crate::{Result, Tray, TrayCommand};
 
+/// Notification-area (tray) icon and its menu.
 pub struct NotifyIconTray {
     commands: Sender<TrayCommand>,
 }
 
 impl NotifyIconTray {
+    /// Creates the tray icon; menu choices are sent on `commands`.
     pub fn new(commands: Sender<TrayCommand>) -> Result<Self> {
         Ok(NotifyIconTray { commands })
     }

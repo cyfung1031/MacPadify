@@ -29,16 +29,30 @@ use crate::schema::{Settings, CURRENT_VERSION};
 use crate::validate::{normalize, Warning};
 
 #[derive(Debug, thiserror::Error)]
+/// Why settings could not be saved.
 pub enum StoreError {
+    /// Reading or writing `path` failed.
     #[error("io error at {path}: {source}")]
-    Io { path: PathBuf, source: io::Error },
+    Io {
+        /// The file or folder.
+        path: PathBuf,
+        /// The I/O error.
+        source: io::Error,
+    },
     #[error("cannot serialize settings: {0}")]
+    /// The settings could not be written as TOML.
     Serialize(#[from] toml::ser::Error),
     #[error("no config directory available")]
+    /// No data folder could be found.
     NoConfigDir,
     /// The file was written by a newer MacPadify. It is not overwritten.
     #[error("{path} was written by a newer MacPadify (settings version {found}); not overwritten")]
-    NewerVersion { path: PathBuf, found: i64 },
+    NewerVersion {
+        /// The settings file.
+        path: PathBuf,
+        /// Its version.
+        found: i64,
+    },
 }
 
 /// Warning ids shown by the UI (`crates/mp-settings/i18n/*.ftl`).
@@ -62,6 +76,7 @@ struct Preserved {
 /// A migration step over the raw table; see [`crate::migrate::migrate`].
 type Migrator = fn(&mut Table) -> Result<bool, MigrateError>;
 
+/// Loads, normalizes and saves `settings.toml`, recovering from damaged files.
 pub struct SettingsStore {
     path: PathBuf,
 }
@@ -85,6 +100,7 @@ enum Disk {
 }
 
 impl SettingsStore {
+    /// A store for the file at `path`. Nothing is read until [`SettingsStore::load`].
     pub fn new(path: PathBuf) -> Self {
         SettingsStore { path }
     }
@@ -95,6 +111,7 @@ impl SettingsStore {
         Ok(SettingsStore::new(paths.settings()))
     }
 
+    /// The settings file.
     pub fn path(&self) -> &Path {
         &self.path
     }

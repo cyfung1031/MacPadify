@@ -6,6 +6,7 @@
 
 use crate::{InstanceRole, Result, SingleInstance};
 
+/// Single-instance guard backed by a named mutex in the session namespace.
 pub struct NamedMutexInstance {
     handle: Option<isize>,
 }
@@ -13,6 +14,7 @@ pub struct NamedMutexInstance {
 impl NamedMutexInstance {
     // No `Default`: this type owns a kernel mutex handle, and an unclaimed instance from
     // `default()` would read as a ready single-instance guard. Construct it only via `new()`.
+    /// Creates an unclaimed guard; the mutex is created by [`SingleInstance::claim`].
     #[allow(clippy::new_without_default)]
     pub fn new() -> Self {
         NamedMutexInstance { handle: None }

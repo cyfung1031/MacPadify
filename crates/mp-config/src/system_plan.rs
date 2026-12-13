@@ -12,24 +12,37 @@ use crate::schema::*;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SystemTouchpadKey {
+    /// Tap to click.
     TapEnabled,
+    /// Tap twice and drag.
     TapAndDragEnabled,
+    /// Two-finger tap for a right click.
     TwoFingerTapEnabled,
+    /// Press the bottom-right corner for a right click.
     RightClickZoneEnabled,
+    /// Two-finger scrolling.
     PanEnabled,
+    /// Pinch to zoom.
     ZoomEnabled,
+    /// Scrolling direction: down motion scrolls down when set.
     ScrollDirectionReversed,
     /// 0‥20
     CursorSpeed,
+    /// Leave the touchpad on when a mouse is connected.
     AllowActiveWhenMousePresent,
+    /// Haptic feedback, on pads that have it.
     FeedbackEnabled,
     /// 0‥100
     FeedbackIntensity,
     /// 0‥100
     ClickForceSensitivity,
+    /// Three-finger swipes (Windows gesture set).
     ThreeFingerSlideEnabled,
+    /// Three-finger tap (Windows gesture set).
     ThreeFingerTapEnabled,
+    /// Four-finger swipes (Windows gesture set).
     FourFingerSlideEnabled,
+    /// Four-finger tap (Windows gesture set).
     FourFingerTapEnabled,
 }
 

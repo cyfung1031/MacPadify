@@ -3,6 +3,7 @@
 
 use crate::{Result, SuppressPolicy, Suppressor};
 
+/// `WH_MOUSE_LL` hook that suppresses hardware pointer input per the current [`SuppressPolicy`].
 pub struct MouseHook {
     policy: SuppressPolicy,
 }
@@ -14,6 +15,7 @@ impl Default for MouseHook {
 }
 
 impl MouseHook {
+    /// Creates the hook with an empty policy; nothing is installed until a policy is set.
     pub fn new() -> Self {
         MouseHook {
             policy: SuppressPolicy::default(),

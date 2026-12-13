@@ -17,25 +17,30 @@ use std::io;
 
 use crate::ipc::Stream;
 
+/// The named-pipe path for this user and session.
 pub fn endpoint_name() -> String {
     todo!("[P3] \\\\.\\pipe\\MacPadify-<SID>-<session>")
 }
 
+/// Server side of the named pipe, restricted to the current user.
 pub struct Listener {
     _name: String,
 }
 
 impl Listener {
+    /// Creates the first pipe instance at `name`.
     pub fn bind(name: &str) -> io::Result<Self> {
         let _ = name;
         todo!("[P3] CreateNamedPipeW with the SDDL above")
     }
 
+    /// Waits for a client and returns its stream.
     pub fn accept(&self) -> io::Result<Box<dyn Stream>> {
         todo!("[P3] ConnectNamedPipe; create the next instance before returning")
     }
 }
 
+/// Connects to the agent's pipe at `name`.
 pub fn connect(name: &str) -> io::Result<Box<dyn Stream>> {
     let _ = name;
     todo!("[P3] open the pipe path; WaitNamedPipeW on ERROR_PIPE_BUSY")

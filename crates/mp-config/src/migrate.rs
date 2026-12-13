@@ -23,13 +23,19 @@ const STEPS: &[Step] = &[];
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MigrateError {
     /// Written by a newer MacPadify; this build must not read it as its own schema.
-    NewerVersion { found: i64 },
+    NewerVersion {
+        /// The file's version.
+        found: i64,
+    },
     /// `version` is present but is not a positive integer.
     InvalidVersion,
     /// No step is registered for the bump from `from` to `from + 1`. This is a build error
     /// (a schema bump without its `STEPS` entry), so it fails loudly instead of stamping the
     /// version over an unmigrated table.
-    MissingStep { from: i64 },
+    MissingStep {
+        /// The version the missing step would migrate from.
+        from: i64,
+    },
 }
 
 impl std::fmt::Display for MigrateError {

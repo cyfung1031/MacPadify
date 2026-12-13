@@ -14,6 +14,7 @@ use mp_core::{DeviceInfo, OutputCommand};
 use crate::*;
 
 #[derive(Debug, Clone, Default)]
+/// Options for the mock platform (`macpadify --mock`).
 pub struct MockOptions {
     /// Use the mock even on Windows (`macpadify --mock`).
     pub force_mock: bool,
@@ -23,6 +24,7 @@ pub struct MockOptions {
     pub loop_script: bool,
 }
 
+/// The mock platform: replayed or idle input, logged output, in-memory system state.
 pub fn platform(options: &MockOptions) -> Platform {
     Platform {
         input: Box::new(MockInput {
@@ -43,6 +45,7 @@ pub fn platform(options: &MockOptions) -> Platform {
 
 // ───────────────────────────── input ─────────────────────────────
 
+/// Replays a `.mprec` recording in real time, or reports one idle device.
 pub struct MockInput {
     options: MockOptions,
 }
@@ -166,6 +169,7 @@ impl OutputSink for LogOutput {
 // ───────────────────────────── the rest ─────────────────────────────
 
 #[derive(Default)]
+/// Remembers the policy; suppresses nothing.
 pub struct MockSuppressor(SuppressPolicy);
 
 impl Suppressor for MockSuppressor {
@@ -187,15 +191,18 @@ pub struct MemorySystemTouchpad(Arc<Mutex<TouchpadState>>);
 /// What the touchpad mock holds.
 #[derive(Default)]
 pub struct TouchpadState {
+    /// Current value of each key that is set.
     pub values: BTreeMap<SystemTouchpadKey, u32>,
     /// Every call in the order it was made, including calls that then failed.
     #[cfg(feature = "test-support")]
     pub calls: Vec<TouchpadCall>,
-    /// How many upcoming calls of each kind fail.
+    /// How many upcoming reads fail.
     #[cfg(feature = "test-support")]
     pub fail_reads: u32,
+    /// How many upcoming applies fail.
     #[cfg(feature = "test-support")]
     pub fail_applies: u32,
+    /// How many upcoming removes fail.
     #[cfg(feature = "test-support")]
     pub fail_removes: u32,
 }
@@ -204,12 +211,16 @@ pub struct TouchpadState {
 #[cfg(feature = "test-support")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TouchpadCall {
+    /// A read of one key.
     Read(SystemTouchpadKey),
+    /// An apply that set these keys.
     Apply(Vec<SystemTouchpadKey>),
+    /// A remove that restored these keys.
     Remove(Vec<SystemTouchpadKey>),
 }
 
 impl MemorySystemTouchpad {
+    /// The state behind this mock, for tests to inspect or to inject failures.
     #[cfg(feature = "test-support")]
     pub fn shared(&self) -> Arc<Mutex<TouchpadState>> {
         self.0.clone()
@@ -273,6 +284,7 @@ impl SystemTouchpad for MemorySystemTouchpad {
     }
 }
 
+/// Autostart mode held in memory.
 pub struct MemoryAutostart(AutostartMode);
 
 impl Autostart for MemoryAutostart {
@@ -285,6 +297,7 @@ impl Autostart for MemoryAutostart {
     }
 }
 
+/// Never elevated; relaunching is unsupported.
 pub struct MockElevation;
 
 impl Elevation for MockElevation {
@@ -296,6 +309,7 @@ impl Elevation for MockElevation {
     }
 }
 
+/// Reports no foreground app.
 pub struct MockForeground;
 
 impl ForegroundApp for MockForeground {
@@ -304,6 +318,7 @@ impl ForegroundApp for MockForeground {
     }
 }
 
+/// Reports 96 DPI everywhere.
 pub struct MockDisplays;
 
 impl Displays for MockDisplays {
@@ -312,6 +327,7 @@ impl Displays for MockDisplays {
     }
 }
 
+/// Accepts any hotkey and registers nothing.
 pub struct MockHotkeys;
 
 impl Hotkeys for MockHotkeys {
@@ -320,6 +336,7 @@ impl Hotkeys for MockHotkeys {
     }
 }
 
+/// Secondary when an agent already accepts on the IPC socket.
 pub struct MockInstance;
 
 impl SingleInstance for MockInstance {
@@ -333,6 +350,7 @@ impl SingleInstance for MockInstance {
     }
 }
 
+/// Logs tray calls.
 pub struct LogTray;
 
 impl Tray for LogTray {
