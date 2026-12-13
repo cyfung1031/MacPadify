@@ -178,7 +178,8 @@ pub enum MouseClickKind {
 }
 
 /// Human-readable chord such as `"Ctrl+Win+Left"`. Parsed into virtual keys by
-/// `mp-actions::keys::parse_chord`; stored as text so settings stay editable by hand.
+/// [`crate::chord::parse_chord`]; stored as text so settings stay editable by hand.
+/// `validate::normalize` resets a chord that does not parse.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct KeyChord(pub String);
@@ -186,5 +187,10 @@ pub struct KeyChord(pub String);
 impl KeyChord {
     pub fn new(s: &str) -> Self {
         KeyChord(s.to_string())
+    }
+
+    /// The key strokes this chord sends ([`crate::chord::parse_chord`]).
+    pub fn parse(&self) -> Result<Vec<mp_core::KeyStroke>, crate::chord::ChordError> {
+        crate::chord::parse_chord(&self.0)
     }
 }

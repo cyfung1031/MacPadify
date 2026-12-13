@@ -1,6 +1,7 @@
 //! Gesture → output. Bindings, app rules, key chords, transfer curves.
 
-pub mod keys;
+/// The chord grammar lives in mp-config, so settings validation can check chords too.
+pub use mp_config::chord as keys;
 pub mod mapper;
 pub mod transfer;
 
