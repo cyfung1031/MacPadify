@@ -36,7 +36,8 @@ features = [
     "Win32_UI_WindowsAndMessaging",         # message-only window, hooks, SPI, tray menu
     "Win32_UI_Shell",                       # Shell_NotifyIconW, ShellExecuteExW
     "Win32_UI_HiDpi",                       # GetDpiForMonitor
-    "Win32_Graphics_Gdi",                   # MonitorFromPoint
+    "Win32_Graphics_Gdi",
+    "Win32_Media",                          # timeBeginPeriod / timeEndPeriod (perf.rs)                   # MonitorFromPoint
     "Win32_System_Registry",                # PrecisionTouchPad, Run key
     "Win32_System_Threading",               # mutex, process image name
     "Win32_System_LibraryLoader",           # GetModuleHandleW

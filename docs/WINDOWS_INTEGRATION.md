@@ -120,7 +120,8 @@ value, so restore deletes it). The file is version 2 (`version = 2`, `absent = [
 ## 7. Single instance & activation (`windows/instance.rs`)
 
 Named mutex `Local\MacPadify.Agent.<SID>`, held for the agent's lifetime (the handle lives in
-`App`). A second launch sends `OpenSettings` over the pipe and exits; the agent focuses the open
+`App`). `ERROR_ALREADY_EXISTS`, or `ERROR_ACCESS_DENIED` (the mutex belongs to an
+elevated agent), means another agent runs. A second launch sends `OpenSettings` over the pipe and exits; the agent focuses the open
 settings window (`AgentToUi::Activate`) or starts `macpadify.exe --settings`. If the new instance
 is elevated and the old one is not, it asks the old one to `Quit` (IPC) and takes over
 (reference behaviour, minus process killing). The same take-over is used by `--uninstall`,

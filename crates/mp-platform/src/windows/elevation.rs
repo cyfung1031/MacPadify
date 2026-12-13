@@ -1,18 +1,101 @@
 //! `OpenProcessToken` + `GetTokenInformation(TokenElevation)`;
 //! relaunch: `ShellExecuteExW(lpVerb = "runas")`, ERROR_CANCELLED ⇒ `Error::ElevationCancelled`.
 
-use crate::{Elevation, Result};
+use windows::core::{w, HSTRING, PCWSTR};
+use windows::Win32::Foundation::ERROR_CANCELLED;
+use windows::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW};
+use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
-/// Reports whether the agent or the foreground window runs elevated (UIPI limits).
+use super::token::{is_elevated, os_error};
+use crate::{Elevation, Error, Result};
+
+/// Reports whether the agent runs elevated, and starts an elevated copy of it (UIPI limits).
 pub struct WindowsElevation;
+
+/// Joins arguments into one command line, quoting the ones that need it (the
+/// `CommandLineToArgvW` rules: backslashes are literal unless they precede a quote).
+pub fn command_line(args: &[&str]) -> String {
+    let mut out = String::new();
+    for (i, arg) in args.iter().enumerate() {
+        if i > 0 {
+            out.push(' ');
+        }
+        if !arg.is_empty() && !arg.contains([' ', '\t', '"']) {
+            out.push_str(arg);
+            continue;
+        }
+        out.push('"');
+        let mut backslashes = 0;
+        for c in arg.chars() {
+            match c {
+                '\\' => backslashes += 1,
+                '"' => {
+                    out.extend(std::iter::repeat_n('\\', backslashes * 2 + 1));
+                    out.push('"');
+                    backslashes = 0;
+                }
+                _ => {
+                    out.extend(std::iter::repeat_n('\\', backslashes));
+                    out.push(c);
+                    backslashes = 0;
+                }
+            }
+        }
+        out.extend(std::iter::repeat_n('\\', backslashes * 2));
+        out.push('"');
+    }
+    out
+}
 
 impl Elevation for WindowsElevation {
     fn is_elevated(&self) -> bool {
-        todo!("[P4] token elevation query")
+        is_elevated()
     }
 
     fn relaunch_elevated(&self, args: &[&str]) -> Result<()> {
-        let _ = args;
-        todo!("[P4] ShellExecuteExW runas of current exe")
+        let exe = std::env::current_exe().map_err(|e| Error::Os {
+            api: "current_exe",
+            detail: e.to_string(),
+        })?;
+        let file = HSTRING::from(exe.as_os_str());
+        let params = HSTRING::from(command_line(args));
+        let mut info = SHELLEXECUTEINFOW {
+            cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+            // The agent exits soon after; NOASYNC finishes the launch before returning.
+            fMask: SEE_MASK_NOASYNC,
+            lpVerb: w!("runas"),
+            lpFile: PCWSTR(file.as_ptr()),
+            lpParameters: PCWSTR(params.as_ptr()),
+            nShow: SW_SHOWNORMAL.0,
+            ..Default::default()
+        };
+        // SAFETY: `info` is a SHELLEXECUTEINFOW with cbSize set, and its strings are owned
+        // locals that outlive the call.
+        match unsafe { ShellExecuteExW(&mut info) } {
+            Ok(()) => Ok(()),
+            Err(e) if e.code() == ERROR_CANCELLED.to_hresult() => Err(Error::ElevationCancelled),
+            Err(e) => Err(os_error("ShellExecuteExW", &e)),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn arguments_are_quoted_only_when_needed() {
+        assert_eq!(
+            command_line(&["--apply-elevation=on"]),
+            "--apply-elevation=on"
+        );
+        assert_eq!(command_line(&["a b", "c"]), "\"a b\" c");
+        assert_eq!(command_line(&[""]), "\"\"");
+        assert_eq!(command_line(&["say \"hi\""]), "\"say \\\"hi\\\"\"");
+        assert_eq!(
+            command_line(&["C:\\dir with space\\"]),
+            "\"C:\\dir with space\\\\\""
+        );
+        assert_eq!(command_line(&["C:\\plain\\path"]), "C:\\plain\\path");
     }
 }
