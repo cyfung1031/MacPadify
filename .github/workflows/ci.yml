@@ -136,10 +136,32 @@ jobs:
       - run: cargo test --workspace --locked
       - run: cargo build --release --locked -p macpadify
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload
         with:
           name: macpadify-windows-x64
           path: target/release/macpadify.exe
           if-no-files-found: error
+      # Shows the download link on the run's Summary page. The artifact link needs a GitHub login.
+      - name: Job summary
+        shell: bash
+        env:
+          ARTIFACT_URL: ${{ steps.upload.outputs.artifact-url }}
+          ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
+        run: |
+          exe=target/release/macpadify.exe
+          sha="$(sha256sum "$exe" | cut -d' ' -f1)"
+          size="$(wc -c < "$exe" | tr -d ' ')"
+          {
+            echo "## Windows x64 build"
+            echo ""
+            echo "**Download:** [macpadify-windows-x64]($ARTIFACT_URL) (artifact ID \`$ARTIFACT_ID\`)"
+            echo ""
+            echo "| File | Size | SHA-256 |"
+            echo "| --- | --- | --- |"
+            echo "| macpadify.exe | $size bytes | \`$sha\` |"
+            echo ""
+            echo "Commit: \`$GITHUB_SHA\`"
+          } >> "$GITHUB_STEP_SUMMARY"
 
   msrv:
     name: Minimum supported Rust version (1.95)
