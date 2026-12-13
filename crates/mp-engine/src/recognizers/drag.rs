@@ -2,8 +2,13 @@
 //! Background: references/threefingerdragonwindows.md §4, references/libinput-three-finger-drag.md.
 //!
 //! Decisions where the spec is open or ambiguous:
-//! - "Gesture origin had 3 fingers" means `session_max_count == 3`. If the origin is 3 and the
-//!   count later differs from 3, or the origin exceeds 3, the touch is `Failed` until all fingers lift.
+//! - "Gesture origin had 3 fingers" means `session_max_count == 3` while arming. If the origin is 3
+//!   and the count later differs from 3, or the origin exceeds 3, the touch is `Failed` until all
+//!   fingers lift.
+//! - Once the drag has begun, the origin is the drag's own: `DragOrigin` records the thumbs touching
+//!   at `Begin`, and `drag_count` ignores those thumbs for the rest of the touch. A resting thumb
+//!   promoted after `Begin` (GESTURE_ENGINE.md §3) therefore does not end or degrade the drag. A
+//!   contact that was not present at `Begin` counts like any finger (§4.1).
 //! - Arming travel is the longest per-finger *net* displacement from the position each finger had
 //!   when arming began (its anchor). Net displacement is frame-rate independent and bounded for
 //!   zero-mean sensor noise, so resting jitter cannot start a drag. Anchors are reset when the
@@ -14,14 +19,16 @@
 //!   accumulate a start, while a deliberate start does, whenever it happens.
 //! - Thumbs are not fingers. A resting thumb neither changes the origin nor blocks arming or
 //!   dragging, and its motion never moves the cursor (`TouchState::fingers`).
-//! - A 4th finger during `Dragging` enters `Releasing` like any other origin≠3 case (spec §4.1),
-//!   not an immediate end. `accepts_count` is true while the drag owns the touch, so the arbiter
-//!   hands every count to this state machine. `Releasing` cannot resume because the origin stays above 3.
+//! - A 4th finger during `Dragging` (a drag count of 4, see above) enters `Releasing`, as any other
+//!   peak≠3 case (spec §4.1), not an immediate end. `accepts_count` is true while the drag owns the
+//!   touch, so the arbiter hands every count to this state machine. `Releasing` cannot resume because
+//!   the peak stays above 3.
 //! - `drag_release_delay == 0` ends the drag on the frame that leaves `Dragging`; no `Releasing` state.
 //! - While `Dragging`, every settled frame emits a `Change`, including zero-delta frames. The mapper's
 //!   `smoothing_frames` window counts frames (reference `CursorAveraging`), so suppressing still frames
 //!   would hold pending motion until the next move. Frames dropped by the jump filter, id changes or
-//!   non-finite deltas emit nothing.
+//!   non-finite deltas emit nothing. The frame a resting thumb is promoted is not an id change for the
+//!   drag: it still emits its `Change`.
 //! - Arming ignores discontinuities: a frame in which any finger moved more than `drag_max_jump_mm`
 //!   (when non-zero) re-anchors with zero travel instead of counting toward `drag_start_mm`.
 //! - A release ends stamped at its deadline, whether a tick or a later frame observes it.
@@ -35,7 +42,8 @@
 //! Allocation: none. `Proposal` carries an inline `EventBuf`, so emitting an event does not
 //! allocate.
 
-use mp_core::{Micros, Vec2};
+use arrayvec::ArrayVec;
+use mp_core::{Micros, Vec2, MAX_CONTACTS};
 
 use super::{Proposal, Recognizer, RecognizerId};
 use crate::config::EngineConfig;
@@ -117,8 +125,8 @@ impl ArmHistory {
     fn travel(&self, now: &[Vec2; 3]) -> f32 {
         let mut best = 0.0_f32;
         for a in &self.samples[..self.len] {
-            for k in 0..3 {
-                let d = (now[k] - a.pos[k]).length();
+            for (n, p) in now.iter().zip(a.pos.iter()) {
+                let d = (*n - *p).length();
                 if d.is_finite() && d > best {
                     best = d;
                 }
@@ -167,19 +175,75 @@ pub enum DragState {
     Failed,
 }
 
+/// What the drag started from, recorded at `Begin` (GESTURE_ENGINE.md §3, §4.1).
+#[derive(Debug, Default)]
+struct DragOrigin {
+    /// Thumbs touching at `Begin`. A resting thumb is not one of the three fingers the drag began
+    /// with, so it does not count toward the drag even if the tracker promotes it later (§3). A
+    /// contact that was not present at `Begin` always counts. Identity is per contact lifetime, not
+    /// per id: HID contact ids are reused, so an entry is dropped as soon as its thumb lifts (see
+    /// `ThreeFingerDragRecognizer::track`), and a later contact with the same id counts.
+    thumbs: ArrayVec<u32, MAX_CONTACTS>,
+    /// Largest drag finger count (`drag_count`) since the touch began. Starts at 3, the origin.
+    peak: u8,
+}
+
+impl DragOrigin {
+    /// The origin of a drag that begins with three settled fingers (`s.count` is 3 there).
+    fn at_begin(s: &TouchState) -> Self {
+        let mut thumbs = ArrayVec::new();
+        thumbs.extend(
+            s.touching()
+                .filter(|c| c.class == ContactClass::Thumb)
+                .map(|c| c.id)
+                .take(MAX_CONTACTS),
+        );
+        DragOrigin {
+            thumbs,
+            peak: s.count,
+        }
+    }
+}
+
 pub struct ThreeFingerDragRecognizer {
     state: DragState,
+    origin: DragOrigin,
 }
 
 impl ThreeFingerDragRecognizer {
     pub fn new() -> Self {
         ThreeFingerDragRecognizer {
             state: DragState::Idle,
+            origin: DragOrigin::default(),
         }
     }
 
     pub fn state(&self) -> DragState {
         self.state
+    }
+
+    /// Fingers the drag counts: touching fingers, except thumbs that rested at `Begin`.
+    fn drag_count(&self, s: &TouchState) -> u8 {
+        let n = s
+            .fingers()
+            .filter(|c| !self.origin.thumbs.contains(&c.id))
+            .count();
+        u8::try_from(n).unwrap_or(u8::MAX)
+    }
+
+    /// Counts this frame toward the origin's peak and returns the drag count. A new touch
+    /// (`TouchState::new_touch`) starts a new origin, as the tracker's session does. A recorded
+    /// thumb that is no longer touching is forgotten first, so its id can come back as a finger.
+    fn track(&mut self, s: &TouchState) -> u8 {
+        if s.new_touch {
+            self.origin = DragOrigin::default();
+        }
+        self.origin
+            .thumbs
+            .retain(|id| s.touching().any(|c| c.id == *id));
+        let n = self.drag_count(s);
+        self.origin.peak = self.origin.peak.max(n);
+        n
     }
 
     fn event(t: Micros, phase: Phase, delta: Vec2) -> GestureEvent {
@@ -204,7 +268,10 @@ impl ThreeFingerDragRecognizer {
     /// One frame of an active drag: emit the longest settled delta as `Change`.
     fn drag_step(&mut self, s: &TouchState, cfg: &EngineConfig) -> Proposal {
         self.state = DragState::Dragging;
-        if s.ids_changed {
+        // A promotion sets `ids_changed`, but the promoted thumb moves with the hand, so its delta
+        // is real motion and the frame still emits its `Change`. Other changes of the finger set
+        // are skipped as before.
+        if s.ids_changed && !s.thumb_promoted {
             return Proposal::Continue(EventBuf::new());
         }
         let d = s.longest_settled_delta();
@@ -274,6 +341,7 @@ impl ThreeFingerDragRecognizer {
         };
         if travel >= cfg.drag_start_mm && hand_moved {
             self.state = DragState::Dragging;
+            self.origin = DragOrigin::at_begin(s);
             return Proposal::Begin(EventBuf::one(Self::event(s.t, Phase::Begin, Vec2::ZERO)));
         }
         self.state = DragState::Arming {
@@ -290,7 +358,7 @@ impl ThreeFingerDragRecognizer {
             self.state = DragState::Idle;
             return Proposal::End(EventBuf::one(Self::event(deadline, Phase::End, Vec2::ZERO)));
         }
-        if s.session_max_count == 3 && s.count == 3 {
+        if self.track(s) == 3 && self.origin.peak == 3 {
             return self.drag_step(s, cfg);
         }
         Proposal::Continue(EventBuf::new())
@@ -380,23 +448,25 @@ impl Recognizer for ThreeFingerDragRecognizer {
         ) || n <= 3
     }
 
-    /// Transitions (`s.count` = touching fingers, `s.session_max_count` = origin):
+    /// Transitions (`s.count` = touching fingers, `s.session_max_count` = origin while arming;
+    /// once dragging, `drag_count` and the peak of the drag's origin, see `DragOrigin`):
     /// - `Idle`/`Arming`/`Failed`: 0 fingers → `Idle`. Origin >3, or origin 3 with count ≠ 3 → `Failed`
     ///   (until all lift). Count ≠ 3, or any finger unsettled → `Idle`, `Possible`.
     ///   Three settled fingers: `Arming` tracks the longest net displacement from the anchors taken
     ///   when the window opened. At `drag_start_mm`, before the window ends → `Dragging`, `Begin` (zero
     ///   delta, no move during arming). An expired window re-anchors and reopens (`ARM_WINDOW`).
-    /// - `Dragging`: origin 3 and count 3, or count 2 with `drag_continue_with_two` → `Continue`
-    ///   with `Change` carrying the longest settled delta. Skipped (empty `Continue`) when ids changed,
-    ///   when the delta exceeds `drag_max_jump_mm` (if non-zero), or when it is not finite.
+    /// - `Dragging`: origin peak 3 and drag count 3, or count 2 with `drag_continue_with_two` → `Continue`
+    ///   with `Change` carrying the longest settled delta. Skipped (empty `Continue`) when ids changed
+    ///   (a promotion excepted), when the delta exceeds `drag_max_jump_mm` (if non-zero), or when it is not finite.
     ///   Otherwise → `begin_release` (`Releasing` with deadline `t + release_delay`, or `End` if the delay is 0).
-    /// - `Releasing`: `t >= deadline` → `End`. Origin 3 and count 3 → `Dragging` (no `Begin`). Otherwise `Continue` (empty).
+    /// - `Releasing`: `t >= deadline` → `End`. Origin peak 3 and drag count 3 → `Dragging` (no `Begin`). Otherwise `Continue` (empty).
     fn update(&mut self, s: &TouchState, cfg: &EngineConfig) -> Proposal {
         match self.state {
             DragState::Releasing { deadline } => self.releasing_step(s, cfg, deadline),
             DragState::Dragging => {
-                let keeps = s.session_max_count == 3
-                    && (s.count == 3 || (s.count == 2 && cfg.drag_continue_with_two));
+                let n = self.track(s);
+                let keeps =
+                    self.origin.peak == 3 && (n == 3 || (n == 2 && cfg.drag_continue_with_two));
                 if keeps {
                     self.drag_step(s, cfg)
                 } else {
@@ -427,6 +497,7 @@ impl Recognizer for ThreeFingerDragRecognizer {
 
     fn reset(&mut self) {
         self.state = DragState::Idle;
+        self.origin = DragOrigin::default();
     }
 
     /// Stuck-button guard: `Dragging` and `Releasing` hold the button and emit `Cancel`.
@@ -448,7 +519,9 @@ impl Recognizer for ThreeFingerDragRecognizer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tracker::TrackedContact;
+    use crate::tracker::{ContactTracker, TrackedContact};
+    use crate::Engine;
+    use mp_core::{Contact, ContactPhase, DeviceId, Frame};
 
     fn cfg() -> EngineConfig {
         EngineConfig::compile(
@@ -1885,5 +1958,207 @@ mod tests {
             Proposal::End(e) => assert_eq!(e[0].t, deadline),
             other => panic!("expected End, got {other:?}"),
         }
+    }
+
+    // --- Whole engine: a resting thumb promoted after Begin (GESTURE_ENGINE.md §3, §4.1) ---
+
+    /// Frames are 8 ms apart; the hand lifts at this time.
+    const FRAME_MS: u64 = 8;
+    const HAND_LIFT_MS: u64 = 488;
+
+    /// One report at `ms` with the listed contacts.
+    fn report(ms: u64, contacts: &[(u32, Vec2, ContactPhase)]) -> Frame {
+        Frame {
+            device: DeviceId(1),
+            t: at(ms),
+            contacts: contacts
+                .iter()
+                .map(|&(id, pos, phase)| Contact {
+                    id,
+                    pos,
+                    phase,
+                    confidence: true,
+                    size: None,
+                })
+                .collect(),
+            button: false,
+        }
+    }
+
+    /// Three fingers land at (20,30), (35,30), (50,30) and a thumb (id 3) at (40,60), in one
+    /// report. The fingers move 0.4 mm per frame along x. The thumb moves with them from
+    /// `thumb_from_ms` on, or stays put for `None`. `extra` lands a fourth finger (id 4) still at
+    /// `pos` at `ms`. Every contact lifts at `HAND_LIFT_MS`.
+    fn resting_thumb_hand(thumb_from_ms: Option<u64>, extra: Option<(u64, Vec2)>) -> Vec<Frame> {
+        let mut frames = vec![report(
+            0,
+            &[
+                (0, Vec2::new(20.0, 30.0), ContactPhase::Down),
+                (1, Vec2::new(35.0, 30.0), ContactPhase::Down),
+                (2, Vec2::new(50.0, 30.0), ContactPhase::Down),
+                (3, Vec2::new(40.0, 60.0), ContactPhase::Down),
+            ],
+        )];
+        for ms in (FRAME_MS..=HAND_LIFT_MS).step_by(FRAME_MS as usize) {
+            let fingers = 0.4 * (ms / FRAME_MS) as f32;
+            let thumb = match thumb_from_ms {
+                Some(from) if ms >= from => 0.4 * ((ms - from) / FRAME_MS + 1) as f32,
+                _ => 0.0,
+            };
+            let phase = if ms == HAND_LIFT_MS {
+                ContactPhase::Up
+            } else {
+                ContactPhase::Move
+            };
+            let mut contacts = vec![
+                (0, Vec2::new(20.0 + fingers, 30.0), phase),
+                (1, Vec2::new(35.0 + fingers, 30.0), phase),
+                (2, Vec2::new(50.0 + fingers, 30.0), phase),
+                (3, Vec2::new(40.0 + thumb, 60.0), phase),
+            ];
+            if let Some((at_ms, pos)) = extra {
+                if ms == at_ms {
+                    contacts.push((4, pos, ContactPhase::Down));
+                } else if ms > at_ms {
+                    contacts.push((4, pos, phase));
+                }
+            }
+            frames.push(report(ms, &contacts));
+        }
+        frames
+    }
+
+    /// Runs frames through a whole `Engine` (tracker, recognizers, arbiter), delivers every
+    /// deadline it asks for, and returns the events.
+    fn run_engine(frames: &[Frame]) -> Vec<GestureEvent> {
+        let mut engine = Engine::new(cfg());
+        let mut out = Vec::new();
+        for f in frames {
+            engine.on_frame(f, &mut out);
+        }
+        while let Some(d) = engine.next_deadline() {
+            engine.on_tick(d, &mut out);
+        }
+        out
+    }
+
+    /// Did the tracker promote a resting thumb on any of these frames?
+    fn promotes_a_thumb(frames: &[Frame]) -> bool {
+        let cfg = cfg();
+        let mut tracker = ContactTracker::new();
+        frames
+            .iter()
+            .any(|f| tracker.update(f, &cfg).thumb_promoted)
+    }
+
+    /// The drag is one `Begin`, then a `Change` on every frame before `stop_ms` (the lift, or the
+    /// frame a fourth finger lands), then one `End` at the release deadline. Returns the Begin
+    /// time in ms.
+    fn assert_one_continuous_drag(events: &[GestureEvent], stop_ms: u64) -> u64 {
+        let begin = events[0].t.0 / 1000;
+        assert_eq!(events[0].t, at(begin), "Begin is on a frame");
+        let changes = (stop_ms - begin) / FRAME_MS - 1;
+        let mut want = vec![Phase::Begin];
+        want.extend(std::iter::repeat_n(Phase::Change, changes as usize));
+        want.push(Phase::End);
+        let phases: Vec<Phase> = events.iter().map(|e| e.phase).collect();
+        assert_eq!(
+            phases, want,
+            "drag from {begin} ms, stopping at {stop_ms} ms"
+        );
+        assert_eq!(
+            events.last().unwrap().t,
+            Micros(at(stop_ms).0 + cfg().drag_release_delay.0),
+            "End stamped at the release deadline"
+        );
+        begin
+    }
+
+    #[test]
+    fn resting_thumb_promoted_after_begin_keeps_the_drag_to_lift() {
+        // Fingers and a thumb land together. The fingers begin the drag while the thumb rests. The
+        // thumb then moves with the hand and is promoted. The drag must go on: a Change on every
+        // frame, one End at the deadline after the lift.
+        let frames = resting_thumb_hand(Some(160), None);
+        assert!(promotes_a_thumb(&frames), "the scenario promotes the thumb");
+        let events = run_engine(&frames);
+        let begin = assert_one_continuous_drag(&events, HAND_LIFT_MS);
+        assert!(
+            begin < 160,
+            "Begin comes while the thumb still rests: {begin} ms"
+        );
+    }
+
+    #[test]
+    fn still_resting_thumb_gives_the_same_continuous_drag() {
+        let events = run_engine(&resting_thumb_hand(None, None));
+        assert_one_continuous_drag(&events, HAND_LIFT_MS);
+    }
+
+    #[test]
+    fn fourth_finger_landing_mid_drag_still_releases_after_a_thumb_promotion() {
+        // The thumb is promoted (it moved with the hand), then a real fourth finger lands at
+        // 240 ms. It is not one of the fingers the drag began with, so the drag enters Releasing
+        // there: no Change after the landing, and the End at the deadline.
+        let frames = resting_thumb_hand(Some(160), Some((240, Vec2::new(80.0, 20.0))));
+        assert!(promotes_a_thumb(&frames));
+        let events = run_engine(&frames);
+        assert_one_continuous_drag(&events, 240);
+    }
+
+    #[test]
+    fn thumb_promoted_before_begin_still_keeps_the_touch_from_dragging() {
+        // The thumb moves with the fingers from the first frame, so it is promoted before the
+        // drag could begin. Four fingers is not a three-finger drag (origin 4), as before.
+        let frames = resting_thumb_hand(Some(0), None);
+        assert!(promotes_a_thumb(&frames));
+        let events = run_engine(&frames);
+        assert!(
+            events
+                .iter()
+                .all(|e| !matches!(e.kind, GestureKind::Drag { .. })),
+            "no drag events: {:?}",
+            events.iter().map(|e| e.phase).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn thumb_lifts_and_its_id_is_reused_by_a_fourth_finger() {
+        // The resting thumb (id 3) lifts at 296 ms. At 400 ms a real fourth finger lands with the
+        // same id: HID contact ids are reused, so the drag must not treat it as the old thumb.
+        let mut frames = vec![report(
+            0,
+            &[
+                (0, Vec2::new(20.0, 30.0), ContactPhase::Down),
+                (1, Vec2::new(35.0, 30.0), ContactPhase::Down),
+                (2, Vec2::new(50.0, 30.0), ContactPhase::Down),
+                (3, Vec2::new(40.0, 60.0), ContactPhase::Down),
+            ],
+        )];
+        for ms in (FRAME_MS..=HAND_LIFT_MS).step_by(FRAME_MS as usize) {
+            let fingers = 0.4 * (ms / FRAME_MS) as f32;
+            let phase = if ms == HAND_LIFT_MS {
+                ContactPhase::Up
+            } else {
+                ContactPhase::Move
+            };
+            let mut contacts = vec![
+                (0, Vec2::new(20.0 + fingers, 30.0), phase),
+                (1, Vec2::new(35.0 + fingers, 30.0), phase),
+                (2, Vec2::new(50.0 + fingers, 30.0), phase),
+            ];
+            if ms < 296 {
+                contacts.push((3, Vec2::new(40.0, 60.0), ContactPhase::Move));
+            } else if ms == 296 {
+                contacts.push((3, Vec2::new(40.0, 60.0), ContactPhase::Up));
+            } else if ms == 400 {
+                contacts.push((3, Vec2::new(80.0, 20.0), ContactPhase::Down));
+            } else if ms > 400 {
+                contacts.push((3, Vec2::new(80.0, 20.0), phase));
+            }
+            frames.push(report(ms, &contacts));
+        }
+        let events = run_engine(&frames);
+        assert_one_continuous_drag(&events, 400);
     }
 }

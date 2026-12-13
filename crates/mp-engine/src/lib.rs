@@ -3,6 +3,7 @@
 pub mod arbiter;
 pub mod config;
 pub mod event;
+pub mod pipeline;
 pub mod recognizers;
 pub mod testkit;
 pub mod tracker;
@@ -11,6 +12,7 @@ pub use config::EngineConfig;
 pub use event::{
     ClickKind, EventBuf, GestureEvent, GestureKind, Phase, RotateDir, MAX_EVENTS_PER_CALL,
 };
+pub use pipeline::{DeadlineLimit, DevicePipeline, MAX_DUE_STEPS};
 
 use std::borrow::Cow;
 
@@ -127,6 +129,57 @@ mod tests {
         assert_eq!(
             out[0].t, late,
             "stamped at the engine clock, not the stale frame time"
+        );
+    }
+
+    /// Review E-02: a frame 100 us after the previous one must not turn sub-mm jitter into a
+    /// pinch-thumb latch on the lowest finger. The three-finger drag still begins.
+    #[test]
+    fn sub_floor_frame_does_not_stop_a_three_finger_drag() {
+        let mut e = Engine::new(EngineConfig::compile(
+            &Settings::default(),
+            &DeviceInfo::mock(),
+        ));
+        let frames = Script::new()
+            .down(&[
+                Vec2::new(30.0, 50.0),
+                Vec2::new(45.0, 45.0),
+                Vec2::new(60.0, 45.0),
+            ])
+            .hold_ms(48)
+            .move_all(Vec2::new(1.2, 0.0), 24)
+            .frames();
+        // One report 100 us after the last: the lowest finger steps back by 0.02 mm.
+        let last = frames.last().expect("script has frames").clone();
+        let mut odd = last.clone();
+        odd.t = last.t + Micros(100);
+        odd.contacts[0].pos.x -= 0.02;
+        let mut frames = frames;
+        frames.push(odd);
+        // The hand then keeps moving together, 0.1 mm per 8 ms, until the drag arms.
+        for _ in 0..30 {
+            let prev = frames.last().expect("pushed above").clone();
+            let mut next = prev.clone();
+            next.t = prev.t + Micros::from_ms(8);
+            for c in &mut next.contacts {
+                c.pos.x += 0.1;
+            }
+            frames.push(next);
+        }
+        let mut out = Vec::new();
+        for f in &frames {
+            e.on_frame(f, &mut out);
+        }
+        assert!(
+            out.iter().any(|ev| matches!(
+                ev,
+                GestureEvent {
+                    kind: GestureKind::Drag { .. },
+                    phase: Phase::Begin,
+                    ..
+                }
+            )),
+            "{out:?}"
         );
     }
 }

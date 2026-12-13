@@ -1,0 +1,69 @@
+name: Bug report
+description: Report something that does not work as the docs describe
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not post security vulnerabilities here. Report them privately as described in SECURITY.md.
+  - type: input
+    id: windows-version
+    attributes:
+      label: Windows version
+      description: "For example Windows 11 24H2 (build 26100), from `winver`. Also say whether you use x64 or ARM64."
+    validations:
+      required: true
+  - type: input
+    id: touchpad
+    attributes:
+      label: Touchpad model
+      description: "Laptop make and model, and the touchpad model if you know it."
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: MacPadify version or commit
+      description: "The version you ran (for example 0.1.0), or the commit hash if you built it yourself."
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: "What you did, in order. Mention the gesture, the app, and anything else that was touching the pad."
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behaviour
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behaviour
+    validations:
+      required: true
+  - type: checkboxes
+    id: elevation
+    attributes:
+      label: Elevation
+      description: "Tick if the problem involves an administrator window, such as Task Manager."
+      options:
+        - label: "The problem involves an elevated window, and 'Work with administrator apps' is on."
+          required: false
+  - type: textarea
+    id: settings
+    attributes:
+      label: settings.toml (if relevant)
+      description: "Found in the MacPadifyData folder next to macpadify.exe, or in %APPDATA%\\MacPadify. Remove anything personal, such as application paths, before you paste it."
+      render: toml
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: "Paste the relevant part of logs/agent.log, from the same folder as settings.toml. Logs can contain file paths, so check them before you post."
+      render: text

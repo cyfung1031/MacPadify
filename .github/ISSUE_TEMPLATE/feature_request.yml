@@ -1,0 +1,29 @@
+name: Feature request
+description: Suggest a gesture, a setting or a behaviour
+title: "[Feature] "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: "What you are trying to do, and why the current behaviour gets in the way."
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behaviour
+      description: "What MacPadify should do. For a setting, say what it controls and a sensible default."
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: macOS behaviour being matched
+      description: "If this copies a macOS gesture or setting, say which one. Leave blank otherwise."
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: "Other ways to get the same result, such as Windows settings or other tools."

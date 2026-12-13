@@ -204,9 +204,35 @@ impl EngineThread {
             .min()
     }
 
+    /// Drops device `id`'s pipeline and releases whatever it held. Its engine is reset, which
+    /// emits `Cancel` for an active gesture, and the mapper releases the button on that. If the
+    /// device owned continuous output, ownership is cleared and everything is released even when
+    /// no `Cancel` arrived, so a dropped owner never leaves the primary button down.
+    fn teardown_device(&mut self, id: DeviceId) {
+        if let Some(mut p) = self.devices.remove(&id) {
+            let mut events = Vec::new();
+            p.engine.reset(mp_platform::now(), &mut events);
+            self.dispatch(id, &events);
+        }
+        if self.continuous.owner() == Some(id) {
+            // The engine's Cancel should have ended it; never leave a lost device's button held.
+            self.continuous.clear();
+            let cmds = self.mapper.release_all();
+            let _ = self.output.send(cmds);
+        }
+    }
+
     fn on_input(&mut self, ev: InputEvent) {
         match ev {
             InputEvent::DeviceAdded(info) => {
+                // WM_INPUT_DEVICE_CHANGE can repeat an arrival, even mid-gesture. An identical
+                // repeat changes nothing, so the live pipeline and any gesture it owns carry on.
+                // A changed one (layout, caps) replaces the pipeline, after the old one is torn
+                // down exactly as on removal.
+                if self.infos.contains(&info) {
+                    return;
+                }
+                self.teardown_device(info.id);
                 let cfg = EngineConfig::compile(&self.settings, &info);
                 self.devices.insert(
                     info.id,
@@ -220,18 +246,7 @@ impl EngineThread {
                 let _ = self.agent.send(AgentMsg::Devices(self.infos.clone()));
             }
             InputEvent::DeviceRemoved(id) => {
-                if let Some(mut p) = self.devices.remove(&id) {
-                    let mut events = Vec::new();
-                    p.engine.reset(mp_platform::now(), &mut events);
-                    self.dispatch(id, &events);
-                }
-                if self.continuous.owner() == Some(id) {
-                    // The engine's Cancel should have ended it; never leave a lost device's
-                    // button held.
-                    self.continuous.clear();
-                    let cmds = self.mapper.release_all();
-                    let _ = self.output.send(cmds);
-                }
+                self.teardown_device(id);
                 self.infos.retain(|d| d.id != id);
                 let _ = self.agent.send(AgentMsg::Devices(self.infos.clone()));
             }
@@ -650,5 +665,176 @@ mod tests {
             now += 8 * MS;
         }
         assert!(buttons(&rx).is_empty(), "no press inside the new settle");
+    }
+
+    /// `device(id)` re-announced with a different layout (axis extent), as a changed descriptor
+    /// would report it.
+    fn relaid(id: u64) -> DeviceInfo {
+        let mut info = device(id);
+        info.x.extent_mm = 90.0;
+        info
+    }
+
+    /// Ticks past the release delay, so a lift's drag end has fired.
+    fn settle(t: &mut EngineThread, now: u64) {
+        t.on_tick(Micros(now + 2_000 * MS));
+    }
+
+    /// An identical re-announce mid-drag (WM_INPUT_DEVICE_CHANGE can repeat an arrival) changes
+    /// nothing: the drag carries on and ends once, at the lift.
+    #[test]
+    fn identical_device_added_mid_drag_keeps_the_drag() {
+        let (mut t, rx) = thread(linear_drag());
+        t.on_input(InputEvent::DeviceAdded(device(1)));
+        let (mut now, mut x) = start_drag(&mut t, 1, 1_000 * MS, 10);
+        assert_eq!(buttons(&rx), vec![true]);
+
+        t.on_input(InputEvent::DeviceAdded(device(1)));
+        assert!(rx.try_iter().next().is_none(), "a repeat emits nothing");
+
+        for _ in 0..5 {
+            x += 10;
+            t.on_input(hand(1, now, x, false));
+            now += 8 * MS;
+        }
+        assert!(moves(&rx) > 0, "the drag still moves the pointer");
+        t.on_input(hand(1, now, x, true));
+        settle(&mut t, now);
+        assert_eq!(
+            buttons(&rx),
+            vec![false],
+            "released exactly once, at the lift"
+        );
+    }
+
+    /// A re-announce with changed info takes effect: the replaced drag is cancelled and its button
+    /// released at once, the new layout is installed, and the lift later releases nothing again.
+    #[test]
+    fn changed_device_added_mid_drag_releases_once_and_takes_effect() {
+        let (mut t, rx) = thread(linear_drag());
+        t.on_input(InputEvent::DeviceAdded(device(1)));
+        let (now, x) = start_drag(&mut t, 1, 1_000 * MS, 10);
+        assert_eq!(buttons(&rx), vec![true]);
+
+        t.on_input(InputEvent::DeviceAdded(relaid(1)));
+        assert_eq!(
+            buttons(&rx),
+            vec![false],
+            "the replaced drag is released at once"
+        );
+        assert_eq!(t.continuous.owner(), None);
+        assert_eq!(t.devices[&DeviceId(1)].assembler.device().x.extent_mm, 90.0);
+        assert_eq!(
+            t.infos.iter().filter(|d| d.id == DeviceId(1)).count(),
+            1,
+            "the device table holds one entry per id"
+        );
+
+        t.on_input(hand(1, now, x, true));
+        settle(&mut t, now);
+        assert!(buttons(&rx).is_empty(), "no second release at the lift");
+    }
+
+    /// A re-announce of a device that does not own the pointer leaves the owner's drag alone:
+    /// nothing is emitted, ownership stays put, and the owner still ends once.
+    #[test]
+    fn re_add_of_a_non_owning_device_leaves_the_owners_drag_alone() {
+        let (mut t, rx) = thread(linear_drag());
+        t.on_input(InputEvent::DeviceAdded(device(1)));
+        t.on_input(InputEvent::DeviceAdded(device(2)));
+        let (mut now, mut a_x) = start_drag(&mut t, 1, 1_000 * MS, 10);
+        assert_eq!(buttons(&rx), vec![true]);
+
+        // Device 2 drags as well; its gesture is dropped while device 1 owns the pointer.
+        let mut b_x = 200;
+        for i in 0..30 {
+            if i >= 13 {
+                b_x += 10;
+            }
+            a_x += 10;
+            t.on_input(hand(1, now, a_x, false));
+            t.on_input(hand(2, now + MS, b_x, false));
+            now += 8 * MS;
+            t.on_tick(Micros(now));
+        }
+        rx.try_iter().for_each(drop);
+        assert_eq!(t.continuous.owner(), Some(DeviceId(1)));
+
+        t.on_input(InputEvent::DeviceAdded(relaid(2)));
+        let out: Vec<OutputCommand> = rx.try_iter().flatten().collect();
+        assert!(
+            out.is_empty(),
+            "device 2's re-add must not touch output: {out:?}"
+        );
+        assert_eq!(t.continuous.owner(), Some(DeviceId(1)));
+
+        for _ in 0..5 {
+            a_x += 10;
+            t.on_input(hand(1, now, a_x, false));
+            now += 8 * MS;
+        }
+        assert!(moves(&rx) > 0, "device 1 still moves the pointer");
+        t.on_input(hand(1, now, a_x, true));
+        settle(&mut t, now);
+        assert_eq!(buttons(&rx), vec![false], "device 1 releases exactly once");
+    }
+
+    /// A re-announce with no gesture in progress emits nothing, identical or changed.
+    #[test]
+    fn re_add_with_no_gesture_emits_nothing() {
+        let (mut t, rx) = thread(linear_drag());
+        t.on_input(InputEvent::DeviceAdded(device(1)));
+        for i in 0..5 {
+            t.on_input(hand(1, 1_000 * MS + i * 8 * MS, 200, false));
+        }
+        t.on_input(InputEvent::DeviceAdded(device(1)));
+        t.on_input(InputEvent::DeviceAdded(relaid(1)));
+        assert!(rx.try_iter().next().is_none(), "no output for a re-add");
+        assert_eq!(t.continuous.owner(), None);
+    }
+
+    /// A panic mid-drag releases the owner's button (`ReleaseAll`) and forgets the owner. The
+    /// rebuilt pipeline then emits nothing when the fingers lift.
+    #[test]
+    fn panic_recovery_releases_the_owners_drag() {
+        let (mut t, rx) = thread(linear_drag());
+        t.on_input(InputEvent::DeviceAdded(device(1)));
+        let (now, x) = start_drag(&mut t, 1, 1_000 * MS, 10);
+        assert_eq!(buttons(&rx), vec![true]);
+
+        t.recover(Box::new("test panic".to_string()));
+        let out: Vec<OutputCommand> = rx.try_iter().flatten().collect();
+        assert_eq!(out, vec![OutputCommand::ReleaseAll]);
+        assert_eq!(t.continuous.owner(), None);
+
+        t.on_input(hand(1, now, x, true));
+        settle(&mut t, now);
+        assert!(buttons(&rx).is_empty(), "nothing is left to release");
+    }
+
+    /// An identical re-announce mid-drag, then the device goes silent (as after a reset that lost
+    /// its contacts). Silence lifts the contacts, and the drag ends exactly once.
+    #[test]
+    fn identical_re_add_then_silence_still_lifts_and_releases_once() {
+        let (mut t, rx) = thread(linear_drag());
+        t.on_input(InputEvent::DeviceAdded(device(1)));
+        let (now, _x) = start_drag(&mut t, 1, 1_000 * MS, 10);
+        assert_eq!(buttons(&rx), vec![true]);
+
+        t.on_input(InputEvent::DeviceAdded(device(1)));
+        assert!(
+            rx.try_iter().next().is_none(),
+            "identical re-add emits nothing"
+        );
+        assert!(
+            t.devices[&DeviceId(1)].assembler.next_deadline().is_some(),
+            "the silence deadline is pending before the tick"
+        );
+
+        settle(&mut t, now);
+        assert_eq!(buttons(&rx), vec![false], "silence lifts and releases once");
+        assert_eq!(t.continuous.owner(), None);
+        assert!(t.devices[&DeviceId(1)].assembler.next_deadline().is_none());
+        assert!(t.devices[&DeviceId(1)].engine.next_deadline().is_none());
     }
 }

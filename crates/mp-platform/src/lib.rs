@@ -8,7 +8,9 @@ use mp_core::{DeviceId, DeviceInfo, OutputCommand, RawReport};
 pub mod ipc;
 pub mod mock;
 pub mod perf;
+// The one module allowed `unsafe` (workspace lint `unsafe_code = "deny"`, ARCHITECTURE §1).
 #[cfg(windows)]
+#[allow(unsafe_code)]
 pub mod windows;
 
 #[derive(Debug, thiserror::Error)]
@@ -110,6 +112,10 @@ pub trait SystemTouchpad: Send {
     fn read(&self, key: SystemTouchpadKey) -> Result<Option<u32>>;
     /// Apply every key in the plan. Returns keys that need sign-out to take effect.
     fn apply(&mut self, plan: &SystemPlan) -> Result<Vec<SystemTouchpadKey>>;
+    /// Delete the value of each key, returning it to "not set". Used for keys that had no value
+    /// before MacPadify first wrote them, by restore and by `apply_plan` when a key leaves the
+    /// plan. It must not write a default instead.
+    fn remove(&mut self, keys: &[SystemTouchpadKey]) -> Result<()>;
 }
 
 // ───────────────────────────── lifecycle ─────────────────────────────
