@@ -70,7 +70,7 @@ Clarified behaviour (implemented in `mp-core/src/assembler.rs`):
 
 ## 3. ContactTracker (`mp-engine/src/tracker.rs`)
 
-Per contact id: `down_at`, `start_pos`, `pos`, `prev_pos`, `velocity` (EMA, α=0.4, mm/ms),
+Per contact id: `down_at`, `start_pos`, `pos`, `prev_pos`, `velocity` (EMA, α=0.4, mm/ms, sampled over ≥ 2.5 ms; see Timing),
 `total_travel`, `class: Finger | Thumb | Palm`, `settled: bool` (down ≥ `finger_settle_ms`).
 
 Classification
@@ -83,7 +83,8 @@ Classification
   jump is not counted as motion.
 - `Thumb`: latched per contact lifetime, never re-decided per frame (no flicker). The state is
   `Open` (counts as a finger), `Thumb{promotable}`, or `Finger` (promoted, permanent).
-  - Resting thumb: the lowest touching contact, inside `thumb_zone_mm` of the bottom edge, with
+  - Resting thumb: the lowest touching contact, on the pad and inside `thumb_zone_mm` of the bottom
+    edge (0 ≤ y ≤ pad height, the bounds `edge.rs` uses; a contact reported below the pad is not in the zone), with
     ≥2 other fingers touching, and `THUMB_MIN_GAP_MM` (10 mm) below the lowest of them. It is
     decided either while the contact is unsettled (it lands with the hand, within
     `finger_settle`), or when the hand lands around it (review SEM-02): every other finger is
@@ -122,6 +123,15 @@ Classification
 Timing and identity
 - `dt` = gap to the previous frame, saturating at zero. A zero or backwards step moves positions
   but leaves velocity unchanged, so a non-monotonic clock cannot produce NaN or infinity.
+- Velocity sampling floor (review E-02). Each velocity sample is the displacement since the last
+  sample divided by the time since it, and it covers at least `VELOCITY_MIN_DT_MS` = 2.5 ms
+  (`SENSOR_JITTER_MM / PINCH_MIN_SPEED` = 0.05 mm ÷ 0.02 mm/ms). Shorter reports still update
+  position and travel every frame, but they do not sample velocity. Their displacement and time
+  accumulate until the floor is reached, and the next sample covers the whole interval. Without the
+  floor, one Scan Time unit (100 µs) of 0.05 mm jitter reads as 0.5 mm/ms, far above the 0.02 mm/ms
+  pinch threshold, and it is latched for the touch (§3 Thumb). Over 2.5 ms the same jitter reads as
+  at most 0.02 mm/ms, the slowest speed the engine acts on. Reports at the usual 8–10 ms cadence are
+  unaffected.
 - A contact missing from a frame without a `Phase::Up` is lifted, as if reported.
 - The first occurrence of a duplicate id in one frame wins. Non-finite or out-of-range positions
   (beyond 1000 mm of the origin) hold the previous position; a new contact with such a position
@@ -243,6 +253,11 @@ only listens to 4 fingers. Taps with 3 fingers still go to `Tap` (look up), beca
 as soon as travel exceeds `tap_max_travel_mm`, which is below `start_distance_mm`.
 Tap travel counts fingers only (review DISC-03): a resting thumb that shifts while three fingers
 tap does not spoil the tap, the same way it does not count toward the finger count.
+
+Custom three-finger swipe bindings (`swipe_*_three`, global or in an app rule) do not make three
+fingers eligible under `dragging.style = three_finger` (`config.rs` `custom_swipe_fingers`). The
+drag owns three-finger motion there, so such a binding is inert until the drag style changes. Named
+three-finger options are moved to four by config resolution (`validate.rs` rule 1).
 
 A resting thumb that is promoted to a finger mid-gesture (§3) changes the finger count by one,
 with every finger already settled, and sets `thumb_promoted` on that frame. `Swipe` then re-anchors at the new count, on the frame of the
