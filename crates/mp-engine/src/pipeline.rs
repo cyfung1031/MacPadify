@@ -4,10 +4,9 @@
 //! Both the assembler (silence lift) and the engine (tap window, cooldown, release delay) have
 //! deadlines. Each must fire at its own time, earliest first, before the input that follows it is
 //! processed; otherwise a late tick moves the engine clock past a lift that was due earlier and the
-//! gesture is misjudged. [`DevicePipeline::run_due`] is that order. mp-replay and the pipeline
-//! tests drive a device through this type, so an offline run sees the events the agent produces.
-//! The agent's engine thread (`mp-agent/src/engine_thread.rs`) keeps its own copy of the same loop
-//! for now and switches to this type in a follow-up.
+//! gesture is misjudged. [`DevicePipeline::run_due`] is that order. The agent's engine thread,
+//! mp-replay and the pipeline tests all drive a device through this type, so an offline run sees
+//! the events the agent produces.
 
 use mp_core::{DeviceInfo, Frame, FrameAssembler, Micros, RawReport, LIFT_SILENCE};
 
