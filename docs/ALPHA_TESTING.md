@@ -1,0 +1,90 @@
+# Alpha testing guide
+
+For people trying a MacPadify test build on a Windows 10 or 11 laptop with a Precision
+Touchpad. Thank you: what you report decides what the first real release can promise.
+
+## What this build does
+
+- **Three-finger drag** (move windows, select text, drag files) is the feature under test.
+- Three- and four-finger swipes and taps, mapped to Windows actions (desktops, Task View).
+- Windows keeps doing the pointer, two-finger scrolling and pinch zoom. MacPadify's own
+  pointer and scroll engines come later; their choices in Settings are shown as unavailable.
+- While it runs, MacPadify turns off the Windows gestures that would clash with it (for example
+  Windows' own three-finger swipes) and puts them back when you quit.
+
+## Before you start
+
+1. Keep a USB or Bluetooth mouse at hand, in case the touchpad stops behaving.
+2. Download the zip for your PC from the pre-release: `windows-x64` (Intel or AMD) or
+   `windows-arm64` (Snapdragon). Check it against the `.sha256` file:
+   `Get-FileHash .\macpadify-*.zip` in PowerShell.
+3. Unzip it into a folder of its own, for example `C:\Tools\MacPadify`. For a fully portable
+   test, create an empty `MacPadifyData` folder next to `macpadify.exe`; settings and logs then
+   stay in that folder instead of `%APPDATA%\MacPadify`.
+4. The exe is not code-signed: Windows SmartScreen warns on the first start. Choose
+   **More info**, then **Run anyway**.
+
+## First run
+
+1. Start `macpadify.exe`. A tray icon appears and the settings window opens.
+2. In **General**, turn **Launch at login** off for the first sessions. Turn it on later to
+   test autostart.
+3. To get a detailed log for a report, set **General → Diagnostics → Log level** to **Debug** (or start it
+   from PowerShell with `$env:MACPADIFY_LOG = "debug"; .\macpadify.exe`; the environment
+   variable wins over the setting).
+
+## If something goes wrong
+
+Use a mouse if needed, then in PowerShell in the MacPadify folder:
+
+```powershell
+.\macpadify.exe --restore-windows   # stop MacPadify and put back Windows' touchpad settings
+.\macpadify.exe --uninstall         # the same, and remove launch at login
+```
+
+- A mouse button that seems stuck: press and release that button on the touchpad or the mouse.
+  Then please report it, with the log.
+- Pause gestures from the tray menu, or with **Ctrl+Alt+Shift+T**.
+- Removing MacPadify: run `--uninstall`, then delete the folder (and
+  `%APPDATA%\MacPadify` if you did not use `MacPadifyData`).
+
+## What to test
+
+Tick what works, and describe what does not. Each item is worth testing with MacPadify freshly
+started and after some use.
+
+**Three-finger drag**
+- [ ] Drag a window by its title bar; release; the window stays where you dropped it.
+- [ ] Select text in a browser and in Notepad.
+- [ ] Drag a file in Explorer to another folder.
+- [ ] Lift all three fingers and put three back down at once: within the release delay
+      (**Dragging → Keep holding after lifting fingers**) the drag continues; after it, the item
+      is dropped.
+- [ ] Drag inside MacPadify's own settings window.
+
+**Gestures**
+- [ ] Three- and four-finger swipes and taps as configured in Settings.
+- [ ] Pointer movement and two-finger scrolling still work normally (Windows does them).
+- [ ] Pinch zoom in a browser still works.
+
+**Safety**
+- [ ] Pause and resume from the tray and the hotkey.
+- [ ] Quit from the tray: Windows' own three-finger gestures come back.
+- [ ] Lock the screen (Win+L) in the middle of a drag; unlock: no button is stuck.
+- [ ] Sleep and wake the laptop; MacPadify keeps working.
+- [ ] Unplug or disable the touchpad (Device Manager) mid-drag, then re-enable it.
+- [ ] Focus an elevated window (Task Manager) during a drag, lift your fingers, then click
+      elsewhere: no button is stuck.
+- [ ] Sign out and back in with **Launch at login** on: MacPadify starts by itself.
+- [ ] **Work with administrator apps** on: dragging works in Task Manager after a restart.
+
+## What to report
+
+Open an issue with:
+
+- Laptop model, touchpad maker if known, and the Windows version (`winver`).
+- The pre-release tag and whether you used x64 or arm64.
+- What you did, what you expected and what happened.
+- The log: `logs\agent.log` (and `agent.1.log`) in `MacPadifyData` or `%APPDATA%\MacPadify`.
+  A crash also leaves its last lines there. MacPadify does not read the keyboard, so logs hold
+  no typed text; they can contain app names, folder paths and settings.

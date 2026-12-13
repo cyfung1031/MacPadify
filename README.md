@@ -21,7 +21,8 @@ Progress per phase: `docs/ROADMAP.md`.
 
 ## Try a test build
 
-Pre-releases are published by the manual `Pre-release` workflow (`.github/workflows/prerelease.yml`)
+Testers: start with `docs/ALPHA_TESTING.md` (setup, recovery commands, checklist, what to
+report). Pre-releases are published by the manual `Pre-release` workflow (`.github/workflows/prerelease.yml`)
 and listed under GitHub Releases as test builds. They are not code-signed. If MacPadify leaves
 Windows' touchpad settings changed, run `macpadify --restore-windows`; `macpadify --uninstall`
 also removes autostart. Set `MACPADIFY_LOG=debug` to get a detailed log for a bug report.
