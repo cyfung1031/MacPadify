@@ -3,7 +3,7 @@ version: 2
 # Weekly update checks. Minor and patch updates are grouped so each ecosystem opens one PR per
 # week rather than one per crate or action; major updates stay separate and need their own review.
 #
-# Cooldown: a newly published version is not proposed until it has been public for 7 days (30 for
+# Cooldown: a newly published version is not proposed until it has been public for 3 days (3 for
 # major). A malicious release is usually yanked, or caught by the registry or the community, within
 # days, so waiting lets that happen before this repository takes it. Dependabot security updates
 # (fixes for published advisories) are not held back by cooldown.
@@ -15,8 +15,8 @@ updates:
       interval: weekly
     open-pull-requests-limit: 5
     cooldown:
-      default-days: 7
-      semver-major-days: 30
+      default-days: 3
+      semver-major-days: 3
     groups:
       github-actions-minor-patch:
         update-types: [minor, patch]
@@ -28,8 +28,8 @@ updates:
       interval: weekly
     open-pull-requests-limit: 5
     cooldown:
-      default-days: 7
-      semver-major-days: 30
+      default-days: 3
+      semver-major-days: 3
     groups:
       cargo-minor-patch:
         update-types: [minor, patch]
