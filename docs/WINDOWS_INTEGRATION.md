@@ -23,6 +23,12 @@ confirmed on real hardware before relying on them (written on macOS without a Wi
   Button 1 (0x09/0x01) for the physical click.
   The reference read none of the button usages — we need them for lifts, palms and clicks.
 - Reuse buffers (no per-report allocation). Output: `mp_core::RawReport`.
+- Split: `crate::hid` (portable, tested everywhere) turns the value and button caps into a
+  `Layout` (finger slots, axes in mm, frame-value link collections) and counts valid slots per
+  report (`SlotCounter`, hybrid frames included); `windows/rawinput.rs` does the Win32 calls.
+  A pad without a usable physical range is assumed to be 100 × 65 mm (`size_is_guess`).
+- The thread runs on the shared `windows/window_thread.rs` helper (hidden window + message
+  loop, closed and joined when the handle drops), which the tray, hotkeys and hook reuse.
 
 ## 2. Output (`windows/sendinput.rs`) — `OutputSink`
 
