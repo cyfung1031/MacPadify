@@ -9,6 +9,7 @@ mod engine_thread;
 mod ipc_server;
 mod msg;
 mod ownership;
+mod recorder;
 mod session;
 mod system;
 

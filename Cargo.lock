@@ -2610,10 +2610,12 @@ dependencies = [
 name = "mp-replay"
 version = "0.1.0"
 dependencies = [
+ "crossbeam-channel",
  "mp-actions",
  "mp-config",
  "mp-core",
  "mp-engine",
+ "mp-platform",
 ]
 
 [[package]]

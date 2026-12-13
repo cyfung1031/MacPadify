@@ -85,6 +85,11 @@ Open an issue with:
 - Laptop model, touchpad maker if known, and the Windows version (`winver`).
 - The pre-release tag and whether you used x64 or arm64.
 - What you did, what you expected and what happened.
-- The log: `logs\agent.log` (and `agent.1.log`) in `MacPadifyData` or `%APPDATA%\MacPadify`.
+- For a gesture that misbehaves, a recording of it: **General → Diagnostics → Record a
+  gesture**, do the gesture, then **Stop and save**. The file goes to the `recordings` folder
+  next to `logs`. It holds only touchpad finger positions, which lets us replay your gesture
+  exactly.
+- The log: **General → Diagnostics → Logs → Open folder**, then `agent.log` (and
+  `agent.1.log`), in `MacPadifyData` or `%APPDATA%\MacPadify`.
   A crash also leaves its last lines there. MacPadify does not read the keyboard, so logs hold
   no typed text; they can contain app names, folder paths and settings.

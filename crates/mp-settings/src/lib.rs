@@ -340,7 +340,10 @@ fn on_incoming(ui: &AppWindow, st: &mut State, incoming: Incoming) {
                     st.gesture_log.remove(GESTURE_LOG_LEN);
                 }
             }
-            AgentToUi::RecordingSaved { path } => log::info!("recording saved to {path}"),
+            AgentToUi::RecordingSaved { path } => {
+                log::info!("recording saved to {path}");
+                b.set_status_text(format!("Recording saved: {path}").into());
+            }
             AgentToUi::Error { message_id, detail } => {
                 log::warn!("agent error {message_id}: {detail}");
                 if quits_on_agent_error(&message_id) {
@@ -391,6 +394,7 @@ fn apply_status(b: &Bridge<'_>, s: &mp_ipc::AgentStatus) {
     b.set_paused(s.paused);
     b.set_touchpad_present(s.touchpad_present);
     b.set_elevated(s.elevated);
+    b.set_recording(s.recording);
     let text = match (s.touchpad_present, s.paused) {
         (false, _) => "No precision touchpad found".to_string(),
         (true, true) => "Paused".to_string(),

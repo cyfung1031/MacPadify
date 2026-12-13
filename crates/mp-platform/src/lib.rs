@@ -74,6 +74,31 @@ pub fn launch_agent(elevated: bool) -> Result<()> {
     }
 }
 
+/// Opens `dir` in the file manager (Explorer), creating it first so a fresh data folder works.
+/// Elsewhere (the mock platform's development loop) it only logs.
+pub fn open_folder(dir: &std::path::Path) -> Result<()> {
+    std::fs::create_dir_all(dir).map_err(|e| Error::Os {
+        api: "create folder",
+        detail: format!("{}: {e}", dir.display()),
+    })?;
+    #[cfg(windows)]
+    {
+        std::process::Command::new("explorer.exe")
+            .arg(dir)
+            .spawn()
+            .map(drop)
+            .map_err(|e| Error::Os {
+                api: "explorer.exe",
+                detail: e.to_string(),
+            })
+    }
+    #[cfg(not(windows))]
+    {
+        log::info!("open folder {}", dir.display());
+        Ok(())
+    }
+}
+
 // ───────────────────────────── input ─────────────────────────────
 
 #[derive(Debug, Clone, PartialEq)]

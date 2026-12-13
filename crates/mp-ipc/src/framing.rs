@@ -396,6 +396,7 @@ mod tests {
                 elevated: false,
                 hook_active: true,
                 version: "0.1.0".into(),
+                recording: false,
             },
             capabilities: Capabilities {
                 haptics: true,

@@ -44,5 +44,7 @@ pub enum EngineCtl {
     },
     TeeFrames(bool),
     TeeGestures(bool),
+    /// Start (`Some`) or stop (`None`) handing raw reports to a recording.
+    Record(Option<crate::recorder::RecordTap>),
     Shutdown,
 }

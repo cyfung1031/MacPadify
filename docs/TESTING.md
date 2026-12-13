@@ -22,10 +22,15 @@ MACPADIFY_CONFIG_DIR=/tmp/tf cargo run -p macpadify -- --mock --background   # a
 cargo run -p macpadify -- --settings                           # a second window against it
 cargo run -p macpadify -- --mock --script my.mprec --loop      # replay a recording as input
 cargo run -p mp-replay -- run my.mprec [--settings s.toml]     # print events and commands
+cargo run -p mp-replay -- record my.mprec --note "3-finger drag" --seconds 20   # Windows only
 ```
 
-No recordings are committed yet: `fixtures/` gets them in P2, once `macpadify-replay record`
-works on Windows (§3). Until then `--mock` without `--script` runs a pad that never touches.
+Recordings come from two places, both writing raw reports of the first Precision Touchpad:
+the settings window (General → Diagnostics → **Record a gesture**, at most 5 minutes, saved to
+`recordings/recording-<UTC time>.mprec` in the data folder) and `macpadify-replay record`.
+Reports are recorded before pause and per-device filtering, so a replay sees what the pad sent.
+No recordings are committed yet: `fixtures/` gets them once they are recorded on hardware (§3).
+Until then `--mock` without `--script` runs a pad that never touches.
 
 Lifecycle checks that run on macOS with the mock (no Windows needed):
 - a second `macpadify --mock --background` exits 0 while the first keeps running;

@@ -48,6 +48,8 @@ pub struct EngineThread {
     perform_system_actions: bool,
     tee_frames: bool,
     tee_gestures: bool,
+    /// The recording in progress, if any; reports go to it before any filtering.
+    record: Option<crate::recorder::RecordTap>,
     foreground: Box<dyn ForegroundApp>,
     /// Last foreground app name and when it was looked up; `None` while no app rule exists.
     foreground_name: Option<String>,
@@ -102,6 +104,7 @@ impl EngineThread {
             perform_system_actions: false,
             tee_frames: false,
             tee_gestures: false,
+            record: None,
             foreground,
             foreground_name: None,
             foreground_at: None,
@@ -226,6 +229,10 @@ impl EngineThread {
                 self.notify_agent(AgentMsg::Devices(self.infos.clone()));
             }
             InputEvent::Report(report) => {
+                // Recorded as the device sent it, paused or not: the recording is for replay.
+                if let Some(tap) = self.record.as_mut() {
+                    tap.offer(&report);
+                }
                 if self.paused || !self.device_enabled(report.device) {
                     return;
                 }
@@ -338,6 +345,7 @@ impl EngineThread {
             }
             EngineCtl::TeeFrames(on) => self.tee_frames = on,
             EngineCtl::TeeGestures(on) => self.tee_gestures = on,
+            EngineCtl::Record(tap) => self.record = tap,
             EngineCtl::Shutdown => unreachable!("handled in run"),
         }
     }

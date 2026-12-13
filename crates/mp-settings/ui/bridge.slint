@@ -160,4 +160,6 @@ export global Bridge {
     callback start-agent();
     callback open-logs();
     callback record(bool);
+    /// A recording is in progress (from the agent's status).
+    in property <bool> recording;
 }
