@@ -22,11 +22,18 @@ env:
 # the runner and fails with "mismatched algorithms: client sha1; server sha256", so each job
 # checks out with plain git instead. github.ref is refs/pull/N/merge on PRs and refs/heads/* on
 # pushes. Requires git 2.29+ (all GitHub-hosted runners have it). Each job verifies that the
-# fetched commit is exactly github.sha, so all four jobs certify the same snapshot.
+# fetched commit is exactly github.sha, so every job certifies the same snapshot.
+#
+# Third-party actions are pinned to full commit SHAs; the version in the trailing comment is the
+# release the SHA belongs to. Dependabot (.github/dependabot.yml) proposes updates to these pins.
+#
+# dtolnay/rust-toolchain publishes no version tags, so it is pinned to a commit on its master
+# branch. That is why every use passes `toolchain:` explicitly instead of taking it from the ref.
 jobs:
   linux:
     name: Format, clippy, test, docs (Linux)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Check out (SHA-256 repository)
         shell: bash
@@ -49,10 +56,11 @@ jobs:
       # they need no -dev packages.
       - name: Install system packages
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libfontconfig1-dev
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
+          toolchain: stable
           components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
@@ -64,6 +72,7 @@ jobs:
   cross-check:
     name: Check Windows targets (cross, Linux)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Check out (SHA-256 repository)
         shell: bash
@@ -83,16 +92,23 @@ jobs:
           git checkout --quiet --detach FETCH_HEAD
       - name: Install system packages
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libfontconfig1-dev
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
+          toolchain: stable
           targets: x86_64-pc-windows-msvc, aarch64-pc-windows-msvc
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo check --workspace --locked --target x86_64-pc-windows-msvc
       - run: cargo check --workspace --locked --target aarch64-pc-windows-msvc
+      # Linux builds do not compile cfg(windows) items, so their rustdoc links are checked only here.
+      - name: Docs (Windows target)
+        run: cargo doc --workspace --no-deps --locked --target x86_64-pc-windows-msvc
+        env:
+          RUSTDOCFLAGS: -D warnings
 
   windows:
     name: Clippy, test and build (Windows x64)
     runs-on: windows-latest
+    timeout-minutes: 45
     steps:
       - name: Check out (SHA-256 repository)
         shell: bash
@@ -110,15 +126,16 @@ jobs:
             exit 1
           fi
           git checkout --quiet --detach FETCH_HEAD
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
+          toolchain: stable
           components: clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       # Windows-only modules (cfg(windows)) are compiled only here, so lint them natively.
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
       - run: cargo build --release --locked -p macpadify
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: macpadify-windows-x64
           path: target/release/macpadify.exe
@@ -127,6 +144,7 @@ jobs:
   msrv:
     name: Minimum supported Rust version (1.95)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Check out (SHA-256 repository)
         shell: bash
@@ -147,7 +165,43 @@ jobs:
       - name: Install system packages
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libfontconfig1-dev
       # Must match `rust-version` in the workspace Cargo.toml.
-      - uses: dtolnay/rust-toolchain@1.95
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.95"
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       # --all-targets: tests and examples are part of the MSRV promise too.
       - run: cargo check --workspace --all-targets --locked
+      # cfg(windows) code is otherwise compiled only on the Windows runner, so check it against the MSRV too.
+      - run: cargo check --workspace --all-targets --locked --target x86_64-pc-windows-msvc
+
+  supply-chain:
+    name: Supply chain (cargo-deny)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out (SHA-256 repository)
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ github.sha }}
+        run: |
+          git init --quiet --object-format=sha256 .
+          git remote add origin "https://github.com/${{ github.repository }}"
+          git fetch --no-tags --depth=1 origin "${{ github.ref }}"
+          # The ref can move between the event and this fetch (a push, or a new PR merge ref).
+          # Refuse to certify a different snapshot than the one this run was triggered for.
+          actual="$(git rev-parse FETCH_HEAD)"
+          if [ "$actual" != "$EXPECTED_SHA" ]; then
+            echo "::error::${{ github.ref }} moved: expected $EXPECTED_SHA, fetched $actual. Re-run on the new commit."
+            exit 1
+          fi
+          git checkout --quiet --detach FETCH_HEAD
+      # Runs advisories, licenses, bans and sources as configured in deny.toml. The policy is
+      # checked against Cargo.lock as committed.
+      - name: cargo-deny
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          arguments: --all-features --locked
+          # The action's container otherwise runs the Rust 1.85 image; stable reads the lock file
+          # with the toolchain the other jobs use.
+          rust-version: stable
