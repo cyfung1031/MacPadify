@@ -6,15 +6,11 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::Arc;
 use std::time::Duration;
 
-use mp_core::Frame;
-
 use crossbeam_channel::{select, Receiver, Sender};
 use mp_actions::{ActionMapper, MapContext};
 use mp_config::Settings;
-use mp_core::{
-    CommandBatch, DeviceId, DeviceInfo, FrameAssembler, Micros, OutputCommand, LIFT_SILENCE,
-};
-use mp_engine::{Engine, EngineConfig, GestureEvent};
+use mp_core::{CommandBatch, DeviceId, DeviceInfo, Frame, Micros, OutputCommand};
+use mp_engine::{DevicePipeline, EngineConfig, GestureEvent};
 use mp_ipc::GestureLogEntry;
 use mp_platform::{Displays, ForegroundApp, InputEvent};
 
@@ -26,41 +22,17 @@ const PRECISE_TIMER_HORIZON: Micros = Micros(20_000);
 /// The visualizer needs ~60 fps; frames between are skipped unless the finger count changes.
 const TEE_INTERVAL: Micros = Micros(16_000);
 
-struct DevicePipeline {
-    assembler: FrameAssembler,
-    engine: Engine,
-}
-
-/// Upper bound on deadlines fired in one `run_due`; a deadline that never clears would spin.
-const MAX_DUE_STEPS: usize = 1_000;
-
-/// Fires every assembler and engine deadline up to `until`, earliest first and each at its own
-/// time (review INT-03): an assembler silence expiry and an engine timer are seen in the order
-/// they fall due, as `pipeline.rs` and mp-replay run them. Frames produced are left in `frames`
-/// (for the visualizer tee); events are appended to `events`.
+/// Fires `p`'s deadlines up to `until` in the shared order (`DevicePipeline::run_due`). A
+/// deadline that never clears is logged and left pending; the engine thread carries on.
 fn run_due(
     p: &mut DevicePipeline,
     until: Micros,
     frames: &mut Vec<Frame>,
     events: &mut Vec<GestureEvent>,
 ) {
-    for _ in 0..MAX_DUE_STEPS {
-        let asm = p.assembler.next_deadline().filter(|d| *d <= until);
-        let eng = p.engine.next_deadline().filter(|d| *d <= until);
-        match (asm, eng) {
-            (None, None) => return,
-            (Some(a), Some(e)) if e < a => p.engine.on_tick(e, events),
-            (None, Some(e)) => p.engine.on_tick(e, events),
-            (Some(a), _) => {
-                let start = frames.len();
-                p.assembler.on_tick(a, frames);
-                for f in &frames[start..] {
-                    p.engine.on_frame(f, events);
-                }
-            }
-        }
+    if let Err(e) = p.run_due(until, frames, events) {
+        log::error!("{e}");
     }
-    log::error!("deadlines did not clear after {MAX_DUE_STEPS} steps");
 }
 
 pub struct EngineThread {
@@ -199,8 +171,7 @@ impl EngineThread {
     fn next_deadline(&self) -> Option<Micros> {
         self.devices
             .values()
-            .flat_map(|d| [d.assembler.next_deadline(), d.engine.next_deadline()])
-            .flatten()
+            .filter_map(DevicePipeline::next_deadline)
             .min()
     }
 
@@ -234,13 +205,8 @@ impl EngineThread {
                 }
                 self.teardown_device(info.id);
                 let cfg = EngineConfig::compile(&self.settings, &info);
-                self.devices.insert(
-                    info.id,
-                    DevicePipeline {
-                        assembler: FrameAssembler::new(info.clone(), LIFT_SILENCE),
-                        engine: Engine::new(cfg),
-                    },
-                );
+                self.devices
+                    .insert(info.id, DevicePipeline::new(info.clone(), cfg));
                 self.infos.retain(|d| d.id != info.id);
                 self.infos.push(info);
                 let _ = self.agent.send(AgentMsg::Devices(self.infos.clone()));
@@ -260,12 +226,9 @@ impl EngineThread {
                 let mut frames = std::mem::take(&mut self.frames);
                 let mut events = std::mem::take(&mut self.events);
                 // Deadlines up to this report's time come first, in time order, exactly as the
-                // offline pipeline (replay, tests) runs them.
-                run_due(p, report.t, &mut frames, &mut events);
-                let start = frames.len();
-                p.assembler.push(&report, &mut frames);
-                for f in &frames[start..] {
-                    p.engine.on_frame(f, &mut events);
+                // offline pipeline (replay, tests) runs them: it is the same code.
+                if let Err(e) = p.push_report(&report, &mut frames, &mut events) {
+                    log::error!("{e}");
                 }
                 if self.tee_frames {
                     for f in &frames {
@@ -429,13 +392,8 @@ impl EngineThread {
         // A panicking pipeline is rebuilt from scratch; the device stays registered.
         for info in &self.infos {
             let cfg = EngineConfig::compile(&self.settings, info);
-            self.devices.insert(
-                info.id,
-                DevicePipeline {
-                    assembler: FrameAssembler::new(info.clone(), LIFT_SILENCE),
-                    engine: Engine::new(cfg),
-                },
-            );
+            self.devices
+                .insert(info.id, DevicePipeline::new(info.clone(), cfg));
         }
         self.mapper = ActionMapper::new(self.settings.clone());
         self.continuous.clear();
@@ -447,7 +405,7 @@ impl EngineThread {
 mod tests {
     use super::*;
     use crossbeam_channel::{unbounded, Receiver};
-    use mp_core::{Button, DeviceKey, RawContact, RawContacts, RawReport};
+    use mp_core::{Button, DeviceKey, RawContact, RawContacts, RawReport, LIFT_SILENCE};
     use mp_engine::{GestureKind, Phase};
     use mp_platform::mock::{MockDisplays, MockForeground};
 
@@ -597,10 +555,7 @@ mod tests {
         let info = device(1);
         let cfg = EngineConfig::compile(&settings, &info);
         let silence = LIFT_SILENCE;
-        let mut p = DevicePipeline {
-            assembler: FrameAssembler::new(info, silence),
-            engine: Engine::new(cfg),
-        };
+        let mut p = DevicePipeline::new(info, cfg);
         let mut frames = Vec::new();
         let mut events = Vec::new();
         let mut now = 1_000 * MS;

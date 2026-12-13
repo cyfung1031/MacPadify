@@ -7,10 +7,8 @@ mod common;
 use common::{contact, report, twelve_report_recording};
 use mp_actions::{ActionMapper, MapContext};
 use mp_config::Settings;
-use mp_core::{
-    Button, DeviceInfo, Frame, FrameAssembler, Micros, OutputCommand, RawReport, LIFT_SILENCE,
-};
-use mp_engine::{Engine, EngineConfig, GestureEvent, GestureKind, Phase};
+use mp_core::{Button, DeviceInfo, Frame, Micros, OutputCommand, RawReport, LIFT_SILENCE};
+use mp_engine::{DevicePipeline, EngineConfig, GestureEvent, GestureKind, Phase};
 use mp_replay::replay;
 
 fn run(reports: Vec<RawReport>, settings: &Settings) -> Vec<GestureEvent> {
@@ -98,63 +96,25 @@ fn recording_that_ends_mid_drag_ends_the_drag_and_releases_the_button() {
     assert_eq!(presses, vec![true, false], "one press, then the button-up");
 }
 
-/// The agent's `run_due` (crates/mp-agent/src/engine_thread.rs), copied verbatim apart from the
-/// wrapper: it fires the earliest due deadline of either kind before each report, and at the end
-/// of the recording it runs out every deadline the silence leaves. Replay must order deadlines the
-/// same way. Keep this copy in step with the agent until it calls the shared `DevicePipeline`.
+/// The agent's engine thread drives each device through `mp_engine::DevicePipeline`: before each
+/// report it fires the due deadlines and then pushes the report (`push_report`); at the end of input
+/// nothing more arrives, so only the silence is run out (`drain`). Replay must match that exactly.
 fn agent_order(reports: &[RawReport]) -> Vec<GestureEvent> {
-    const MAX_DUE_STEPS: usize = 1_000;
     let device = DeviceInfo::mock();
     let cfg = EngineConfig::compile(&Settings::default(), &device);
-    let mut assembler = FrameAssembler::new(device, LIFT_SILENCE);
-    let mut engine = Engine::new(cfg);
+    let mut pipeline = DevicePipeline::new(device, cfg);
     let mut frames: Vec<Frame> = Vec::new();
     let mut events = Vec::new();
-
-    fn run_due(
-        assembler: &mut FrameAssembler,
-        engine: &mut Engine,
-        until: Micros,
-        frames: &mut Vec<Frame>,
-        events: &mut Vec<GestureEvent>,
-    ) {
-        for _ in 0..MAX_DUE_STEPS {
-            let asm = assembler.next_deadline().filter(|d| *d <= until);
-            let eng = engine.next_deadline().filter(|d| *d <= until);
-            match (asm, eng) {
-                (None, None) => return,
-                (Some(a), Some(e)) if e < a => engine.on_tick(e, events),
-                (None, Some(e)) => engine.on_tick(e, events),
-                (Some(a), _) => {
-                    let start = frames.len();
-                    assembler.on_tick(a, frames);
-                    for f in &frames[start..] {
-                        engine.on_frame(f, events);
-                    }
-                }
-            }
-        }
-        panic!("deadlines did not clear");
-    }
-
     for report in reports {
         frames.clear();
-        run_due(
-            &mut assembler,
-            &mut engine,
-            report.t,
-            &mut frames,
-            &mut events,
-        );
-        let start = frames.len();
-        assembler.push(report, &mut frames);
-        for f in &frames[start..] {
-            engine.on_frame(f, &mut events);
-        }
+        pipeline
+            .push_report(report, &mut frames, &mut events)
+            .expect("deadlines clear");
     }
     frames.clear();
-    let end = Micros(u64::MAX);
-    run_due(&mut assembler, &mut engine, end, &mut frames, &mut events);
+    pipeline
+        .drain(&mut frames, &mut events)
+        .expect("deadlines clear");
     events
 }
 
