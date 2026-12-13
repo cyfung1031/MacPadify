@@ -50,23 +50,35 @@ const PINCH_THUMB_MIN_COUNT: u8 = 3;
 const PINCH_MIN_TRAVEL_MM: f32 = 2.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What a contact is judged to be.
 pub enum ContactClass {
+    /// A finger: counts toward gestures.
     Finger,
+    /// A thumb (resting or pinching): visible, but not a finger.
     Thumb,
+    /// A palm: kept out of `TouchState`.
     Palm,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+/// One contact with the history recognizers need.
 pub struct TrackedContact {
+    /// Contact identifier.
     pub id: u32,
+    /// When this touch began.
     pub down_at: Micros,
+    /// Where it landed, mm.
     pub start_pos: Vec2,
+    /// Where it is now, mm.
     pub pos: Vec2,
+    /// Where it was on the previous frame, mm.
     pub prev_pos: Vec2,
     /// mm per ms, exponential moving average (α = 0.4) of samples that each cover at least
     /// `VELOCITY_MIN_DT_MS`.
     pub velocity: Vec2,
+    /// Path length since landing, mm.
     pub total_travel_mm: f32,
+    /// Finger, thumb or palm.
     pub class: ContactClass,
     /// Down for at least `EngineConfig::settle` (reference "quarantine").
     pub settled: bool,
@@ -77,7 +89,9 @@ pub struct TrackedContact {
 /// Snapshot recognizers consume. Palms are excluded from `contacts`.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TouchState {
+    /// Frame time.
     pub t: Micros,
+    /// Time since the previous frame.
     pub dt: Micros,
     /// Non-palm contacts: touching ones (thumbs included), plus those that lifted on this frame.
     pub contacts: Vec<TrackedContact>,
@@ -98,6 +112,7 @@ pub struct TouchState {
     pub centroid_delta: Vec2,
     /// Mean distance of the fingers to the centroid, mm.
     pub spread_mm: f32,
+    /// Physical button state.
     pub button: bool,
     /// A latched resting thumb that may still be promoted is touching. Its role is not settled:
     /// if it moves with the fingers it becomes one. Recognizers that would commit on the finger
@@ -200,6 +215,7 @@ impl Default for ContactTracker {
 }
 
 impl ContactTracker {
+    /// An empty tracker, with its scratch space reserved.
     pub fn new() -> Self {
         // A frame holds at most MAX_CONTACTS unique ids. Touching contacts from the previous
         // frame plus this frame's new ones bound the slot list at twice that.
@@ -406,6 +422,7 @@ impl ContactTracker {
         &self.snapshot
     }
 
+    /// Forgets every contact, as after a device reset or settings change.
     pub fn reset(&mut self) {
         self.slots.clear();
         self.last_t = None;

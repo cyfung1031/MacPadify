@@ -17,6 +17,7 @@ use mp_core::{Contact, ContactPhase, Contacts, DeviceId, Frame, Micros, Vec2};
 /// Report period of a typical PTP (~100 Hz → 8–10 ms; the reference notes ~10 ms).
 pub const FRAME_INTERVAL_MS: u64 = 8;
 
+/// Builder for a synthetic frame sequence on the mock device.
 pub struct Script {
     t: Micros,
     contacts: Contacts,
@@ -32,6 +33,7 @@ impl Default for Script {
 }
 
 impl Script {
+    /// An empty script at time zero.
     pub fn new() -> Self {
         Script {
             t: Micros::ZERO,
@@ -93,6 +95,7 @@ impl Script {
         self
     }
 
+    /// Press or release the physical button, emitting one frame.
     pub fn press(mut self, down: bool) -> Self {
         self.button = down;
         self.emit();
@@ -109,11 +112,13 @@ impl Script {
         self
     }
 
+    /// Lift every finger.
     pub fn up_all(self) -> Self {
         let n = self.contacts.len();
         self.up(n)
     }
 
+    /// The frames built so far.
     pub fn frames(self) -> Vec<Frame> {
         self.frames
     }

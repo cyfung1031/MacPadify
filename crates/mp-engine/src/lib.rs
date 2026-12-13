@@ -1,5 +1,7 @@
 //! Pure gesture engine. Frames + ticks in, `GestureEvent`s out. docs/GESTURE_ENGINE.md.
 
+#![warn(missing_docs)]
+
 pub mod arbiter;
 pub mod config;
 pub mod event;
@@ -21,6 +23,7 @@ use mp_core::{Frame, Micros};
 use crate::arbiter::Arbiter;
 use crate::tracker::ContactTracker;
 
+/// One device's gesture engine: tracker plus arbiter, fed frames and deadline ticks.
 pub struct Engine {
     cfg: EngineConfig,
     tracker: ContactTracker,
@@ -32,6 +35,7 @@ pub struct Engine {
 }
 
 impl Engine {
+    /// An engine for `cfg`.
     pub fn new(cfg: EngineConfig) -> Self {
         let arbiter = Arbiter::new(&cfg);
         Engine {
@@ -42,6 +46,7 @@ impl Engine {
         }
     }
 
+    /// The configuration in use.
     pub fn config(&self) -> &EngineConfig {
         &self.cfg
     }
@@ -74,6 +79,7 @@ impl Engine {
         self.arbiter.tick(now, &self.cfg, out);
     }
 
+    /// When `on_tick` must next be called, if a deadline is pending.
     pub fn next_deadline(&self) -> Option<Micros> {
         self.arbiter.next_deadline()
     }

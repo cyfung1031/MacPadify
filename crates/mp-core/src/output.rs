@@ -7,10 +7,15 @@ use serde::{Deserialize, Serialize};
 /// Logical mouse button (primary = left unless the OS swaps buttons; the sink resolves that).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Button {
+    /// The primary button: left, unless the user swapped buttons.
     Primary,
+    /// The secondary button: right, unless swapped.
     Secondary,
+    /// The middle button.
     Middle,
+    /// The first extra button (usually Back).
     X1,
+    /// The second extra button (usually Forward).
     X2,
 }
 
@@ -20,31 +25,45 @@ pub enum Button {
 pub struct VirtualKey(pub u16);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// One key press or release.
 pub struct KeyStroke {
+    /// The key.
     pub vk: VirtualKey,
+    /// `true` presses it, `false` releases it.
     pub down: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// One action for the output thread to perform.
 pub enum OutputCommand {
+    /// Press or release a mouse button.
     Button {
+        /// The logical button.
         button: Button,
+        /// `true` presses it, `false` releases it.
         down: bool,
     },
     /// Relative pointer motion in physical pixels (sub-pixel already accumulated).
     Move {
+        /// Horizontal pixels, +x to the right.
         dx: i32,
+        /// Vertical pixels, +y down.
         dy: i32,
     },
     /// Wheel deltas in 1/120 notch units (hi-res allowed). +vertical = scroll up, +horizontal = right.
     Wheel {
+        /// Vertical wheel delta, positive scrolls up.
         vertical: i32,
+        /// Horizontal wheel delta, positive scrolls right.
         horizontal: i32,
     },
     /// Key sequence sent atomically in one `SendInput` call.
     Keys(Vec<KeyStroke>),
+    /// Start a program.
     Launch {
+        /// Executable path.
         path: String,
+        /// Command-line arguments.
         args: Vec<String>,
     },
     /// Release every button/modifier the sink currently holds (stuck-button guard).

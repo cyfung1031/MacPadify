@@ -1,29 +1,37 @@
 use serde::{Deserialize, Serialize};
 
+/// Millimetres per inch, for DPI conversions.
 pub const MM_PER_INCH: f32 = 25.4;
 
 /// 2D vector in millimetres (touchpad space, +y = down) unless stated otherwise.
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
 pub struct Vec2 {
+    /// Horizontal component, +x to the right.
     pub x: f32,
+    /// Vertical component, +y down.
     pub y: f32,
 }
 
 impl Vec2 {
+    /// The zero vector.
     pub const ZERO: Vec2 = Vec2 { x: 0.0, y: 0.0 };
 
+    /// A vector from its components.
     pub const fn new(x: f32, y: f32) -> Self {
         Vec2 { x, y }
     }
 
+    /// Euclidean length.
     pub fn length(self) -> f32 {
         self.x.hypot(self.y)
     }
 
+    /// Both components multiplied by `k`.
     pub fn scale(self, k: f32) -> Vec2 {
         Vec2::new(self.x * k, self.y * k)
     }
 
+    /// Euclidean distance to `other`.
     pub fn dist(self, other: Vec2) -> f32 {
         (self - other).length()
     }
@@ -59,8 +67,12 @@ impl std::ops::AddAssign for Vec2 {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Direction {
+    /// Towards −x.
     Left,
+    /// Towards +x.
     Right,
+    /// Towards −y (away from the user).
     Up,
+    /// Towards +y (towards the user).
     Down,
 }

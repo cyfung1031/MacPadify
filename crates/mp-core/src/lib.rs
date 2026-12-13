@@ -1,12 +1,18 @@
 //! Pure shared types. No OS calls, no clocks, no threads.
 //! See docs/ARCHITECTURE.md §3–4 and docs/GESTURE_ENGINE.md §2.
 
+#![warn(missing_docs)]
+
 pub mod assembler;
+/// Device identity and axis geometry.
 pub mod device;
+/// Raw reports, assembled contacts and frames.
 pub mod frame;
+/// Millimetre vectors and directions.
 pub mod geom;
 pub mod output;
 pub mod record;
+/// Monotonic microsecond timestamps.
 pub mod time;
 
 pub use assembler::{FrameAssembler, LIFT_SILENCE};

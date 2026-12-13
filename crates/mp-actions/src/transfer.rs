@@ -194,6 +194,7 @@ impl FrameSmoother {
         std::mem::take(&mut self.owed)
     }
 
+    /// Clears the window and the owed motion (new gesture).
     pub fn reset(&mut self) {
         *self = Self::default();
     }

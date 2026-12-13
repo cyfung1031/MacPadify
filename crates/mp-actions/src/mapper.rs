@@ -29,9 +29,13 @@ pub struct MapContext<'a> {
 /// `commands` is inline (`CommandBatch`), so mapping a frame never allocates.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Mapped {
+    /// What to send, in order.
     pub commands: CommandBatch,
+    /// The `Bindings` field a discrete gesture resolved to, if any.
     pub binding_key: Option<&'static str>,
+    /// The action that binding holds for the foreground app.
     pub action: Option<Action>,
+    /// The action is system-level and the Try-it sandbox reported it instead of running it.
     pub skipped_in_sandbox: bool,
 }
 
@@ -54,6 +58,7 @@ pub struct ActionMapper {
 }
 
 impl ActionMapper {
+    /// A mapper for `settings`, holding nothing.
     pub fn new(settings: Arc<Settings>) -> Self {
         ActionMapper {
             settings,
@@ -66,6 +71,7 @@ impl ActionMapper {
         }
     }
 
+    /// Uses `settings` from the next event on. Held buttons and gesture state are kept.
     pub fn set_settings(&mut self, settings: Arc<Settings>) {
         self.settings = settings;
     }
@@ -475,6 +481,8 @@ pub fn action_commands(action: &Action) -> CommandBatch {
     }
 }
 
+/// The output button for a settings button. Left and right are logical: the sink resolves
+/// swapped buttons.
 pub fn logical_button(b: MouseButton) -> Button {
     match b {
         MouseButton::Left => Button::Primary,

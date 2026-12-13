@@ -7,6 +7,7 @@ use crate::event::{EventBuf, GestureEvent, GestureKind, Phase};
 use crate::recognizers::{self, Proposal, Recognizer};
 use crate::tracker::TouchState;
 
+/// Feeds every recognizer and grants exclusive ownership of the touch to one of them.
 pub struct Arbiter {
     recognizers: Vec<Box<dyn Recognizer>>,
     /// Index into `recognizers` of the current owner.
@@ -32,6 +33,7 @@ enum Input<'a> {
 }
 
 impl Arbiter {
+    /// An arbiter with the recognizers `cfg` enables.
     pub fn new(cfg: &EngineConfig) -> Self {
         Arbiter::with_recognizers(recognizers::build(cfg))
     }
@@ -98,6 +100,7 @@ impl Arbiter {
         }
     }
 
+    /// Earliest pending recognizer deadline or cooldown end.
     pub fn next_deadline(&self) -> Option<Micros> {
         let rec = self
             .recognizers
@@ -108,6 +111,8 @@ impl Arbiter {
         rec.into_iter().chain(cool).min()
     }
 
+    /// Cancels the owner (emitting its `Cancel` into `out`), resets every recognizer and clears
+    /// the cooldown and session state.
     pub fn cancel_owner(&mut self, now: Micros, out: &mut Vec<GestureEvent>) {
         if let Some(i) = self.owner {
             self.terminate_owner(i, now, out);
@@ -121,6 +126,7 @@ impl Arbiter {
         self.spent = false;
     }
 
+    /// Number of constructed recognizers (disabled ones are not built).
     pub fn recognizer_count(&self) -> usize {
         self.recognizers.len()
     }
