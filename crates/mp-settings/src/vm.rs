@@ -287,6 +287,8 @@ pub fn install_options(b: &Bridge<'_>) {
     b.set_look_up_options(labels(LOOK_UP));
     b.set_secondary_click_options(labels(SECONDARY_CLICK));
     b.set_engine_options(labels(ENGINE));
+    b.set_pointer_engine_ready(mp_config::system_plan::ENGINE_POINTER_READY);
+    b.set_scroll_engine_ready(mp_config::system_plan::ENGINE_SCROLL_READY);
     b.set_pressure_options(labels(PRESSURE));
     b.set_momentum_options(labels(MOMENTUM));
     b.set_page_swipe_options(labels(PAGE_SWIPE));

@@ -37,7 +37,7 @@ Columns
 | Key | Type / range | Default | macOS source | Strategy |
 |---|---|---|---|---|
 | `point_click.tracking_speed` | 0.0‥1.0 (10 ticks in UI) | 0.5 | Tracking speed | `OS` (`cursorSpeed` 0‥20) or `ENG` when `pointer_engine = "macpadify"` |
-| `point_click.pointer_engine` | `"windows"` \| `"macpadify"` | `"windows"` | — | `macpadify` = our macOS-like acceleration curve (ENG+SUP) |
+| `point_click.pointer_engine` | `"windows"` \| `"macpadify"` | `"windows"` | — | `macpadify` = our macOS-like acceleration curve (ENG+SUP). Takes effect only once `ENGINE_POINTER_READY` is set (ROADMAP P5); until then Windows moves the pointer, nothing is suppressed, and the settings window shows the choice as unavailable |
 | `point_click.acceleration` | 0.0‥1.0 | 0.5 | (implicit in macOS) | ENG only; hidden unless `pointer_engine = macpadify` |
 | `point_click.click_pressure` | light/medium/firm | medium | Click | `CAP` (`clickForceSensitivity`) |
 | `point_click.force_click_haptics` | bool | true | Force Click and haptic feedback | `CAP` (`feedbackEnabled`) |
@@ -52,7 +52,7 @@ Columns
 | Key | Type / range | Default | macOS source | Strategy |
 |---|---|---|---|---|
 | `scroll_zoom.natural_scrolling` | bool | true | Natural scrolling | `OS` (`scrollDirectionReversed`) or ENG |
-| `scroll_zoom.scroll_engine` | `"windows"` \| `"macpadify"` | `"windows"` | — | `macpadify` = our pan + macOS inertia (ENG+SUP, requires OS pan off) |
+| `scroll_zoom.scroll_engine` | `"windows"` \| `"macpadify"` | `"windows"` | — | `macpadify` = our pan + macOS inertia (ENG+SUP, requires OS pan off). Takes effect only once `ENGINE_SCROLL_READY` is set (ROADMAP P5); until then Windows pan stays on, the wheel is not suppressed, and the choice is shown as unavailable |
 | `scroll_zoom.scroll_speed` | 0.0‥1.0 | 0.5 | Accessibility ▸ Scrolling speed | ENG (macpadify engine only) |
 | `scroll_zoom.momentum` | off \| short \| natural \| long | natural | Accessibility ▸ "with inertia" | ENG (macpadify engine only) |
 | `scroll_zoom.zoom_in_out` | bool | true | Zoom in or out (pinch) | `OS` (`zoomEnabled`). With `scroll_engine = macpadify`, Windows keeps pinch until the engine can pinch (`ENGINE_PINCH_READY`, ROADMAP P5); then the engine owns pinch and Windows zoom is off (§9 rule 4) |
