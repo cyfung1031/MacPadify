@@ -1,5 +1,7 @@
 //! `OutputCommand` → `SendInput`. WINDOWS_INTEGRATION.md §2. Background: references/windows-input-injection.md.
 //! - Button: `GetSystemMetrics(SM_SWAPBUTTON)` maps Primary/Secondary to physical L/R.
+//!   The physical button is chosen at the press and reused for its release, so swapping the
+//!   buttons in Windows during a drag never releases the other button.
 //! - Move: MOUSEEVENTF_MOVE relative (VERIFY vs absolute, see doc).
 //! - Wheel: MOUSEEVENTF_WHEEL / MOUSEEVENTF_HWHEEL, hi-res deltas.
 //! - Keys: INPUT_KEYBOARD with the scan code from `MapVirtualKeyW`; KEYEVENTF_EXTENDEDKEY for
@@ -214,6 +216,21 @@ pub struct SendInputSink {
     retry_up: u8,
     /// Key releases that failed to send: sent again before the next batch.
     retry_key_up: Vec<u16>,
+    /// The physical button each logical button was pressed as, indexed by [`logical_index`].
+    /// A release uses it, so a drag lets go of the button it pressed even when the user swaps
+    /// the primary and secondary buttons in the middle of it.
+    pressed_as: [Option<Physical>; 5],
+}
+
+/// Index of a logical button in `SendInputSink::pressed_as`.
+fn logical_index(button: Button) -> usize {
+    match button {
+        Button::Primary => 0,
+        Button::Secondary => 1,
+        Button::Middle => 2,
+        Button::X1 => 3,
+        Button::X2 => 4,
+    }
 }
 
 impl Default for SendInputSink {
@@ -232,6 +249,7 @@ impl SendInputSink {
             batch_key_up: Vec::new(),
             retry_up: 0,
             retry_key_up: Vec::new(),
+            pressed_as: [None; 5],
         }
     }
 
@@ -239,8 +257,16 @@ impl SendInputSink {
     fn queue(&mut self, cmd: &OutputCommand, swapped: &mut Option<bool>) {
         match cmd {
             OutputCommand::Button { button, down } => {
-                let swap = *swapped.get_or_insert_with(buttons_swapped);
-                let b = Physical::from_logical(*button, swap);
+                let slot = logical_index(*button);
+                let b = match (*down, self.pressed_as[slot]) {
+                    // Released as the physical button it was pressed as.
+                    (false, Some(b)) => b,
+                    _ => {
+                        let swap = *swapped.get_or_insert_with(buttons_swapped);
+                        Physical::from_logical(*button, swap)
+                    }
+                };
+                self.pressed_as[slot] = down.then_some(b);
                 self.queue_button(b, *down);
             }
             OutputCommand::Move { dx, dy } => {
@@ -303,6 +329,7 @@ impl SendInputSink {
     /// (modifiers last). Anything still queued is dropped first: it is superseded.
     fn queue_release_all(&mut self) {
         self.buf.clear();
+        self.pressed_as = [None; 5];
         self.batch_up = 0;
         self.batch_key_up.clear();
         self.retry_up = 0;
@@ -506,6 +533,47 @@ mod tests {
         // Clean up without injecting anything into the CI desktop.
         HELD.store(0, Ordering::SeqCst);
         sink.held_keys.clear();
+    }
+
+    /// A press is released as the same physical button, whatever the swap setting says by then.
+    #[test]
+    fn a_release_uses_the_physical_button_of_its_press() {
+        let mut sink = SendInputSink::new();
+        let press = OutputCommand::Button {
+            button: Button::X1,
+            down: true,
+        };
+        let release = OutputCommand::Button {
+            button: Button::X1,
+            down: false,
+        };
+        sink.queue(&press, &mut Some(false));
+        assert_eq!(
+            sink.pressed_as[logical_index(Button::X1)],
+            Some(Physical::X1)
+        );
+        // Primary pressed unswapped is Left; released after a swap it must still be Left.
+        let primary_down = OutputCommand::Button {
+            button: Button::Primary,
+            down: true,
+        };
+        let primary_up = OutputCommand::Button {
+            button: Button::Primary,
+            down: false,
+        };
+        sink.queue(&primary_down, &mut Some(false));
+        sink.buf.clear();
+        sink.queue(&primary_up, &mut Some(true));
+        // SAFETY: reading the union member `mouse_input` wrote.
+        unsafe { assert_eq!(sink.buf[0].Anonymous.mi.dwFlags, MOUSEEVENTF_LEFTUP) };
+        assert_eq!(sink.pressed_as[logical_index(Button::Primary)], None);
+        sink.queue(&release, &mut Some(true));
+        // Clean up without injecting anything into the CI desktop.
+        sink.buf.clear();
+        HELD.fetch_and(
+            !(Physical::Left.bit() | Physical::X1.bit()),
+            Ordering::SeqCst,
+        );
     }
 
     fn fail(_: &[INPUT]) -> Result<()> {
