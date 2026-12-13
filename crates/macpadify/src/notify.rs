@@ -39,23 +39,5 @@ pub fn fatal(logs_dir: Option<PathBuf>, text: &str, dialog: bool) {
 
 #[cfg(all(windows, not(debug_assertions)))]
 fn message_box(text: &str, error: bool) {
-    use windows::core::HSTRING;
-    use windows::Win32::UI::WindowsAndMessaging::{
-        MessageBoxW, MB_ICONERROR, MB_ICONINFORMATION, MB_OK,
-    };
-
-    let icon = if error {
-        MB_ICONERROR
-    } else {
-        MB_ICONINFORMATION
-    };
-    // SAFETY: no owner window, and both strings outlive the call.
-    unsafe {
-        MessageBoxW(
-            None,
-            &HSTRING::from(text),
-            &HSTRING::from("MacPadify"),
-            MB_OK | icon,
-        );
-    }
+    mp_platform::windows::dialog::message_box(text, error);
 }

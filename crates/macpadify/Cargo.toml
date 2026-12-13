@@ -23,10 +23,5 @@ mp-agent.workspace = true
 mp-settings.workspace = true
 log.workspace = true
 
-# The message box for errors and --help / --version in the Windows release build (notify.rs).
-[target.'cfg(windows)'.dependencies.windows]
-version = "0.61"
-features = ["Win32_UI_WindowsAndMessaging"]
-
 [build-dependencies]
 embed-manifest.workspace = true

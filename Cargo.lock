@@ -2460,7 +2460,6 @@ dependencies = [
  "mp-config",
  "mp-platform",
  "mp-settings",
- "windows 0.61.3",
 ]
 
 [[package]]

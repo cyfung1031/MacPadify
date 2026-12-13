@@ -8,7 +8,9 @@ use mp_core::{DeviceId, DeviceInfo, OutputCommand, RawReport};
 pub mod ipc;
 pub mod mock;
 pub mod perf;
+// The one module allowed `unsafe` (workspace lint `unsafe_code = "deny"`, ARCHITECTURE §1).
 #[cfg(windows)]
+#[allow(unsafe_code)]
 pub mod windows;
 
 #[derive(Debug, thiserror::Error)]
