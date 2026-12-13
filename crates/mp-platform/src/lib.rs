@@ -61,6 +61,19 @@ pub fn emergency_release() {
     windows::sendinput::emergency_release();
 }
 
+/// Start a new agent after `--apply-elevation` changed the autostart mode. `elevated` starts
+/// it through the elevated logon task (no UAC prompt); otherwise it starts through the shell,
+/// so it runs unelevated even when the caller is elevated. Only Windows starts anything.
+pub fn launch_agent(elevated: bool) -> Result<()> {
+    #[cfg(windows)]
+    return windows::autostart::launch_agent(elevated);
+    #[cfg(not(windows))]
+    {
+        log::info!("launch_agent(elevated: {elevated}) does nothing on this platform");
+        Ok(())
+    }
+}
+
 // ───────────────────────────── input ─────────────────────────────
 
 #[derive(Debug, Clone, PartialEq)]
