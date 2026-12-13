@@ -357,10 +357,16 @@ impl EngineThread {
             return;
         }
         self.refresh_foreground(events);
+        let device = self
+            .infos
+            .iter()
+            .find(|d| d.id == source)
+            .and_then(|info| self.settings.devices.get(&info.key));
         let ctx = MapContext {
             foreground_process: self.foreground_name.as_deref(),
             dpi: self.displays.dpi_at_cursor(),
             sandbox: self.sandbox && !self.perform_system_actions,
+            device,
         };
         for ev in events {
             if !self.continuous.admit(source, ev) {

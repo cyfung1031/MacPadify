@@ -103,7 +103,7 @@ fn run_window() -> Result<(), slint::PlatformError> {
             let Some(ui) = weak.upgrade() else { return };
             STATE.with(|s| {
                 let st = &mut *s.borrow_mut();
-                let settings = vm::read(&ui.global::<Bridge<'_>>(), &st.settings);
+                let settings = read_window(&ui.global::<Bridge<'_>>(), st);
                 send_edit(&ui, &tx, st, settings);
             });
         });
@@ -121,7 +121,7 @@ fn run_window() -> Result<(), slint::PlatformError> {
                 let st = &mut *s.borrow_mut();
                 // Read the window's values too: a slider moved just before the pick is not in
                 // `st.settings` until the agent replies.
-                let mut settings = vm::read(&ui.global::<Bridge<'_>>(), &st.settings);
+                let mut settings = read_window(&ui.global::<Bridge<'_>>(), st);
                 if let Some(slot) = vm::binding_mut(&mut settings.bindings, &key) {
                     *slot = action;
                 }
@@ -181,7 +181,13 @@ fn run_window() -> Result<(), slint::PlatformError> {
             });
         });
     }
-    bridge.on_set_device(|i| log::info!("device {i} selected; per-device overrides are [P5]"));
+    {
+        let weak = ui.as_weak();
+        bridge.on_set_device(move |_| {
+            let Some(ui) = weak.upgrade() else { return };
+            STATE.with(|s| refresh_devices(&ui.global::<Bridge<'_>>(), &s.borrow()));
+        });
+    }
     bridge.on_start_agent(start_agent);
 
     ui.run()
@@ -376,6 +382,29 @@ fn refresh(b: &Bridge<'_>, st: &State) {
     b.set_warnings_serial(b.get_warnings_serial().wrapping_add(1));
 }
 
+/// The settings the window shows: every pane, plus the rows of the touchpad picked at the top.
+fn read_window(b: &Bridge<'_>, st: &State) -> Settings {
+    let mut settings = vm::read(b, &st.settings);
+    if let Some(key) = picked_device(b, st) {
+        let base = settings.devices.get(key).cloned();
+        match vm::read_device(b).overrides(base.as_ref()) {
+            Some(o) => {
+                settings.devices.insert(key.clone(), o);
+            }
+            None => {
+                settings.devices.remove(key);
+            }
+        }
+    }
+    settings
+}
+
+/// The key of the touchpad picked at the top of the window, if any is connected.
+fn picked_device<'s>(b: &Bridge<'_>, st: &'s State) -> Option<&'s mp_core::DeviceKey> {
+    let i = usize::try_from(b.get_device_index()).ok()?;
+    st.devices.get(i).map(|d| &d.key)
+}
+
 fn refresh_devices(b: &Bridge<'_>, st: &State) {
     let names: Vec<SharedString> = st
         .devices
@@ -390,6 +419,13 @@ fn refresh_devices(b: &Bridge<'_>, st: &State) {
         })
         .collect();
     b.set_devices(ModelRc::new(VecModel::from(names)));
+    // A touchpad removed may leave the pick past the end: fall back to the first one.
+    let picked = usize::try_from(b.get_device_index()).ok();
+    if picked.is_none_or(|i| i >= st.devices.len()) {
+        b.set_device_index(0);
+    }
+    let overrides = picked_device(b, st).and_then(|k| st.settings.devices.get(k));
+    vm::write_device(b, &vm::DeviceView::of(overrides, &st.settings.dragging));
 }
 
 fn apply_status(b: &Bridge<'_>, s: &mp_ipc::AgentStatus) {

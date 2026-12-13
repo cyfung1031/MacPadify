@@ -535,6 +535,11 @@ pub struct DeviceOverrides {
     pub tracking_speed: Option<f32>,
     /// Overrides `dragging.cursor_speed` for this touchpad.
     pub dragging_cursor_speed: Option<f32>,
+    /// Overrides `dragging.cursor_acceleration` for this touchpad.
+    pub dragging_cursor_acceleration: Option<f32>,
+    /// The three-finger drag runs on this touchpad (when `dragging.style` is `three_finger`).
+    /// Off: three fingers on this touchpad swipe instead, like with the drag style `off`.
+    pub three_finger_drag: bool,
 }
 
 impl Default for DeviceOverrides {
@@ -544,6 +549,8 @@ impl Default for DeviceOverrides {
             enabled: true,
             tracking_speed: None,
             dragging_cursor_speed: None,
+            dragging_cursor_acceleration: None,
+            three_finger_drag: true,
         }
     }
 }

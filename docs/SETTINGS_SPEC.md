@@ -126,7 +126,17 @@ drag — are not rebindable): `look_up`, `smart_zoom`, `rotate_cw`, `rotate_ccw`
 
 - `devices."<device-key>"` where device-key = `vid:pid:hash(device path)` (the reference used
   MD5 of the path; we keep the hash idea, use a stable 64-bit FNV of the path).
-  - `name` (string, user label), `enabled` (bool), `tracking_speed` (Option), `dragging_cursor_speed` (Option)
+  - `name` (string, user label), `enabled` (bool), `tracking_speed` (Option),
+    `dragging_cursor_speed` (Option), `dragging_cursor_acceleration` (Option),
+    `three_finger_drag` (bool, default true).
+  - A `None` speed or acceleration means the global `dragging` value. The drag speed and
+    acceleration apply to drags made on that touchpad. `three_finger_drag = false` turns the
+    three-finger drag off on that touchpad only: three fingers swipe there, as with the drag style
+    `off`. Windows' own three-finger gestures stay off, because they are global (§9).
+  - `tracking_speed` is stored and validated but not used yet: it needs MacPadify's pointer
+    engine, and under the Windows engine the cursor speed is one system-wide setting.
+  - UI: General → DEVICES shows the touchpad picked at the top of the window. An entry is stored
+    only while some value differs from its default.
 - `app_rules[]` — `{ process = "photoshop.exe", disable_all = false, bindings = { … overrides } }`
   First matching rule wins; evaluated by `mp-actions` via `ForegroundApp`. `disable_all`
   suppresses every gesture in that app. A drag already in progress still releases its button;
