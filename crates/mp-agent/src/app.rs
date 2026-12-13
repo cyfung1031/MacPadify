@@ -543,6 +543,7 @@ impl App {
     /// already running is kept: a second request while waiting sends nothing.
     fn ask_window(&mut self, open: ClientId, now: Instant) {
         if let Some(token) = self.activate.on_open(open, now) {
+            mp_platform::allow_foreground_handoff();
             self.send(open, AgentToUi::Activate { token });
         }
     }
@@ -554,6 +555,7 @@ impl App {
             return;
         }
         self.settings_launch_until = Some(now + SETTINGS_START_WAIT);
+        mp_platform::allow_foreground_handoff();
         (self.launch_settings)();
     }
 

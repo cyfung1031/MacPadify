@@ -353,11 +353,13 @@ fn on_incoming(ui: &AppWindow, st: &mut State, incoming: Incoming) {
                 }
             }
             AgentToUi::Activate { token } => {
-                // TODO [P3]: restore if minimised and SetForegroundWindow (winit `focus_window`).
-                // This runs on the UI thread, so a frozen window never gets here and the agent drops
-                // it (UI_DESIGN.md §7 "Frozen window").
+                // Un-minimise and show; Windows activates the window because the agent handed its
+                // foreground right over first (`allow_foreground_handoff`). This runs on the UI
+                // thread, so a frozen window never gets here and the agent drops it (UI_DESIGN.md
+                // §7 "Frozen window").
                 handle_activate(
                     || {
+                        ui.window().set_minimized(false);
                         let _ = ui.window().show();
                     },
                     st.to_agent.as_ref(),

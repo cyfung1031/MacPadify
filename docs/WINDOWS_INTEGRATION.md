@@ -139,6 +139,13 @@ is elevated and the old one is not, it asks the old one to `Quit` (IPC) and take
 (reference behaviour, minus process killing). The same take-over is used by `--uninstall`,
 `--restore-windows` and crash restarts (`--restarts=n` waits up to 5 s for the mutex).
 
+Focus: Windows lets the settings window, a background process, come to the front only when the
+process the user is working with hands its right over. The agent (after a tray click) and a
+second launch (just started by the user) call `AllowSetForegroundWindow(ASFW_ANY)` before
+asking the window to show itself or starting one (`mp_platform::allow_foreground_handoff`).
+The window then un-minimises itself and shows. **VERIFY**: Open Settings from the tray with the
+window minimised, and behind another app, brings it to the front.
+
 ## 8. Misc
 
 - Foreground app: `GetForegroundWindow` → `GetWindowThreadProcessId` →

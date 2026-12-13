@@ -50,6 +50,9 @@ pub fn run(opts: AgentOptions, paths: Paths) -> i32 {
         Ok(InstanceRole::Secondary) => {
             // WINDOWS_INTEGRATION.md §7: the running agent shows its window instead.
             if opts.open_settings {
+                // This launch is what the user just started, so it may hand the foreground on
+                // to the window the agent focuses or starts.
+                mp_platform::allow_foreground_handoff();
                 send_to_running_agent(UiToAgent::OpenSettings);
             }
             return 0;
