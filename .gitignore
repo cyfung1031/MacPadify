@@ -1,2 +1,4 @@
 /target
 .DS_Store
+# Local agent worktrees (git worktree checkouts, not project files).
+.claude/worktrees/

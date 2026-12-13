@@ -12,7 +12,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::action::KeyChord;
+use crate::action::{Action, KeyChord};
 use crate::schema::*;
 
 /// Lower bound of `advanced.finger_settle_ms` (quarantine before a new finger affects motion).
@@ -50,9 +50,13 @@ impl Warning {
 }
 
 /// Clamp every numeric field into range, normalize text fields, and resolve cross-field
-/// conflicts in place. Idempotent: a second call changes nothing and returns no warnings.
+/// conflicts in place. Idempotent: a second call changes nothing. The one warning it repeats is
+/// for a shadowed binding, which is reported on every pass because it is kept, not changed.
 pub fn normalize(s: &mut Settings) -> Vec<Warning> {
     let mut w = Vec::new();
+    // The version describes the schema this build writes, not the data it was given: `version`
+    // arrives from IPC JSON and must not survive a save.
+    s.version = CURRENT_VERSION;
     clamp_ranges(s);
     normalize_text(s);
 
@@ -101,8 +105,79 @@ pub fn normalize(s: &mut Settings) -> Vec<Warning> {
         ));
     }
 
+    // Rule 2b: a binding that a gesture setting claims first is kept, but it can never run, so
+    // it is reported under its row. Reported rather than cleared: the user's choice survives a
+    // later change to the gesture setting.
+    for key in shadowed_bindings(s) {
+        w.push(Warning::new(key, "warn-binding-shadowed"));
+    }
+
     // Rule 5 is runtime (hook install failure) and reported by the agent, not here.
     w
+}
+
+/// Rows of the swipe bindings that a gesture setting claims before them. The mapper
+/// (`mp_actions::mapper::binding_key`) tries, for a swipe, desktops, then three-finger pages
+/// (horizontal only), then Mission Control (up) and App Exposé (down), and only then the
+/// per-direction binding. Returns the rows the user set (`none` shadows nothing visible) whose
+/// finger count and direction a setting claims. Keep in step with `binding_key`.
+fn shadowed_bindings(s: &Settings) -> Vec<&'static str> {
+    let g = &s.gestures;
+    let b = &s.bindings;
+    let pages_claim_three = matches!(
+        g.swipe_between_pages,
+        PageSwipe::Three | PageSwipe::TwoOrThree
+    );
+    let desktops = g.swipe_between_desktops.fingers();
+    let mission = g.mission_control.fingers();
+    let app_expose = g.app_expose.fingers();
+    let horizontal_three = desktops == Some(3) || pages_claim_three;
+    let rows = [
+        (
+            horizontal_three,
+            "bindings.swipe_left_three",
+            &b.swipe_left_three,
+        ),
+        (
+            horizontal_three,
+            "bindings.swipe_right_three",
+            &b.swipe_right_three,
+        ),
+        (
+            mission == Some(3),
+            "bindings.swipe_up_three",
+            &b.swipe_up_three,
+        ),
+        (
+            app_expose == Some(3),
+            "bindings.swipe_down_three",
+            &b.swipe_down_three,
+        ),
+        (
+            desktops == Some(4),
+            "bindings.swipe_left_four",
+            &b.swipe_left_four,
+        ),
+        (
+            desktops == Some(4),
+            "bindings.swipe_right_four",
+            &b.swipe_right_four,
+        ),
+        (
+            mission == Some(4),
+            "bindings.swipe_up_four",
+            &b.swipe_up_four,
+        ),
+        (
+            app_expose == Some(4),
+            "bindings.swipe_down_four",
+            &b.swipe_down_four,
+        ),
+    ];
+    rows.into_iter()
+        .filter(|(claimed, _, action)| *claimed && **action != Action::None)
+        .map(|(_, key, _)| key)
+        .collect()
 }
 
 /// Numeric bounds. `unit` fields are 0‥1; `range` fields clamp to `[lo, hi]`.
@@ -274,6 +349,18 @@ mod tests {
             "second pass must have nothing to report"
         );
         assert_eq!(s, once);
+    }
+
+    #[test]
+    fn normalize_stamps_the_current_version() {
+        for in_memory in [0, 2, 7] {
+            let mut s = Settings {
+                version: in_memory,
+                ..Settings::default()
+            };
+            normalize(&mut s);
+            assert_eq!(s.version, CURRENT_VERSION, "in-memory version {in_memory}");
+        }
     }
 
     #[test]
@@ -781,5 +868,214 @@ mod tests {
         s.app_rules.push(rule.clone());
         normalize(&mut s);
         assert_eq!(s.app_rules, vec![rule]);
+    }
+
+    // ───────────── rule 2b: bindings that a gesture setting shadows ─────────────
+
+    /// A gesture setting change, applied to a test's settings.
+    type Claim = fn(&mut Settings);
+
+    /// Defaults with three-finger drag off and no swipe setting claiming anything, so each test
+    /// sets only the claim it means (the defaults claim four fingers for three of them).
+    fn unclaimed() -> Settings {
+        let mut s = Settings::default();
+        s.dragging.style = DragStyle::Off;
+        s.gestures.swipe_between_desktops = FingerChoice::Off;
+        s.gestures.mission_control = FingerChoice::Off;
+        s.gestures.app_expose = FingerChoice::Off;
+        s
+    }
+
+    fn binding_mut<'a>(b: &'a mut Bindings, key: &str) -> &'a mut Action {
+        match key {
+            "swipe_left_three" => &mut b.swipe_left_three,
+            "swipe_right_three" => &mut b.swipe_right_three,
+            "swipe_up_three" => &mut b.swipe_up_three,
+            "swipe_down_three" => &mut b.swipe_down_three,
+            "swipe_left_four" => &mut b.swipe_left_four,
+            "swipe_right_four" => &mut b.swipe_right_four,
+            "swipe_up_four" => &mut b.swipe_up_four,
+            "swipe_down_four" => &mut b.swipe_down_four,
+            other => panic!("not a swipe binding: {other}"),
+        }
+    }
+
+    fn user_action() -> Action {
+        Action::system(SystemAction::ShowDesktop)
+    }
+
+    #[test]
+    fn every_clash_pair_warns_on_the_shadowed_binding_and_keeps_it() {
+        // (claiming setting, shadowed binding). Each pair is a three- or four-finger swipe that a
+        // gesture setting claims first in `mp_actions::mapper::binding_key`.
+        let clashes: Vec<(Claim, &str)> = vec![
+            (
+                |s| s.gestures.swipe_between_desktops = FingerChoice::Three,
+                "swipe_left_three",
+            ),
+            (
+                |s| s.gestures.swipe_between_desktops = FingerChoice::Three,
+                "swipe_right_three",
+            ),
+            (
+                |s| s.gestures.swipe_between_pages = PageSwipe::Three,
+                "swipe_left_three",
+            ),
+            (
+                |s| s.gestures.swipe_between_pages = PageSwipe::Three,
+                "swipe_right_three",
+            ),
+            (
+                |s| s.gestures.swipe_between_pages = PageSwipe::TwoOrThree,
+                "swipe_right_three",
+            ),
+            (
+                |s| s.gestures.mission_control = FingerChoice::Three,
+                "swipe_up_three",
+            ),
+            (
+                |s| s.gestures.app_expose = FingerChoice::Three,
+                "swipe_down_three",
+            ),
+            (
+                |s| s.gestures.swipe_between_desktops = FingerChoice::Four,
+                "swipe_left_four",
+            ),
+            (
+                |s| s.gestures.swipe_between_desktops = FingerChoice::Four,
+                "swipe_right_four",
+            ),
+            (
+                |s| s.gestures.mission_control = FingerChoice::Four,
+                "swipe_up_four",
+            ),
+            (
+                |s| s.gestures.app_expose = FingerChoice::Four,
+                "swipe_down_four",
+            ),
+        ];
+        for (claim, key) in clashes {
+            let mut s = unclaimed();
+            claim(&mut s);
+            *binding_mut(&mut s.bindings, key) = user_action();
+            let w = warns(&mut s);
+            assert_eq!(
+                w,
+                vec![(format!("bindings.{key}"), "warn-binding-shadowed".into())],
+                "{key}"
+            );
+            assert_eq!(
+                *binding_mut(&mut s.bindings, key),
+                user_action(),
+                "{key} kept"
+            );
+        }
+    }
+
+    #[test]
+    fn non_clashing_settings_and_unset_bindings_do_not_warn() {
+        // Same finger count and direction only: a vertical claim never shadows a horizontal
+        // binding and the reverse, a claim on the other finger count shadows nothing, and an
+        // unset binding (`none`) has nothing to hide.
+        let claims: Vec<(Claim, &str)> = vec![
+            (
+                |s| s.gestures.mission_control = FingerChoice::Three,
+                "swipe_left_three",
+            ),
+            (
+                |s| s.gestures.mission_control = FingerChoice::Three,
+                "swipe_down_three",
+            ),
+            (
+                |s| s.gestures.app_expose = FingerChoice::Four,
+                "swipe_up_four",
+            ),
+            (
+                |s| s.gestures.swipe_between_desktops = FingerChoice::Three,
+                "swipe_up_three",
+            ),
+            (
+                |s| s.gestures.swipe_between_desktops = FingerChoice::Four,
+                "swipe_left_three",
+            ),
+            (
+                |s| s.gestures.swipe_between_pages = PageSwipe::TwoFingerScroll,
+                "swipe_left_three",
+            ),
+            (
+                |s| s.gestures.swipe_between_pages = PageSwipe::TwoOrThree,
+                "swipe_up_three",
+            ),
+            (
+                |s| s.gestures.swipe_between_pages = PageSwipe::Three,
+                "swipe_left_four",
+            ),
+            (
+                |s| s.gestures.swipe_between_desktops = FingerChoice::Off,
+                "swipe_left_three",
+            ),
+            (
+                |s| s.gestures.mission_control = FingerChoice::Four,
+                "swipe_up_three",
+            ),
+        ];
+        for (claim, key) in claims {
+            let mut s = unclaimed();
+            claim(&mut s);
+            *binding_mut(&mut s.bindings, key) = user_action();
+            assert!(warns(&mut s).is_empty(), "{key}");
+        }
+        // The claimed rows themselves, with every swipe binding unset, are silent too.
+        let mut s = unclaimed();
+        s.gestures.swipe_between_desktops = FingerChoice::Three;
+        s.gestures.mission_control = FingerChoice::Four;
+        s.gestures.app_expose = FingerChoice::Three;
+        assert!(warns(&mut s).is_empty());
+    }
+
+    #[test]
+    fn three_finger_drag_turns_a_three_finger_claim_into_a_four_finger_one() {
+        // Rule 1 moves Mission Control to four fingers, so the four-finger binding is the one hidden.
+        let mut s = Settings::default();
+        s.gestures.mission_control = FingerChoice::Three;
+        s.bindings.swipe_up_four = user_action();
+        s.bindings.swipe_up_three = user_action();
+        let w = warns(&mut s);
+        assert_eq!(
+            w,
+            vec![
+                (
+                    "gestures.mission_control".into(),
+                    "warn-moved-to-four-fingers-drag".into()
+                ),
+                (
+                    "bindings.swipe_up_four".into(),
+                    "warn-binding-shadowed".into()
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_rule_2_fallback_and_a_shadowed_three_finger_row_are_both_reported() {
+        // Desktops win the horizontal three-finger clash (rule 2), which also hides the row.
+        let mut s = unclaimed();
+        s.gestures.swipe_between_desktops = FingerChoice::Three;
+        s.gestures.swipe_between_pages = PageSwipe::TwoOrThree;
+        s.bindings.swipe_left_three = user_action();
+        let w = warns(&mut s);
+        assert_eq!(
+            w,
+            vec![
+                (
+                    "gestures.swipe_between_pages".into(),
+                    "warn-pages-conflict-desktops".into()
+                ),
+                (
+                    "bindings.swipe_left_three".into(),
+                    "warn-binding-shadowed".into()
+                ),
+            ]
+        );
     }
 }
