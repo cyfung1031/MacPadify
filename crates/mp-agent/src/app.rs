@@ -10,8 +10,8 @@ use mp_config::{normalize, KeyChord, Paths, Settings, SettingsStore, SystemPlan,
 use mp_core::{CommandBatch, DeviceInfo};
 use mp_ipc::{AgentState, AgentStatus, AgentToUi, Capabilities, UiToAgent, PROTOCOL_VERSION};
 use mp_platform::{
-    Autostart, AutostartMode, Elevation, Hotkeys, Platform, SingleInstance, SuppressPolicy,
-    Suppressor, SystemTouchpad, Tray, TrayCommand,
+    Autostart, AutostartMode, Elevation, Hotkeys, OutputSink, Platform, SingleInstance,
+    SuppressPolicy, Suppressor, SystemTouchpad, Tray, TrayCommand,
 };
 
 use crate::engine_thread::EngineThread;
@@ -35,6 +35,39 @@ const SETTINGS_START_WAIT: Duration = Duration::from_secs(10);
 /// How often the output thread retries an injection that failed (a release still owed), while
 /// no new output arrives.
 const OUTPUT_RETRY: Duration = Duration::from_millis(250);
+
+/// How long the output thread keeps retrying its last release when the agent stops. Windows
+/// refuses injection while an elevated window is in front (UIPI); a few seconds gives the user's
+/// focus change a chance and stays inside the 5 s end-of-session budget.
+const FINAL_RELEASE_WAIT: Duration = Duration::from_secs(3);
+/// Pause between final release attempts.
+const FINAL_RELEASE_STEP: Duration = Duration::from_millis(100);
+
+/// Releases every button and key the sink still holds, retrying every `step` for up to `wait`.
+/// Returns whether the release went through; a final failure is logged with what the user can do.
+fn final_release(output: &mut dyn OutputSink, wait: Duration, step: Duration) -> bool {
+    let deadline = Instant::now() + wait;
+    let mut attempts = 0u32;
+    loop {
+        attempts += 1;
+        match output.release_all() {
+            Ok(()) => {
+                if attempts > 1 {
+                    log::info!("final release went through after {attempts} attempts");
+                }
+                return true;
+            }
+            Err(e) if Instant::now() + step > deadline => {
+                log::error!(
+                    "could not release held mouse buttons or keys before exiting ({attempts} \
+                     attempts): {e}. If a button or key seems held, press and release it."
+                );
+                return false;
+            }
+            Err(_) => std::thread::sleep(step),
+        }
+    }
+}
 
 /// Engine → output thread. Backpressure instead of unbounded growth if `SendInput` stalls.
 const OUTPUT_QUEUE: usize = 256;
@@ -200,7 +233,7 @@ impl App {
                         }
                     }
                 }
-                let _ = output.release_all();
+                final_release(output.as_mut(), FINAL_RELEASE_WAIT, FINAL_RELEASE_STEP);
             })
             .map_err(|e| e.to_string())?;
 
@@ -831,6 +864,58 @@ mod tests {
     use mp_platform::mock::{MemorySystemTouchpad, MockOptions};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex;
+
+    /// An output sink whose `release_all` fails its first `failures` calls.
+    struct RefusingSink {
+        failures: u32,
+        calls: u32,
+    }
+
+    impl OutputSink for RefusingSink {
+        fn send(&mut self, _: &[mp_core::OutputCommand]) -> mp_platform::Result<()> {
+            Ok(())
+        }
+        fn release_all(&mut self) -> mp_platform::Result<()> {
+            self.calls += 1;
+            if self.calls <= self.failures {
+                return Err(mp_platform::Error::Os {
+                    api: "SendInput",
+                    detail: "refused".into(),
+                });
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn the_final_release_is_retried_until_it_goes_through() {
+        let mut sink = RefusingSink {
+            failures: 3,
+            calls: 0,
+        };
+        assert!(final_release(
+            &mut sink,
+            Duration::from_secs(5),
+            Duration::from_millis(1)
+        ));
+        assert_eq!(sink.calls, 4);
+    }
+
+    #[test]
+    fn the_final_release_gives_up_after_its_wait() {
+        let mut sink = RefusingSink {
+            failures: u32::MAX,
+            calls: 0,
+        };
+        let start = Instant::now();
+        assert!(!final_release(
+            &mut sink,
+            Duration::from_millis(30),
+            Duration::from_millis(5)
+        ));
+        assert!(sink.calls >= 2, "it retried");
+        assert!(start.elapsed() < Duration::from_secs(2), "and stopped");
+    }
 
     /// Global pause hotkey registrar that fails its next `failures` calls.
     #[derive(Default)]
