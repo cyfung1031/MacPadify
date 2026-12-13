@@ -339,7 +339,7 @@ promotion exception above, and the tests below. Tests:
   held output is always released. A `Begin` proposed by the owner is ignored.
 - `tick` reaches only recognizers whose `next_deadline` has passed. An expired cooldown is cleared
   on the first frame or tick at or after its end.
-- Disabled-by-config recognizers are not constructed (`EngineConfig::build_recognizers`).
+- Disabled-by-config recognizers are not constructed (`recognizers::build`).
 
 ## 6. Transfer curves (`mp-actions/src/transfer.rs`)
 
@@ -371,7 +371,7 @@ engine units once (mm, µs, enabled recognizer list). The engine never reads `Se
 
 ## 8. Test strategy
 
-- Unit tests per recognizer with scripted `TouchState`s (`mp-engine/src/testkit.rs` builders:
-  `fingers(3).at(...).move_by(...)`).
+- Unit tests per recognizer with scripted frames (`mp-engine/src/testkit.rs`:
+  `Script::new().down(..).hold_ms(..).move_all(..).up_all().frames()`, TESTING.md §4).
 - Golden replay tests: `fixtures/*.mprec` → events must equal `fixtures/*.events`.
   Record real ones on Windows with `macpadify-replay record`.

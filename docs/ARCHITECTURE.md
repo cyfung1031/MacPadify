@@ -159,7 +159,7 @@ macpadify/
 │  ├─ mp-settings   lib: Slint UI; talks to the agent over mp-ipc
 │  ├─ macpadify     bin `macpadify.exe`: CLI modes, file logger, panic hook, manifest
 │  └─ mp-replay     bin (dev tool, not shipped): record/replay/inspect frame logs
-└─ fixtures/        recorded *.mprec frame logs + expected *.events golden files
+└─ fixtures/        recorded *.mprec frame logs + expected *.events golden files (from P2)
 ```
 
 Dependency direction (no cycles, arrows point to dependencies):
