@@ -215,7 +215,19 @@ whole rule (both logged only).
    master switch and `zoom_in_out` are on.
 5. `pointer_engine = macpadify` ⇒ requires the suppressor; if the hook fails to install the
    agent falls back to `windows` and reports a warning.
-6. `secondary_click = bottom_left` ⇒ OS right-click zone off; ENG+SUP remaps.
+6. `secondary_click = bottom_left` ⇒ OS right-click zone off; ENG+SUP remaps. Until the engine's
+   `Click` recognizer works (`ENGINE_CLICK_READY`, ROADMAP P5) the engine cannot see the corner
+   click, so Windows' two-finger tap right-click stays on in its place and the choice reads
+   "(later version)".
+
+**Not recognized yet (ROADMAP P5).** These settings are kept in the file but do nothing until
+their recognizer works. The settings window says so, and greys out the toggles:
+- `Click` (`ENGINE_CLICK_READY`): the three-finger click (`bindings.click_three`),
+  `look_up = force_click` and `secondary_click = bottom_left` (both labelled "(later version)").
+- `Rotate` (`ENGINE_ROTATE_READY`): `scroll_zoom.rotate` and `bindings.rotate_cw/ccw`.
+- `ThumbPinch` (`ENGINE_THUMB_PINCH_READY`): `gestures.launchpad`, `gestures.show_desktop` and
+  their bindings.
+- `Pointer`, `Scroll` and `Pinch`: the engine choices, see rule 4 and `ENGINE_*_READY`.
 7. `smart_zoom` vs Windows two-finger tap: Windows emits a right-click for each two-finger
    tap, so a two-finger double-tap would also right-click twice. Smart zoom therefore needs
    MacPadify to own two-finger tap (OS `twoFingerTapEnabled = off`, engine emits the secondary

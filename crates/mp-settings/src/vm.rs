@@ -1,6 +1,7 @@
 //! View-model: Settings ⇄ `Bridge` properties. Option tables here are the single source of
 //! truth for dropdown order (the markup only shows the labels Rust gives it).
 
+use mp_config::system_plan::{ENGINE_CLICK_READY, ENGINE_ROTATE_READY, ENGINE_THUMB_PINCH_READY};
 use mp_config::*;
 use slint::{ModelRc, SharedString, VecModel};
 
@@ -118,6 +119,42 @@ pub fn value_at<T: Copy>(table: &[(&str, T)], i: i32, fallback: T) -> T {
         .unwrap_or(fallback)
 }
 
+/// Suffix of a choice the engine cannot do yet. A ComboBox cannot disable one entry, so the label
+/// says it instead.
+pub const LATER_SUFFIX: &str = " (later version)";
+
+/// Subtitle of a row whose gesture the engine does not recognize yet.
+pub const LATER_NOTE: &str =
+    "Comes in a later version: MacPadify does not recognize this gesture yet";
+
+/// [`labels`], with [`LATER_SUFFIX`] on the entries `ready` refuses.
+fn marked_labels<T>(table: &[(&str, T)], ready: impl Fn(&T) -> bool) -> ModelRc<SharedString> {
+    ModelRc::new(VecModel::from(marked_label_texts(table, ready)))
+}
+
+fn marked_label_texts<T>(table: &[(&str, T)], ready: impl Fn(&T) -> bool) -> Vec<SharedString> {
+    table
+        .iter()
+        .map(|(l, v)| {
+            if ready(v) {
+                SharedString::from(*l)
+            } else {
+                SharedString::from(format!("{l}{LATER_SUFFIX}"))
+            }
+        })
+        .collect()
+}
+
+/// Whether the engine recognizes the gesture of binding `key` (a `Bindings` field name).
+pub fn binding_ready(key: &str) -> bool {
+    match key {
+        "launchpad" | "show_desktop" => ENGINE_THUMB_PINCH_READY,
+        "rotate_cw" | "rotate_ccw" => ENGINE_ROTATE_READY,
+        "click_three" => ENGINE_CLICK_READY,
+        _ => true,
+    }
+}
+
 fn labels<T>(table: &[(&str, T)]) -> ModelRc<SharedString> {
     ModelRc::new(VecModel::from(
         table
@@ -213,6 +250,7 @@ fn binding_rows(s: &Settings, table: &[(&str, &str)]) -> ModelRc<BindingRow> {
             key: (*key).into(),
             title: (*title).into(),
             action: binding_mut(&mut b, key).map_or(0, |a| action_index(a)),
+            note: if binding_ready(key) { "" } else { LATER_NOTE }.into(),
         })
         .collect();
     ModelRc::new(VecModel::from(rows))
@@ -286,8 +324,14 @@ pub fn error_text(message_id: &str, detail: &str) -> String {
 // ───────────────────────────── Settings ⇄ Bridge ─────────────────────────────
 
 pub fn install_options(b: &Bridge<'_>) {
-    b.set_look_up_options(labels(LOOK_UP));
-    b.set_secondary_click_options(labels(SECONDARY_CLICK));
+    b.set_look_up_options(marked_labels(LOOK_UP, |v| {
+        *v != LookUp::ForceClick || ENGINE_CLICK_READY
+    }));
+    b.set_secondary_click_options(marked_labels(SECONDARY_CLICK, |v| {
+        *v != SecondaryClick::BottomLeft || ENGINE_CLICK_READY
+    }));
+    b.set_rotate_ready(ENGINE_ROTATE_READY);
+    b.set_thumb_pinch_ready(ENGINE_THUMB_PINCH_READY);
     b.set_engine_options(labels(ENGINE));
     b.set_pointer_engine_ready(mp_config::system_plan::ENGINE_POINTER_READY);
     b.set_scroll_engine_ready(mp_config::system_plan::ENGINE_SCROLL_READY);
@@ -541,6 +585,24 @@ pub fn read_device(b: &Bridge<'_>) -> DeviceView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gestures_the_engine_cannot_recognize_are_marked() {
+        assert_eq!(binding_ready("launchpad"), ENGINE_THUMB_PINCH_READY);
+        assert_eq!(binding_ready("show_desktop"), ENGINE_THUMB_PINCH_READY);
+        assert_eq!(binding_ready("rotate_cw"), ENGINE_ROTATE_READY);
+        assert_eq!(binding_ready("click_three"), ENGINE_CLICK_READY);
+        assert!(binding_ready("mission_control"));
+        for (key, _) in MAIN_BINDINGS.iter().chain(EXTRA_BINDINGS) {
+            let mut b = Bindings::default();
+            assert!(binding_mut(&mut b, key).is_some(), "{key} is a binding");
+        }
+
+        let look_up = marked_label_texts(LOOK_UP, |v| *v != LookUp::ForceClick);
+        assert_eq!(look_up[0], "Off");
+        assert!(look_up[2].ends_with(LATER_SUFFIX));
+        assert_eq!(look_up.len(), LOOK_UP.len());
+    }
 
     #[test]
     fn a_touchpad_without_overrides_shows_the_global_drag_and_stores_nothing() {
