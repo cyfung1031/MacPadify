@@ -6,6 +6,7 @@ export struct BindingRow {
     key: string,          // Bindings field name, e.g. "mission_control"
     title: string,
     action: int,          // index into Bridge.action-options
+    note: string,         // row subtitle, e.g. that the gesture comes in a later version
 }
 
 export struct LiveContact {
@@ -97,6 +98,11 @@ export global Bridge {
     in-out property <int> scroll-engine;
     /// Whether the MacPadify scroll engine works (`ENGINE_SCROLL_READY`).
     in property <bool> scroll-engine-ready;
+    /// Whether the engine recognizes rotation (`ENGINE_ROTATE_READY`).
+    in property <bool> rotate-ready;
+    /// Whether the engine recognizes thumb pinches (`ENGINE_THUMB_PINCH_READY`): Launchpad and
+    /// Show Desktop.
+    in property <bool> thumb-pinch-ready;
     in-out property <float> scroll-speed;
     in-out property <int> momentum;
     in-out property <bool> zoom-in-out;

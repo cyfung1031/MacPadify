@@ -30,10 +30,16 @@ export component ScrollZoomPane inherits ScrollView {
         }
         Row {
             title: "Rotate";
-            subtitle: "Rotate with two fingers";
+            subtitle: Bridge.rotate-ready
+                ? "Rotate with two fingers"
+                : "Comes in a later version: MacPadify does not recognize this gesture yet";
             key: "scroll_zoom.rotate";
             preview: "rotate";
-            Toggle { accessible-label: "Rotate"; checked <=> Bridge.rotate; }
+            Toggle {
+                accessible-label: "Rotate";
+                enabled: Bridge.loaded && Bridge.rotate-ready;
+                checked <=> Bridge.rotate;
+            }
         }
         Disclosure {
             Row {

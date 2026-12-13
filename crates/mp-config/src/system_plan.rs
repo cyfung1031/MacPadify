@@ -97,6 +97,21 @@ pub fn engine_takes_pinch(s: &Settings, pinch_ready: bool) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct SystemPlan(pub BTreeMap<SystemTouchpadKey, u32>);
 
+/// Whether the engine's `Click` recognizer works. It does not yet: it is a stub until ROADMAP P5.
+/// Three settings need it: the three-finger click (`bindings.click_three`), force click for look
+/// up (`look_up = force_click`) and the bottom-left right-click corner
+/// (`secondary_click = bottom_left`). Until then the settings window marks them "later version",
+/// and with `bottom_left` Windows keeps its two-finger tap right-click, so right-click still works.
+pub const ENGINE_CLICK_READY: bool = false;
+
+/// Whether the engine's `Rotate` recognizer works. It does not yet (ROADMAP P5): the settings
+/// window shows `scroll_zoom.rotate` and the rotate bindings as "later version".
+pub const ENGINE_ROTATE_READY: bool = false;
+
+/// Whether the engine's `ThumbPinch` recognizer works. It does not yet (ROADMAP P5): the settings
+/// window shows Launchpad and Show Desktop as "later version".
+pub const ENGINE_THUMB_PINCH_READY: bool = false;
+
 impl SystemPlan {
     /// Build the plan for `s`. When `general.enabled` is false or
     /// `manage_windows_gestures` is false, only the plain mirrored settings (tap, speed …) are
@@ -128,9 +143,13 @@ fn plan_with(s: &Settings, scroll_ready: bool, pinch_ready: bool) -> SystemPlan 
             DragStyle::DoubleTap | DragStyle::DoubleTapLock
         )),
     );
+    // The bottom-left corner needs the engine's click recognizer. Until it works, Windows'
+    // two-finger tap stands in, so a user who picks it still has a right-click.
+    let bottom_left_fallback =
+        p.secondary_click == SecondaryClick::BottomLeft && !ENGINE_CLICK_READY;
     m.insert(
         K::TwoFingerTapEnabled,
-        on(p.secondary_click == SecondaryClick::TwoFinger),
+        on(p.secondary_click == SecondaryClick::TwoFinger || bottom_left_fallback),
     );
     m.insert(
         K::RightClickZoneEnabled,
@@ -234,6 +253,19 @@ mod tests {
         assert_eq!(plan.0.get(&SystemTouchpadKey::TapAndDragEnabled), Some(&0));
         assert_eq!(plan.0.get(&SystemTouchpadKey::PanEnabled), Some(&1));
         assert_eq!(plan.0.get(&SystemTouchpadKey::CursorSpeed), Some(&10));
+    }
+
+    #[test]
+    fn bottom_left_keeps_a_windows_right_click_until_the_engine_can_click() {
+        let mut s = Settings::default();
+        s.point_click.secondary_click = SecondaryClick::BottomLeft;
+        let plan = SystemPlan::from_settings(&s);
+        assert_eq!(
+            plan.0.get(&SystemTouchpadKey::RightClickZoneEnabled),
+            Some(&0)
+        );
+        let two_finger_tap = plan.0.get(&SystemTouchpadKey::TwoFingerTapEnabled);
+        assert_eq!(two_finger_tap, Some(&u32::from(!ENGINE_CLICK_READY)));
     }
 
     #[test]

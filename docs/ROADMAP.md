@@ -58,6 +58,10 @@ Status: `Scroll`, `Pinch`, `Rotate`, `ThumbPinch`, `Pointer` and `Click` exist a
 - `Scroll` (macpadify engine + momentum), `Pinch`, `Rotate`, `ThumbPinch`, `Pointer`,
   bottom-left secondary click (the `hook.rs` suppressor already swallows touchpad motion and
   wheel), app rules, per-device overrides.
+- Exit item: when `Click`, `Rotate` or `ThumbPinch` work, set `ENGINE_CLICK_READY`,
+  `ENGINE_ROTATE_READY` or `ENGINE_THUMB_PINCH_READY` (`mp-config::system_plan`). Until then
+  the settings window marks their rows "later version" (SETTINGS_SPEC §9), and
+  `secondary_click = bottom_left` keeps Windows' two-finger tap right-click on.
 - Exit item: when `Pointer` / `Scroll` work, set `ENGINE_POINTER_READY` / `ENGINE_SCROLL_READY`
   (`mp-config::system_plan`); until then choosing the MacPadify engines changes nothing and
   the settings window shows them as unavailable.
