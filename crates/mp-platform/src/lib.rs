@@ -74,6 +74,15 @@ pub fn launch_agent(elevated: bool) -> Result<()> {
     }
 }
 
+/// Lets any process take the foreground once: called just before asking the settings window
+/// to show itself, or starting one. Windows lets a background process (the settings window)
+/// bring itself to the front only when the process the user is working with (the agent, after
+/// a tray click, or a second launch of the exe) hands its right over. Best effort.
+pub fn allow_foreground_handoff() {
+    #[cfg(windows)]
+    windows::foreground::allow_any();
+}
+
 /// Opens `dir` in the file manager (Explorer), creating it first so a fresh data folder works.
 /// Elsewhere (the mock platform's development loop) it only logs.
 pub fn open_folder(dir: &std::path::Path) -> Result<()> {
