@@ -13,7 +13,7 @@ x86_64-pc-windows-msvc` green, and the listed manual checks on Windows.
 Workspace, all crates, all types, traits, settings schema with defaults/validation, IPC
 protocol, Slint shell with all tabs and rows bound, mock platform, docs.
 
-## P1 — Pure core (macOS-doable)
+## P1 — Pure core (macOS-doable) (done)
 - `mp-core::assembler` (hybrid mode), `record` read/write.
 - `mp-engine`: tracker, arbiter, `ThreeFingerDrag`, `Tap`, `Swipe`, `EdgeSwipe`.
 - `mp-actions`: mapper, transfer curves, key-chord parsing.
@@ -21,6 +21,8 @@ protocol, Slint shell with all tabs and rows bound, mock platform, docs.
 - Synthetic tests from `testkit`.
 
 ## P2 — Windows input/output (needs Windows)
+Status: the agent threads are wired and `macpadify-replay run`/`info` work. The Win32 pieces below
+are still `todo!("[P2]")` (`grep -rn 'todo!("\[P2\]' crates`).
 - `rawinput.rs`, `sendinput.rs` (incl. `emergency_release`), `instance.rs`, `tray.rs` (incl.
   session/power/end-session events), `perf.rs`, agent threads wired; log level from settings.
 - `macpadify-replay record` working; record the fixture list in `TESTING.md`.
@@ -30,6 +32,9 @@ protocol, Slint shell with all tabs and rows bound, mock platform, docs.
 - Measure and record the budgets in ARCHITECTURE.md §11 (exe size, private bytes, idle wakeups).
 
 ## P3 — Settings UI end-to-end
+Status: the view model, every row, offline-safe edits, the one-window rule and the live
+visualizer work against the mock platform. `pipe.rs` (the Windows transport) is still
+`todo!("[P3]")`.
 - `pipe.rs` (named pipe + SDDL), vm, every row live; Try-it sandbox; live visualizer;
   `Activate` brings the window to the front.
 - Manual: every row changes behaviour without restart; warnings shown on conflicts.
@@ -44,6 +49,8 @@ protocol, Slint shell with all tabs and rows bound, mock platform, docs.
   elevated Task Manager when "Work with administrator apps" is on.
 
 ## P5 — Advanced engines
+Status: `Scroll`, `Pinch`, `Rotate`, `ThumbPinch`, `Pointer` and `Click` exist as inert
+`stub_recognizer!`s that propose nothing; the tracker already classifies pinch thumbs.
 - `Scroll` (macpadify engine + momentum), `Pinch`, `Rotate`, `ThumbPinch`, `Pointer`,
   `hook.rs` suppressor, bottom-left secondary click, app rules, per-device overrides.
 - Exit item: when `Pinch` and the mapper emit zoom, set `ENGINE_PINCH_READY` to `true`

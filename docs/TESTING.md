@@ -17,11 +17,15 @@ Commands:
 ```bash
 cargo test --workspace
 cargo check --workspace --target x86_64-pc-windows-msvc
-MACPADIFY_CONFIG_DIR=/tmp/tf cargo run -p macpadify -- --mock --script fixtures/demo.mprec --loop
+MACPADIFY_CONFIG_DIR=/tmp/tf cargo run -p macpadify -- --mock                # agent + settings window
 MACPADIFY_CONFIG_DIR=/tmp/tf cargo run -p macpadify -- --mock --background   # agent only
 cargo run -p macpadify -- --settings                           # a second window against it
-cargo run -p mp-replay -- run fixtures/three_finger_drag_basic.mprec
+cargo run -p macpadify -- --mock --script my.mprec --loop      # replay a recording as input
+cargo run -p mp-replay -- run my.mprec [--settings s.toml]     # print events and commands
 ```
+
+No recordings are committed yet: `fixtures/` gets them in P2, once `macpadify-replay record`
+works on Windows (§3). Until then `--mock` without `--script` runs a pad that never touches.
 
 Lifecycle checks that run on macOS with the mock (no Windows needed):
 - a second `macpadify --mock --background` exits 0 while the first keeps running;
@@ -40,7 +44,8 @@ Raw (pre-assembler) reports are stored so the assembler is covered by replay too
 
 ## 3. Golden tests
 
-`mp-engine/tests/replay.rs` (to create in P2, once fixtures exist) iterates `fixtures/*.mprec`; for each, runs
+A golden runner (to create in P2, once fixtures exist, next to the replay tests in
+`mp-replay/tests/`) iterates `fixtures/*.mprec`; for each, runs
 assembler → engine → mapper with `fixtures/<name>.settings.toml` (or defaults) and compares
 the event+command stream to `fixtures/<name>.events` (one `Debug` line per event).
 `MP_BLESS=1 cargo test` rewrites goldens; review diffs in PRs.
@@ -53,8 +58,23 @@ Fixtures to record on hardware first (ROADMAP phase 2):
 
 ## 4. Synthetic fixtures
 
-Until real recordings exist, `mp-engine/src/testkit.rs` generates frames:
-`Script::new(dev).down(3, at).move_all(dx, dy, over_ms).up_all()` → `Vec<Frame>`.
+Until real recordings exist, `mp-engine/src/testkit.rs` generates frames at the 8 ms report
+period (positions in mm):
+
+```rust
+let frames: Vec<Frame> = Script::new()
+    .down(&[Vec2::new(30.0, 30.0), Vec2::new(45.0, 30.0), Vec2::new(60.0, 30.0)])
+    .hold_ms(60)                           // settle
+    .move_all(Vec2::new(20.0, 0.0), 200)   // every finger, linearly
+    .press(true)                           // physical button
+    .up(1)                                 // lift the most recent finger
+    .up_all()
+    .frames();
+```
+
+`mp-replay/tests/replay.rs` checks deadline order on synthetic raw recordings
+(`mp-replay/tests/common/mod.rs`): `mp_replay::replay` and the agent drive the same
+`mp_engine::DevicePipeline`, so every lift, tap window and release delay fires at its own time.
 
 `mp-actions/tests/pipeline.rs` is the end-to-end check that needs no recordings. It synthesizes raw
 HID reports on the mock pad, runs them through assembler → engine (default settings) → mapper, and

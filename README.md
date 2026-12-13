@@ -8,8 +8,13 @@ A ground-up redesign inspired by
 Grennerat (MIT). No code is copied from it; its behaviour is documented in
 `references/threefingerdragonwindows.md`.
 
-**Status: P0 skeleton.** Every crate, type, trait, setting, message and screen exists; behaviour
-is filled in phase by phase (`docs/ROADMAP.md`). Unfilled pieces are `todo!("[Pn] …")`.
+**Status: pre-alpha, not usable on Windows yet.** The platform-independent core (ROADMAP P1) is
+implemented and tested: frame assembly, contact tracking, the arbiter, three-finger drag, tap,
+swipe and edge swipe, the action mapper, settings validation and migration, the agent, the IPC
+protocol and the settings window running against the mock platform. The Win32 side (raw input,
+`SendInput`, tray, named pipe, system touchpad settings; P2–P4) is still `todo!("[Pn] …")`, and
+the P5 recognizers (scroll, pinch, rotate, thumb pinch, pointer, click) are inert stubs. Progress
+per phase: `docs/ROADMAP.md`.
 
 ## Start here
 
