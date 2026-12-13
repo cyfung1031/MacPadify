@@ -85,11 +85,17 @@ mod tests {
 
     #[test]
     fn arguments_are_quoted_only_when_needed() {
-        assert_eq!(command_line(&["--apply-elevation=on"]), "--apply-elevation=on");
+        assert_eq!(
+            command_line(&["--apply-elevation=on"]),
+            "--apply-elevation=on"
+        );
         assert_eq!(command_line(&["a b", "c"]), "\"a b\" c");
         assert_eq!(command_line(&[""]), "\"\"");
         assert_eq!(command_line(&["say \"hi\""]), "\"say \\\"hi\\\"\"");
-        assert_eq!(command_line(&["C:\\dir with space\\"]), "\"C:\\dir with space\\\\\"");
+        assert_eq!(
+            command_line(&["C:\\dir with space\\"]),
+            "\"C:\\dir with space\\\\\""
+        );
         assert_eq!(command_line(&["C:\\plain\\path"]), "C:\\plain\\path");
     }
 }

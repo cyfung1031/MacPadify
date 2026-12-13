@@ -167,9 +167,18 @@ impl App {
             .name("output".into())
             .spawn(move || {
                 mp_platform::perf::boost_current_thread();
+                // SendInput fails for every batch while an elevated window is in front (UIPI),
+                // so a run of failures is logged at powers of two, not hundreds of times a second.
+                let mut failures = 0u32;
                 for cmds in out_rx {
-                    if let Err(e) = output.send(&cmds) {
-                        log::warn!("output failed: {e}");
+                    match output.send(&cmds) {
+                        Ok(()) => failures = 0,
+                        Err(e) => {
+                            failures = failures.saturating_add(1);
+                            if failures.is_power_of_two() {
+                                log::warn!("output failed ({failures} in a row): {e}");
+                            }
+                        }
                     }
                 }
                 let _ = output.release_all();

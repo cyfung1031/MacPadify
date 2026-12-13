@@ -95,6 +95,9 @@ mod tests {
 
     #[test]
     fn the_name_is_per_user_in_the_session_namespace() {
-        assert_eq!(mutex_name("S-1-5-21-1"), "Local\\MacPadify.Agent.S-1-5-21-1");
+        assert_eq!(
+            mutex_name("S-1-5-21-1"),
+            "Local\\MacPadify.Agent.S-1-5-21-1"
+        );
     }
 }

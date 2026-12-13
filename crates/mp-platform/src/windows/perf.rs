@@ -44,8 +44,7 @@ pub fn init_process() {
 /// Raises the calling thread's priority; called first by the input and engine threads.
 pub fn boost_current_thread() {
     // SAFETY: the pseudo-handle refers to the calling thread and needs no closing.
-    if let Err(e) = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL) }
-    {
+    if let Err(e) = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL) } {
         log::warn!("SetThreadPriority failed: {e}");
     }
 }
