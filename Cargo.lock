@@ -2613,7 +2613,6 @@ dependencies = [
  "mp-config",
  "mp-core",
  "mp-engine",
- "toml",
 ]
 
 [[package]]

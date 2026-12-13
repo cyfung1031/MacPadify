@@ -457,17 +457,28 @@ mod tests {
 
         pub struct Counting;
 
+        // Test-only allocator hook: the one place these tests need `unsafe`.
+        #[allow(unsafe_code)]
+        // SAFETY: each method forwards to `System` with its arguments unchanged, so `System`'s
+        // guarantees carry over. The only addition is a thread-local counter; `try_with` keeps it
+        // from panicking during thread teardown, and it never allocates.
         unsafe impl GlobalAlloc for Counting {
             unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
                 let _ = ALLOCS.try_with(|c| c.set(c.get() + 1));
-                System.alloc(layout)
+                // SAFETY: the caller upholds `GlobalAlloc::alloc`'s contract (valid, non-zero-sized
+                // layout), and `System` is the allocator that contract refers to.
+                unsafe { System.alloc(layout) }
             }
             unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-                System.dealloc(ptr, layout)
+                // SAFETY: the caller guarantees `ptr` came from `alloc`/`realloc` with this `layout`,
+                // and both forwarded to `System`, so `System.dealloc` is the matching free.
+                unsafe { System.dealloc(ptr, layout) }
             }
             unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
                 let _ = ALLOCS.try_with(|c| c.set(c.get() + 1));
-                System.realloc(ptr, layout, new_size)
+                // SAFETY: the caller guarantees `ptr` is a live allocation from this allocator with
+                // `layout`, and `new_size` is valid for it; both are forwarded to `System` unchanged.
+                unsafe { System.realloc(ptr, layout, new_size) }
             }
         }
 
@@ -1572,10 +1583,10 @@ mod tests {
         struct Probe;
 
         impl log::Log for Probe {
-            fn enabled(&self, _: &log::Metadata) -> bool {
+            fn enabled(&self, _: &log::Metadata<'_>) -> bool {
                 true
             }
-            fn log(&self, record: &log::Record) {
+            fn log(&self, record: &log::Record<'_>) {
                 if ARMED.try_with(|a| a.get()).unwrap_or(false) {
                     RECORDS.fetch_add(1, Ordering::Relaxed);
                     if record.args().as_str().is_none() {
