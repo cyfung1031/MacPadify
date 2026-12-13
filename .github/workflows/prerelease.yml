@@ -1,0 +1,158 @@
+name: Pre-release
+
+# Manual only: builds macpadify.exe for Windows x64 and arm64 from the selected branch and, when
+# `publish` is on, publishes them as a GitHub pre-release under the given tag (created on the
+# run's commit). Every build is unsigned and labelled for testing; the release notes say how to
+# put Windows' own touchpad settings back.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Pre-release tag, for example v0.1.0-alpha.1 (must contain a hyphen)
+        required: true
+        type: string
+      publish:
+        description: Publish the pre-release (off = build the artifacts only)
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: prerelease-${{ inputs.tag }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build ${{ matrix.arch }}
+    runs-on: windows-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - arch: x64
+            target: x86_64-pc-windows-msvc
+          - arch: arm64
+            target: aarch64-pc-windows-msvc
+    steps:
+      - name: Check the tag
+        shell: bash
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-[0-9A-Za-z.]+$ ]]; then
+            echo "::error::'$TAG' is not a pre-release tag like v0.1.0-alpha.1"
+            exit 1
+          fi
+
+      # Same SHA-256 checkout as ci.yml: actions/checkout cannot read this repository's object
+      # format. The fetched commit is verified against github.sha.
+      - name: Check out (SHA-256 repository)
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ github.sha }}
+        run: |
+          git init --quiet --object-format=sha256 .
+          git remote add origin "https://github.com/${{ github.repository }}"
+          git fetch --no-tags --depth=1 origin "${{ github.ref }}"
+          actual="$(git rev-parse FETCH_HEAD)"
+          if [ "$actual" != "$EXPECTED_SHA" ]; then
+            echo "::error::${{ github.ref }} moved: expected $EXPECTED_SHA, fetched $actual. Re-run on the new commit."
+            exit 1
+          fi
+          git checkout --quiet --detach FETCH_HEAD
+
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ matrix.target }}
+
+      # The x64 runner also runs the tests; arm64 is cross-compiled and cannot run them there.
+      - name: Test
+        if: matrix.arch == 'x64'
+        run: cargo test --workspace --locked
+
+      # .cargo/config.toml enables +crt-static, so the exe needs no Visual C++ Redistributable.
+      - name: Build release executable
+        run: cargo build --release --locked -p macpadify --target ${{ matrix.target }}
+
+      - name: Package
+        shell: pwsh
+        env:
+          TAG: ${{ inputs.tag }}
+          TARGET: ${{ matrix.target }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          $name = "macpadify-$env:TAG-windows-$env:ARCH"
+          $dist = Join-Path $env:RUNNER_TEMP $name
+          New-Item -ItemType Directory -Force -Path $dist | Out-Null
+          Copy-Item "target/$env:TARGET/release/macpadify.exe" $dist
+          Copy-Item LICENSE $dist
+          Compress-Archive -Path "$dist/*" -DestinationPath "$name.zip" -Force
+          $hash = (Get-FileHash "$name.zip" -Algorithm SHA256).Hash.ToLower()
+          "$hash  $name.zip" | Out-File -Encoding ascii "$name.zip.sha256"
+          "- ``$name.zip`` SHA-256 ``$hash``" | Out-File -Append $env:GITHUB_STEP_SUMMARY
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: prerelease-${{ matrix.arch }}
+          path: |
+            macpadify-*.zip
+            macpadify-*.zip.sha256
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    name: Publish pre-release
+    needs: build
+    if: inputs.publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      # `gh run download` instead of another pinned action; each artifact lands in its own folder.
+      - name: Download the builds
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: gh run download "$GITHUB_RUN_ID" --repo "$REPO" --pattern 'prerelease-*' --dir dist
+
+      - name: Create the pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          cat > notes.md <<NOTES
+          **Test build, not for everyday use.** MacPadify ${TAG} is an early pre-release for people
+          willing to try it on a Precision Touchpad and report problems.
+
+          - The exe is not code-signed: Windows SmartScreen warns on first start (More info, Run anyway).
+          - It changes some of Windows' own touchpad gesture settings while it runs and puts them
+            back when you quit. If anything goes wrong, run \`macpadify --restore-windows\` from a
+            terminal in the folder of the exe; \`macpadify --uninstall\` also removes autostart.
+          - Logs: set \`MACPADIFY_LOG=debug\` before starting, and attach the log to an issue.
+          - Pick the zip for your PC: \`windows-x64\` (Intel or AMD) or \`windows-arm64\` (Snapdragon).
+            Check the download against its \`.sha256\` file.
+
+          Built from ${SHA}.
+          NOTES
+          gh release create "$TAG" dist/*/* \
+            --repo "$REPO" \
+            --target "$SHA" \
+            --prerelease \
+            --title "MacPadify $TAG (test build)" \
+            --notes-file notes.md
