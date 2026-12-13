@@ -59,7 +59,7 @@ fixtures/       recorded touchpad sessions for replay tests
 
 ## Ship
 
-One file, no installer: `macpadify.exe` (x64 or ARM64) runs on a clean Windows 10/11 machine.
+One file, no installer: `macpadify.exe` (x64, ARM64 or 32-bit x86) runs on a clean Windows 10/11 machine.
 Put a `MacPadifyData` folder next to it for fully portable mode; otherwise settings go to
 `%APPDATA%\MacPadify`. `macpadify --uninstall` undoes autostart and puts back the Windows touchpad settings
 MacPadify changed, unless its saved originals file is damaged; then the command says which

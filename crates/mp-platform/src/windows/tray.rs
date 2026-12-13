@@ -106,6 +106,15 @@ struct IconState {
     icons: [isize; 2],
 }
 
+/// The tooltip as `szTip` wants it: UTF-16, cut to 127 units, NUL-padded.
+fn tip_buffer(tip: &str) -> [u16; 128] {
+    let mut buf = [0u16; 128];
+    for (slot, unit) in buf.iter_mut().zip(tip.encode_utf16().take(127)) {
+        *slot = unit;
+    }
+    buf
+}
+
 impl IconState {
     fn data(&self, flags: NOTIFY_ICON_DATA_FLAGS) -> NOTIFYICONDATAW {
         let mut data = NOTIFYICONDATAW {
@@ -118,8 +127,9 @@ impl IconState {
             ..Default::default()
         };
         data.Anonymous.uVersion = NOTIFYICON_VERSION_4;
-        let tip: Vec<u16> = self.tip.encode_utf16().take(data.szTip.len() - 1).collect();
-        data.szTip[..tip.len()].copy_from_slice(&tip);
+        // NOTIFYICONDATAW is packed on 32-bit Windows, so its fields are copied whole, never
+        // borrowed: a reference to a packed field is undefined behaviour.
+        data.szTip = tip_buffer(&self.tip);
         data
     }
 
@@ -501,5 +511,17 @@ mod tests {
         tray.show(false).unwrap();
         drop(tray);
         assert_eq!(TRAY_WINDOW.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn the_tooltip_is_cut_and_nul_terminated() {
+        let long = "x".repeat(300);
+        let buf = tip_buffer(&long);
+        assert_eq!(buf[126], u16::from(b'x'));
+        assert_eq!(buf[127], 0);
+        assert_eq!(
+            &tip_buffer("Hi")[..3],
+            &[u16::from(b'H'), u16::from(b'i'), 0]
+        );
     }
 }
