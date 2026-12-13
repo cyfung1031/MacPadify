@@ -1647,10 +1647,10 @@ mod tests {
         struct Probe;
 
         impl log::Log for Probe {
-            fn enabled(&self, _: &log::Metadata) -> bool {
+            fn enabled(&self, _: &log::Metadata<'_>) -> bool {
                 true
             }
-            fn log(&self, record: &log::Record) {
+            fn log(&self, record: &log::Record<'_>) {
                 if ARMED.try_with(|a| a.get()).unwrap_or(false) {
                     RECORDS.fetch_add(1, Ordering::Relaxed);
                     if record.args().as_str().is_none() {

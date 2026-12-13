@@ -43,17 +43,28 @@ pub(crate) mod testkit {
         let _ = LARGEST.try_with(|c| c.set(c.get().max(size)));
     }
 
+    // Test-only allocator hook: the one place these tests need `unsafe`.
+    #[allow(unsafe_code)]
+    // SAFETY: each method forwards to `System` with its arguments unchanged, so `System`'s
+    // guarantees carry over. The only addition is thread-local counters; `try_with` keeps them
+    // from panicking during thread teardown, and they never allocate.
     unsafe impl GlobalAlloc for Counting {
         unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
             note(layout.size());
-            System.alloc(layout)
+            // SAFETY: the caller upholds `GlobalAlloc::alloc`'s contract (valid, non-zero-sized
+            // layout), and `System` is the allocator that contract refers to.
+            unsafe { System.alloc(layout) }
         }
         unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-            System.dealloc(ptr, layout)
+            // SAFETY: the caller guarantees `ptr` came from `alloc`/`realloc` with this `layout`,
+            // and both forwarded to `System`, so `System.dealloc` is the matching free.
+            unsafe { System.dealloc(ptr, layout) }
         }
         unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
             note(new_size);
-            System.realloc(ptr, layout, new_size)
+            // SAFETY: the caller guarantees `ptr` is a live allocation from this allocator with
+            // `layout`, and `new_size` is valid for it; both are forwarded to `System` unchanged.
+            unsafe { System.realloc(ptr, layout, new_size) }
         }
     }
 
