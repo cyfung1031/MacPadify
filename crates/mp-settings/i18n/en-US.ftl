@@ -19,5 +19,7 @@ err-engine-recovered = The gesture engine hit a problem and restarted. Gestures 
 err-protocol-mismatch = The settings window and MacPadify are different versions. Restart MacPadify.
 err-elevation = Couldn't restart MacPadify as administrator: { $detail }
 err-not-implemented = This isn't available in this version of MacPadify yet.
+err-recording = Couldn't record: { $detail }
+err-open-folder = Couldn't open the folder: { $detail }
 err-settings-unresponsive = The settings window stopped responding and was closed.
 err-settings-open = A settings window is already open.

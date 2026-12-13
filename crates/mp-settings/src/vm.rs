@@ -265,6 +265,8 @@ pub fn error_template(message_id: &str) -> Option<&'static str> {
         }
         "err-elevation" => "Couldn't restart MacPadify as administrator: { $detail }",
         "err-not-implemented" => "This isn't available in this version of MacPadify yet.",
+        "err-recording" => "Couldn't record: { $detail }",
+        "err-open-folder" => "Couldn't open the folder: { $detail }",
         "err-settings-unresponsive" => "The settings window stopped responding and was closed.",
         "err-settings-open" => "A settings window is already open.",
         _ => return None,

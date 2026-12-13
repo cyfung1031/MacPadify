@@ -194,6 +194,9 @@ pub struct AgentStatus {
     pub hook_active: bool,
     /// Agent version string, e.g. `"0.1.0"`.
     pub version: String,
+    /// A recording (`Record`) is in progress.
+    #[serde(default)]
+    pub recording: bool,
 }
 
 /// What the system touchpad interface supports on this machine.

@@ -136,6 +136,11 @@ pub struct App {
     hotkeys: Box<dyn Hotkeys>,
     tray: Box<dyn Tray>,
     input: Option<Box<dyn mp_platform::InputHandle>>,
+    /// Where recordings and logs are written (`Paths::recordings`, `Paths::logs`).
+    recordings_dir: std::path::PathBuf,
+    logs_dir: std::path::PathBuf,
+    /// The recording in progress (`Record`).
+    recording: Option<crate::recorder::Recorder>,
     /// Holds the single-instance mutex for the life of the process.
     _instance: Box<dyn SingleInstance>,
 }
@@ -245,9 +250,13 @@ impl App {
             elevated: elevation.is_elevated(),
             hook_active: false,
             version: env!("CARGO_PKG_VERSION").into(),
+            recording: false,
         };
         let mut app = App {
             store,
+            recordings_dir: paths.recordings(),
+            logs_dir: paths.logs(),
+            recording: None,
             originals: Originals::load(&paths),
             settings,
             warnings,
@@ -459,10 +468,22 @@ impl App {
                     );
                 }
             }
-            UiToAgent::Record { .. } => {
-                self.not_yet(client, "[P2] recording raw reports to .mprec")
+            UiToAgent::Record {
+                enabled: true,
+                note,
+            } => self.start_recording(client, note),
+            UiToAgent::Record { enabled: false, .. } => self.stop_recording(),
+            UiToAgent::OpenLogsFolder => {
+                if let Err(e) = mp_platform::open_folder(&self.logs_dir) {
+                    self.send(
+                        client,
+                        AgentToUi::Error {
+                            message_id: "err-open-folder".into(),
+                            detail: e.to_string(),
+                        },
+                    );
+                }
             }
-            UiToAgent::OpenLogsFolder => self.not_yet(client, "[P2] open logs folder"),
             UiToAgent::OpenSettings => self.open_settings(),
             UiToAgent::Activated { token } => {
                 if !self.activate.on_activated(client, token) {
@@ -506,9 +527,16 @@ impl App {
     /// When the run loop must wake without a message: the debounced save, the retry of a failed
     /// side effect, or the window's answer deadline, whichever is first.
     fn wake_at(&self) -> Option<Instant> {
+        let recording_end = self
+            .recording
+            .as_ref()
+            .map(|r| r.started() + crate::recorder::MAX_RECORDING);
         next_wake(
-            next_wake(self.save_due, self.retry_due),
-            self.activate.deadline(),
+            next_wake(
+                next_wake(self.save_due, self.retry_due),
+                self.activate.deadline(),
+            ),
+            recording_end,
         )
     }
 
@@ -518,6 +546,10 @@ impl App {
     fn tick(&mut self, now: Instant) {
         if self.save_due.is_some_and(|due| due <= now) {
             self.flush_save();
+        }
+        if self.recording.as_ref().is_some_and(|r| r.expired(now)) {
+            log::info!("recording reached its time limit");
+            self.stop_recording();
         }
         if self.retry_due.is_some_and(|due| due <= now) {
             self.apply_side_effects();
@@ -785,15 +817,58 @@ impl App {
         });
     }
 
-    fn not_yet(&mut self, client: ClientId, what: &str) {
-        log::warn!("not implemented yet: {what}");
-        self.send(
-            client,
-            AgentToUi::Error {
-                message_id: "err-not-implemented".into(),
-                detail: what.into(),
+    /// Starts recording the first connected touchpad. One recording at a time.
+    fn start_recording(&mut self, client: ClientId, note: String) {
+        let started = if self.recording.is_some() {
+            Err("a recording is already in progress".to_string())
+        } else if let Some(device) = self.devices.first() {
+            crate::recorder::Recorder::start(&self.recordings_dir, device, note)
+        } else {
+            Err("no precision touchpad is connected".to_string())
+        };
+        match started {
+            Ok((recorder, tap)) => {
+                let _ = self.engine.send(EngineCtl::Record(Some(tap)));
+                self.recording = Some(recorder);
+                self.status.recording = true;
+                self.broadcast_status();
+            }
+            Err(detail) => {
+                log::warn!("cannot start a recording: {detail}");
+                self.send(
+                    client,
+                    AgentToUi::Error {
+                        message_id: "err-recording".into(),
+                        detail,
+                    },
+                );
+            }
+        }
+    }
+
+    /// Stops the recording, if any, and tells every window where it was saved.
+    fn stop_recording(&mut self) {
+        let Some(recorder) = self.recording.take() else {
+            return;
+        };
+        // The engine drops its tap, which ends the writer; `finish` then waits for the file.
+        let _ = self.engine.send(EngineCtl::Record(None));
+        let result = recorder.finish();
+        self.status.recording = false;
+        self.broadcast_status();
+        let msg = match result {
+            Ok((path, _)) => AgentToUi::RecordingSaved {
+                path: path.display().to_string(),
             },
-        );
+            Err(detail) => {
+                log::error!("recording failed: {detail}");
+                AgentToUi::Error {
+                    message_id: "err-recording".into(),
+                    detail,
+                }
+            }
+        };
+        self.broadcast(|_| Some(msg.clone()));
     }
 
     /// Persist, stop input, let the engine and output threads finish (the output thread's final
@@ -804,6 +879,12 @@ impl App {
         let _ = self.engine.send(EngineCtl::Shutdown);
         for t in self.threads.drain(..) {
             let _ = t.join();
+        }
+        // The engine has stopped, so its tap is gone and the file can be completed.
+        if let Some(recorder) = self.recording.take() {
+            if let Err(e) = recorder.finish() {
+                log::error!("recording failed: {e}");
+            }
         }
         if self.settings.general.restore_windows_gestures_on_exit {
             log::info!("restoring original Windows touchpad settings");
@@ -886,6 +967,9 @@ mod tests {
             hotkeys: Box::new(hotkeys),
             tray: (p.tray_factory)(tray_tx).unwrap(),
             input: None,
+            recordings_dir: paths.recordings(),
+            logs_dir: paths.logs(),
+            recording: None,
             _instance: p.instance,
         }
     }
@@ -1133,6 +1217,61 @@ mod tests {
 
     fn drain(rx: &Receiver<AgentToUi>) -> Vec<AgentToUi> {
         rx.try_iter().collect()
+    }
+
+    fn record(app: &mut App, enabled: bool) {
+        app.on_msg(AgentMsg::Ui {
+            client: 1,
+            msg: UiToAgent::Record {
+                enabled,
+                note: "test".into(),
+            },
+        });
+    }
+
+    #[test]
+    fn recording_needs_a_touchpad() {
+        let mut app = ui_test_app("record-none");
+        let rx = connect(&mut app, 1);
+        hello(&mut app, 1, true);
+        drain(&rx);
+        record(&mut app, true);
+        assert!(drain(&rx).iter().any(|m| matches!(
+            m,
+            AgentToUi::Error { message_id, .. } if message_id == "err-recording"
+        )));
+        assert!(!app.status.recording);
+    }
+
+    #[test]
+    fn a_recording_starts_stops_and_reports_its_file() {
+        let mut app = ui_test_app("record");
+        app.devices = vec![DeviceInfo::mock()];
+        let rx = connect(&mut app, 1);
+        hello(&mut app, 1, true);
+        drain(&rx);
+
+        record(&mut app, true);
+        assert!(app.status.recording);
+        record(&mut app, true); // a second start is refused, the first keeps going
+        assert!(app.status.recording);
+        record(&mut app, false);
+        assert!(!app.status.recording);
+
+        let msgs = drain(&rx);
+        assert!(msgs.iter().any(|m| matches!(
+            m,
+            AgentToUi::Error { message_id, .. } if message_id == "err-recording"
+        )));
+        let saved = msgs.iter().find_map(|m| match m {
+            AgentToUi::RecordingSaved { path } => Some(path.clone()),
+            _ => None,
+        });
+        let path = saved.expect("the window is told where the recording is");
+        let file = std::fs::File::open(&path).unwrap();
+        let read = mp_core::record::read(std::io::BufReader::new(file)).unwrap();
+        assert_eq!(read.header.note, "test");
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

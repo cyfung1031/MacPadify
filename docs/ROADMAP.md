@@ -22,8 +22,9 @@ protocol, Slint shell with all tabs and rows bound, mock platform, docs.
 
 ## P2 — Windows input/output (needs Windows)
 Status: implemented, awaiting the manual checks below. The agent threads are wired, the Win32
-pieces below are written (no `todo!("[P2]")` remains) and their portable parts are unit-tested;
-`macpadify-replay record` is still to do.
+pieces below are written (no `todo!("[P2]")` remains) and their portable parts are unit-tested.
+Recording works from the settings window (General → Diagnostics → Record a gesture) and from
+`macpadify-replay record`; the fixture list still needs recording on hardware.
 - `rawinput.rs`, `sendinput.rs` (incl. `emergency_release`), `instance.rs`, `tray.rs` (incl.
   session/power/end-session events), `perf.rs`, agent threads wired; log level from settings.
 - `macpadify-replay record` working; record the fixture list in `TESTING.md`.
