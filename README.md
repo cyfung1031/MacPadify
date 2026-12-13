@@ -8,13 +8,23 @@ A ground-up redesign inspired by
 Grennerat (MIT). No code is copied from it; its behaviour is documented in
 `references/threefingerdragonwindows.md`.
 
-**Status: pre-alpha, not usable on Windows yet.** The platform-independent core (ROADMAP P1) is
-implemented and tested: frame assembly, contact tracking, the arbiter, three-finger drag, tap,
+**Status: alpha, awaiting hardware verification.** The platform-independent core (ROADMAP P1)
+is implemented and tested: frame assembly, contact tracking, the arbiter, three-finger drag, tap,
 swipe and edge swipe, the action mapper, settings validation and migration, the agent, the IPC
-protocol and the settings window running against the mock platform. The Win32 side (raw input,
-`SendInput`, tray, named pipe, system touchpad settings; P2–P4) is still `todo!("[Pn] …")`, and
-the P5 recognizers (scroll, pinch, rotate, thumb pinch, pointer, click) are inert stubs. Progress
-per phase: `docs/ROADMAP.md`.
+protocol and the settings window. The Win32 backend (P2–P4) is implemented and compiled for x64
+and ARM64: Raw Input from Precision Touchpads, `SendInput` with an emergency button release, the
+single-instance mutex, the named pipe, the tray, Windows' own touchpad settings with restore,
+autostart and the elevated logon task. It has not yet been checked on real touchpads; the items
+to check are marked **VERIFY** in `docs/WINDOWS_INTEGRATION.md`. The P5 recognizers (scroll,
+pinch, rotate, thumb pinch, pointer, click) are inert stubs, so Windows keeps handling those.
+Progress per phase: `docs/ROADMAP.md`.
+
+## Try a test build
+
+Pre-releases are published by the manual `Pre-release` workflow (`.github/workflows/prerelease.yml`)
+and listed under GitHub Releases as test builds. They are not code-signed. If MacPadify leaves
+Windows' touchpad settings changed, run `macpadify --restore-windows`; `macpadify --uninstall`
+also removes autostart. Set `MACPADIFY_LOG=debug` to get a detailed log for a bug report.
 
 ## Start here
 
