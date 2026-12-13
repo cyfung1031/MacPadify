@@ -46,6 +46,37 @@ pub enum SystemTouchpadKey {
     FourFingerTapEnabled,
 }
 
+/// Whether MacPadify's pointer engine works. It does not yet: the `Pointer` recognizer is a
+/// stub until ROADMAP P5. While this is `false`, `pointer_engine = macpadify` is kept in the
+/// settings file but Windows keeps moving the pointer: nothing suppresses its motion
+/// ([`runs_macpadify_pointer`]), and the settings window shows the row as unavailable.
+pub const ENGINE_POINTER_READY: bool = false;
+
+/// Whether MacPadify's scroll engine works. It does not yet: the `Scroll` recognizer is a stub
+/// until ROADMAP P5. While this is `false`, `scroll_engine = macpadify` is kept in the settings
+/// file but Windows keeps two-finger scrolling on and nothing suppresses the wheel
+/// ([`runs_macpadify_scroll`]).
+pub const ENGINE_SCROLL_READY: bool = false;
+
+// Pinch belongs to the scroll engine: it cannot be ready while scrolling is not.
+const _: () = assert!(!ENGINE_PINCH_READY || ENGINE_SCROLL_READY);
+
+/// Whether MacPadify, rather than Windows, moves the pointer for `s`: selected and working.
+/// The agent's suppressor, the engine configuration and the system plan all use this, so an
+/// unfinished engine can never take the pointer away from Windows.
+pub fn runs_macpadify_pointer(s: &Settings) -> bool {
+    ENGINE_POINTER_READY && s.point_click.pointer_engine == Engine::Macpadify
+}
+
+/// Whether MacPadify, rather than Windows, scrolls for `s`: selected and working.
+pub fn runs_macpadify_scroll(s: &Settings) -> bool {
+    scroll_with(s, ENGINE_SCROLL_READY)
+}
+
+fn scroll_with(s: &Settings, scroll_ready: bool) -> bool {
+    scroll_ready && s.scroll_zoom.scroll_engine == Engine::Macpadify
+}
+
 /// Whether MacPadify's engine performs pinch zoom (`GESTURE_ENGINE.md` §3, `Pinch`). It does not
 /// yet: the `Pinch` recognizer is a stub until ROADMAP P5. So this stays `false`, and Windows
 /// keeps pinch zoom in both engines. Flip it in ROADMAP P5, when the Pinch recognizer and the
@@ -72,13 +103,13 @@ impl SystemPlan {
     /// planned and ownership-driven keys (3/4-finger slide/tap) are omitted so originals stay.
     /// `general.enabled = false` yields an empty plan (the agent restores originals instead).
     pub fn from_settings(s: &Settings) -> SystemPlan {
-        plan_with(s, ENGINE_PINCH_READY)
+        plan_with(s, ENGINE_SCROLL_READY, ENGINE_PINCH_READY)
     }
 }
 
-/// [`SystemPlan::from_settings`] with the engine's pinch readiness passed in, so both states of
-/// [`ENGINE_PINCH_READY`] can be tested.
-fn plan_with(s: &Settings, pinch_ready: bool) -> SystemPlan {
+/// [`SystemPlan::from_settings`] with the engine's scroll and pinch readiness passed in, so both
+/// states of [`ENGINE_SCROLL_READY`] and [`ENGINE_PINCH_READY`] can be tested.
+fn plan_with(s: &Settings, scroll_ready: bool, pinch_ready: bool) -> SystemPlan {
     use SystemTouchpadKey as K;
     let mut m = BTreeMap::new();
     if !s.general.enabled {
@@ -87,7 +118,7 @@ fn plan_with(s: &Settings, pinch_ready: bool) -> SystemPlan {
     let on = |b: bool| u32::from(b);
     let p = &s.point_click;
     let z = &s.scroll_zoom;
-    let macpadify_scroll = z.scroll_engine == Engine::Macpadify;
+    let macpadify_scroll = scroll_with(s, scroll_ready);
 
     m.insert(K::TapEnabled, on(p.tap_to_click));
     m.insert(
@@ -475,7 +506,10 @@ mod tests {
             let mut s = Settings::default();
             edit(&mut s);
             assert_eq!(
-                plan_with(&s, *ready).0.get(&K::ZoomEnabled).copied(),
+                plan_with(&s, *ready, *ready)
+                    .0
+                    .get(&K::ZoomEnabled)
+                    .copied(),
                 *want,
                 "{case}"
             );
@@ -495,5 +529,31 @@ mod tests {
                 .get(&SystemTouchpadKey::ZoomEnabled),
             Some(&1)
         );
+    }
+
+    /// The MacPadify scroll engine turns Windows two-finger scrolling off only once it works;
+    /// the shipped build keeps Windows scrolling whatever the setting says.
+    #[test]
+    fn windows_keeps_scrolling_until_the_scroll_engine_is_ready() {
+        let mut s = Settings::default();
+        s.scroll_zoom.scroll_engine = Engine::Macpadify;
+        let pan = |scroll_ready| {
+            plan_with(&s, scroll_ready, false)
+                .0
+                .get(&SystemTouchpadKey::PanEnabled)
+                .copied()
+        };
+        assert_eq!(pan(true), Some(0));
+        assert_eq!(pan(false), Some(1));
+        assert_eq!(
+            SystemPlan::from_settings(&s)
+                .0
+                .get(&SystemTouchpadKey::PanEnabled),
+            Some(&1),
+            "shipped build: the scroll engine is not ready"
+        );
+        assert!(!runs_macpadify_scroll(&s));
+        s.point_click.pointer_engine = Engine::Macpadify;
+        assert!(!runs_macpadify_pointer(&s));
     }
 }

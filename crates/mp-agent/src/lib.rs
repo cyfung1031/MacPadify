@@ -14,7 +14,7 @@ mod system;
 
 use std::time::{Duration, Instant};
 
-use mp_config::{Engine, LogLevel, Paths, SecondaryClick, Settings};
+use mp_config::{LogLevel, Paths, SecondaryClick, Settings};
 use mp_ipc::{write_message, UiToAgent};
 use mp_platform::mock::MockOptions;
 use mp_platform::{AutostartMode, InstanceRole, SuppressPolicy};
@@ -259,8 +259,9 @@ pub fn suppress_policy(s: &Settings) -> SuppressPolicy {
         return SuppressPolicy::default();
     }
     SuppressPolicy {
-        pointer_motion: s.point_click.pointer_engine == Engine::Macpadify,
-        wheel: s.scroll_zoom.scroll_engine == Engine::Macpadify,
+        // Only an engine that works may take input away from Windows (ENGINE_*_READY).
+        pointer_motion: mp_config::runs_macpadify_pointer(s),
+        wheel: mp_config::runs_macpadify_scroll(s),
         bottom_left_click: s.point_click.secondary_click == SecondaryClick::BottomLeft,
     }
 }
@@ -270,6 +271,18 @@ mod tests {
     use super::*;
     use mp_config::{SystemPlan, SystemTouchpadKey as K};
     use mp_platform::mock::MemorySystemTouchpad;
+
+    /// The unfinished MacPadify pointer and scroll engines never take input away from Windows:
+    /// choosing them suppresses nothing until they work (ROADMAP P5).
+    #[test]
+    fn unfinished_engines_suppress_no_windows_input() {
+        let mut s = Settings::default();
+        s.point_click.pointer_engine = mp_config::Engine::Macpadify;
+        s.scroll_zoom.scroll_engine = mp_config::Engine::Macpadify;
+        let policy = suppress_policy(&s);
+        assert!(!policy.pointer_motion && !policy.wheel);
+        assert_eq!(policy, SuppressPolicy::default());
+    }
 
     #[test]
     fn every_log_level_maps_to_its_filter() {
