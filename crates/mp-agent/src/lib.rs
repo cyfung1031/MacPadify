@@ -149,8 +149,30 @@ fn restore_failure_message(e: &mp_platform::Error, hint: Option<&str>) -> String
 }
 
 /// `macpadify --apply-elevation=on|off`, started elevated through UAC by the agent.
+/// Stops the running agent, switches autostart between the elevated logon task and the `Run`
+/// value, and starts the agent again in the new mode. Exit code 0 on success.
 pub fn apply_elevation(on: bool) -> i32 {
-    todo!("[P4] --apply-elevation={on}: set Autostart Elevated/User, start agent via task, exit")
+    let Some(mut platform) = take_over() else {
+        return 1;
+    };
+    let mode = if on {
+        AutostartMode::Elevated
+    } else {
+        AutostartMode::User
+    };
+    let applied = platform.autostart.set_mode(mode);
+    if let Err(e) = &applied {
+        log::error!("switching autostart to {mode:?} failed: {e}");
+    }
+    // Release the agent mutex before the new agent starts. When the switch failed, the agent
+    // still starts again (in the old mode), so the user is never left without one.
+    drop(platform);
+    let elevated = on && applied.is_ok();
+    if let Err(e) = mp_platform::launch_agent(elevated) {
+        log::error!("starting the agent again failed: {e}");
+        return 1;
+    }
+    i32::from(applied.is_err())
 }
 
 /// Ask a running agent to quit and wait until this process can claim the agent role.

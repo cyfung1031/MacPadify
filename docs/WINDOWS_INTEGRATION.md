@@ -23,6 +23,12 @@ confirmed on real hardware before relying on them (written on macOS without a Wi
   Button 1 (0x09/0x01) for the physical click.
   The reference read none of the button usages — we need them for lifts, palms and clicks.
 - Reuse buffers (no per-report allocation). Output: `mp_core::RawReport`.
+- Split: `crate::hid` (portable, tested everywhere) turns the value and button caps into a
+  `Layout` (finger slots, axes in mm, frame-value link collections) and counts valid slots per
+  report (`SlotCounter`, hybrid frames included); `windows/rawinput.rs` does the Win32 calls.
+  A pad without a usable physical range is assumed to be 100 × 65 mm (`size_is_guess`).
+- The thread runs on the shared `windows/window_thread.rs` helper (hidden window + message
+  loop, closed and joined when the handle drops), which the tray, hotkeys and hook reuse.
 
 ## 2. Output (`windows/sendinput.rs`) — `OutputSink`
 
@@ -114,6 +120,12 @@ value, so restore deletes it). The file is version 2 (`version = 2`, `absent = [
 - Toggling elevation requires one UAC prompt: `ShellExecuteExW(lpVerb="runas")` of
   `macpadify.exe --apply-elevation=on|off` (replaces the reference's separate
   Elevator exe and StartupAction-in-settings-file handoff).
+- Status: the task is created from task XML with `schtasks.exe /Create /XML` (and started with
+  `schtasks /Run`) rather than `ITaskService`; `--apply-elevation` asks the running agent to
+  quit, switches the mode and starts the agent again (through the task when on, through
+  `explorer.exe` when off, so it runs unelevated). **VERIFY** on hardware, including a standard
+  user who elevates with an administrator's credentials (the task would then name the
+  administrator's SID).
 - Future: `uiAccess=true` manifest + Authenticode + install under Program Files. That is an
   optional *installed* edition; the portable exe never needs it.
 
