@@ -11,11 +11,13 @@ use mp_engine::{GestureEvent, GestureKind, Phase, RotateDir};
 use crate::keys;
 use crate::transfer::{self, FrameSmoother, SubpixelAccumulator};
 
-/// Per-call context gathered by the agent (cheap; ForegroundApp is cached).
-#[derive(Debug, Clone, Default)]
-pub struct MapContext {
-    /// Lower-case executable name of the foreground window, e.g. `"chrome.exe"`.
-    pub foreground_process: Option<String>,
+/// Per-call context gathered by the agent. It borrows the foreground name, so building one per
+/// event batch allocates nothing.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct MapContext<'a> {
+    /// Lower-case executable name of the foreground window, e.g. `"chrome.exe"`. `None` when
+    /// unknown, or when no app rule exists to match it against.
+    pub foreground_process: Option<&'a str>,
     /// DPI of the monitor under the cursor. Zero, negative or non-finite means unknown: the
     /// transfer curves then use `transfer::DEFAULT_DPI` (96).
     pub dpi: f32,
@@ -73,7 +75,7 @@ impl ActionMapper {
     /// event there (Change, End or Cancel): the button goes up and the owed motion is dropped,
     /// not moved into the app. The drag stays released for the rest of that gesture, even if
     /// the app changes back; only a new `Begin` presses again.
-    pub fn map(&mut self, ev: &GestureEvent, ctx: &MapContext) -> Mapped {
+    pub fn map(&mut self, ev: &GestureEvent, ctx: &MapContext<'_>) -> Mapped {
         if let Some(rule) = matching_rule(&self.settings.app_rules, ctx) {
             if rule.disable_all {
                 return if matches!(ev.kind, GestureKind::Drag { .. }) {
@@ -113,7 +115,7 @@ impl ActionMapper {
         }
     }
 
-    fn map_continuous(&mut self, ev: &GestureEvent, ctx: &MapContext) -> Mapped {
+    fn map_continuous(&mut self, ev: &GestureEvent, ctx: &MapContext<'_>) -> Mapped {
         let commands = match ev.kind {
             GestureKind::Drag { delta } => self.map_drag(ev, delta, ctx),
             // [P5] Pointer, scroll and pinch mapping is not implemented yet (GESTURE_ENGINE.md §6).
@@ -137,7 +139,7 @@ impl ActionMapper {
     /// → sub-pixel rounding. End flushes the smoothing tail, then releases. Cancel releases at
     /// once and drops the tail (device lost, so the motion is no longer trustworthy).
     /// Change or End without a held button is ignored.
-    fn map_drag(&mut self, ev: &GestureEvent, delta: Vec2, ctx: &MapContext) -> CommandBatch {
+    fn map_drag(&mut self, ev: &GestureEvent, delta: Vec2, ctx: &MapContext<'_>) -> CommandBatch {
         match ev.phase {
             Phase::Begin => {
                 let d = &self.settings.dragging;
@@ -312,8 +314,8 @@ fn one(cmd: OutputCommand) -> CommandBatch {
     b
 }
 
-fn matching_rule<'a>(rules: &'a [AppRule], ctx: &MapContext) -> Option<&'a AppRule> {
-    mp_config::matching_rule(rules, ctx.foreground_process.as_deref()?)
+fn matching_rule<'a>(rules: &'a [AppRule], ctx: &MapContext<'_>) -> Option<&'a AppRule> {
+    mp_config::matching_rule(rules, ctx.foreground_process?)
 }
 
 /// Which `Bindings` field a discrete gesture triggers under the current settings.
@@ -393,7 +395,7 @@ pub fn binding_key(kind: &GestureKind, s: &Settings) -> Option<&'static str> {
 }
 
 /// App-rule override first, then the global binding.
-pub fn resolve_action(key: &str, s: &Settings, ctx: &MapContext) -> Action {
+pub fn resolve_action(key: &str, s: &Settings, ctx: &MapContext<'_>) -> Action {
     if let Some(a) = matching_rule(&s.app_rules, ctx).and_then(|r| r.bindings.get(key)) {
         return a.clone();
     }
@@ -515,7 +517,7 @@ mod tests {
         s
     }
 
-    fn ctx_dpi(dpi: f32) -> MapContext {
+    fn ctx_dpi(dpi: f32) -> MapContext<'static> {
         MapContext {
             dpi,
             ..Default::default()
@@ -523,7 +525,11 @@ mod tests {
     }
 
     /// Drives the mapper with `events`, collecting every command in order.
-    fn run(m: &mut ActionMapper, events: &[GestureEvent], ctx: &MapContext) -> Vec<OutputCommand> {
+    fn run(
+        m: &mut ActionMapper,
+        events: &[GestureEvent],
+        ctx: &MapContext<'_>,
+    ) -> Vec<OutputCommand> {
         events.iter().flat_map(|e| m.map(e, ctx).commands).collect()
     }
 
@@ -961,7 +967,7 @@ mod tests {
         });
         let mut m = ActionMapper::new(Arc::new(s));
         let game = MapContext {
-            foreground_process: Some("GAME.exe".into()),
+            foreground_process: Some("GAME.exe"),
             dpi: 25.4,
             sandbox: false,
         };
@@ -997,7 +1003,7 @@ mod tests {
         let mut m = ActionMapper::new(Arc::new(s));
         let desktop = ctx_dpi(25.4);
         let game = MapContext {
-            foreground_process: Some("game.exe".into()),
+            foreground_process: Some("game.exe"),
             ..ctx_dpi(25.4)
         };
         run(
@@ -1109,7 +1115,7 @@ mod tests {
         let mut m = ActionMapper::new(Arc::new(s));
         let desktop = ctx_dpi(25.4);
         let game = MapContext {
-            foreground_process: Some("game.exe".into()),
+            foreground_process: Some("game.exe"),
             ..ctx_dpi(25.4)
         };
         let before = run(
@@ -1288,7 +1294,7 @@ mod tests {
             dir: Direction::Up,
         });
         let ctx = MapContext {
-            foreground_process: Some("x.exe".into()),
+            foreground_process: Some("x.exe"),
             ..Default::default()
         };
         let live = AppRule {
@@ -1332,7 +1338,7 @@ mod tests {
         rule.bindings.insert("show_desktop".into(), Action::None);
         s.app_rules.push(rule);
         let ctx = MapContext {
-            foreground_process: Some("game.exe".into()),
+            foreground_process: Some("game.exe"),
             ..Default::default()
         };
         assert_eq!(resolve_action("show_desktop", &s, &ctx), Action::None);

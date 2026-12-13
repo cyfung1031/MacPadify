@@ -66,7 +66,7 @@ fn linear_drag() -> Settings {
 struct Pipeline {
     dp: DevicePipeline,
     mapper: ActionMapper,
-    ctx: MapContext,
+    ctx: MapContext<'static>,
     now: Micros,
     /// Contacts currently on the pad, in raw device units. Lifted contacts are reported with
     /// `tip = false` once and then removed.
