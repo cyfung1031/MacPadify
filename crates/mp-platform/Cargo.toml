@@ -47,6 +47,7 @@ features = [
     "Win32_Security",                       # token elevation, pipe ACL
     "Win32_Security_Authorization",         # pipe security descriptor from SDDL (pipe.rs)
     "Win32_System_Pipes",                   # CreateNamedPipeW / ConnectNamedPipe (pipe.rs)
+    "Win32_System_IO",                      # overlapped pipe I/O, CancelIoEx (pipe.rs)
     "Win32_Storage_FileSystem",             # pipe client CreateFileW, FlushFileBuffers
     "Win32_System_RemoteDesktop",           # ProcessIdToSessionId, WTSRegisterSessionNotification
     "Win32_System_Power",                   # RegisterSuspendResumeNotification
