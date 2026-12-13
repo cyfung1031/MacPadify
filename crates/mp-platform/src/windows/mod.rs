@@ -17,6 +17,7 @@ pub mod sendinput;
 pub mod system_touchpad;
 pub mod token;
 pub mod tray;
+pub mod window_thread;
 
 use crate::Platform;
 

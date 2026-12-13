@@ -7,6 +7,7 @@ use crossbeam_channel::Sender;
 use mp_config::{KeyChord, SystemPlan, SystemTouchpadKey};
 use mp_core::{DeviceId, DeviceInfo, OutputCommand, RawReport};
 
+pub mod hid;
 pub mod ipc;
 pub mod mock;
 pub mod perf;
