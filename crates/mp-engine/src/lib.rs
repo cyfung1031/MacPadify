@@ -3,6 +3,7 @@
 pub mod arbiter;
 pub mod config;
 pub mod event;
+pub mod pipeline;
 pub mod recognizers;
 pub mod testkit;
 pub mod tracker;
@@ -11,6 +12,7 @@ pub use config::EngineConfig;
 pub use event::{
     ClickKind, EventBuf, GestureEvent, GestureKind, Phase, RotateDir, MAX_EVENTS_PER_CALL,
 };
+pub use pipeline::{DeadlineLimit, DevicePipeline, MAX_DUE_STEPS};
 
 use std::borrow::Cow;
 

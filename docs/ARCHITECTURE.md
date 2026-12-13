@@ -249,9 +249,10 @@ devices' continuous events are dropped meanwhile. When the owning device is remo
 with changed info, its button is released. An identical re-announce is ignored, so it does not
 cancel a live gesture. Overdue deadlines run before queued input, and every deadline up to a
 report's time runs before that report. Within a device, assembler and engine deadlines fire earliest
-first, each at its own time (`run_due`), exactly as mp-replay and the pipeline tests run them. A
-settings change resets each device's assembler together with its engine; the assembler's lift
-silence is the fixed `mp_core::LIFT_SILENCE`, not a setting.
+first, each at its own time: the agent's `run_due`, and `mp_engine::DevicePipeline::run_due` which
+mp-replay and the pipeline tests use, run the same order. A settings change resets each device's
+assembler together with its engine; the assembler's lift silence is the fixed
+`mp_core::LIFT_SILENCE`, not a setting.
 
 Input, engine and output threads run at `THREAD_PRIORITY_ABOVE_NORMAL`. At start the process
 opts out of Windows 11 power throttling (EcoQoS), which otherwise parks windowless
