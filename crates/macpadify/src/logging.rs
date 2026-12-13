@@ -145,11 +145,11 @@ fn rotation_due(len: u64, max_bytes: u64, failed: Option<(u64, Instant)>, now: I
 }
 
 impl Log for FileLog {
-    fn enabled(&self, metadata: &Metadata) -> bool {
+    fn enabled(&self, metadata: &Metadata<'_>) -> bool {
         metadata.level() <= log::max_level()
     }
 
-    fn log(&self, record: &Record) {
+    fn log(&self, record: &Record<'_>) {
         if !self.enabled(record.metadata()) {
             return;
         }

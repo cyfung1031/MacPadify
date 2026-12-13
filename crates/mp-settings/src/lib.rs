@@ -43,7 +43,7 @@ pub fn run() -> i32 {
 
 fn run_window() -> Result<(), slint::PlatformError> {
     let ui = AppWindow::new()?;
-    let bridge = ui.global::<Bridge>();
+    let bridge = ui.global::<Bridge<'_>>();
     vm::install_options(&bridge);
     STATE.with(|s| {
         let s = s.borrow();
@@ -68,7 +68,8 @@ fn run_window() -> Result<(), slint::PlatformError> {
         let weak = ui.as_weak();
         bridge.on_edited(move || {
             let Some(ui) = weak.upgrade() else { return };
-            let settings = STATE.with(|s| vm::read(&ui.global::<Bridge>(), &s.borrow().settings));
+            let settings =
+                STATE.with(|s| vm::read(&ui.global::<Bridge<'_>>(), &s.borrow().settings));
             let _ = tx.send(UiToAgent::SetSettings {
                 settings: Box::new(settings),
             });
@@ -109,7 +110,7 @@ fn run_window() -> Result<(), slint::PlatformError> {
         let weak = ui.as_weak();
         bridge.on_open_sandbox(move |open| {
             let Some(ui) = weak.upgrade() else { return };
-            let b = ui.global::<Bridge>();
+            let b = ui.global::<Bridge<'_>>();
             b.set_sandbox_open(open);
             let _ = tx.send(UiToAgent::SetSandbox {
                 enabled: open,
@@ -125,7 +126,7 @@ fn run_window() -> Result<(), slint::PlatformError> {
         bridge.on_toggle_paused(move || {
             if let Some(ui) = weak.upgrade() {
                 let _ = tx.send(UiToAgent::SetPaused {
-                    paused: !ui.global::<Bridge>().get_paused(),
+                    paused: !ui.global::<Bridge<'_>>().get_paused(),
                 });
             }
         });
@@ -156,7 +157,7 @@ thread_local! {
 }
 
 fn on_incoming(ui: &AppWindow, st: &mut State, incoming: Incoming) {
-    let b = ui.global::<Bridge>();
+    let b = ui.global::<Bridge<'_>>();
     match incoming {
         Incoming::Connected => b.set_connected(true),
         Incoming::Disconnected => b.set_connected(false),
@@ -224,7 +225,7 @@ fn on_incoming(ui: &AppWindow, st: &mut State, incoming: Incoming) {
     }
 }
 
-fn refresh(b: &Bridge, st: &State) {
+fn refresh(b: &Bridge<'_>, st: &State) {
     vm::write(b, &st.settings);
     let names: Vec<SharedString> = st
         .devices
@@ -242,7 +243,7 @@ fn refresh(b: &Bridge, st: &State) {
     b.set_warnings_serial(b.get_warnings_serial().wrapping_add(1));
 }
 
-fn apply_status(b: &Bridge, s: &mp_ipc::AgentStatus) {
+fn apply_status(b: &Bridge<'_>, s: &mp_ipc::AgentStatus) {
     b.set_paused(s.paused);
     b.set_touchpad_present(s.touchpad_present);
     b.set_elevated(s.elevated);

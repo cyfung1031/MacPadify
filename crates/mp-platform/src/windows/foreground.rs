@@ -20,7 +20,7 @@ impl WindowsForeground {
 }
 
 impl ForegroundApp for WindowsForeground {
-    /// [P5] Not implemented yet. Called for every mapped gesture event, so until it lands it
+    /// \[P5\] Not implemented yet. Called for every mapped gesture event, so until it lands it
     /// reports "unknown app" (no app rule applies) instead of panicking.
     fn process_name(&mut self) -> Option<String> {
         let _ = &mut self.cache;
