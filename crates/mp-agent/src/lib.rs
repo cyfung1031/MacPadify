@@ -14,7 +14,7 @@ mod system;
 
 use std::time::{Duration, Instant};
 
-use mp_config::{Engine, Paths, SecondaryClick, Settings};
+use mp_config::{Engine, LogLevel, Paths, SecondaryClick, Settings};
 use mp_ipc::{write_message, UiToAgent};
 use mp_platform::mock::MockOptions;
 use mp_platform::{AutostartMode, InstanceRole, SuppressPolicy};
@@ -241,6 +241,18 @@ pub fn launch_settings_ui() {
     }
 }
 
+/// The `log` filter for the settings' log level (`general.log_level`).
+pub fn level_filter(level: LogLevel) -> log::LevelFilter {
+    match level {
+        LogLevel::Off => log::LevelFilter::Off,
+        LogLevel::Error => log::LevelFilter::Error,
+        LogLevel::Warn => log::LevelFilter::Warn,
+        LogLevel::Info => log::LevelFilter::Info,
+        LogLevel::Debug => log::LevelFilter::Debug,
+        LogLevel::Trace => log::LevelFilter::Trace,
+    }
+}
+
 /// Which OS mouse events must be swallowed for the current settings (SETTINGS_SPEC.md §9).
 pub fn suppress_policy(s: &Settings) -> SuppressPolicy {
     if !s.general.enabled {
@@ -258,6 +270,14 @@ mod tests {
     use super::*;
     use mp_config::{SystemPlan, SystemTouchpadKey as K};
     use mp_platform::mock::MemorySystemTouchpad;
+
+    #[test]
+    fn every_log_level_maps_to_its_filter() {
+        assert_eq!(level_filter(LogLevel::Off), log::LevelFilter::Off);
+        assert_eq!(level_filter(LogLevel::Warn), log::LevelFilter::Warn);
+        assert_eq!(level_filter(LogLevel::Debug), log::LevelFilter::Debug);
+        assert_eq!(level_filter(LogLevel::default()), log::LevelFilter::Info);
+    }
 
     #[test]
     fn damaged_file_message_names_the_quarantine_and_the_manual_step() {

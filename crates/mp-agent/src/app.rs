@@ -605,6 +605,10 @@ impl App {
     /// never fatal. The first call always runs (it also repairs a moved portable exe's autostart).
     fn apply_side_effects(&mut self) {
         let g = &self.settings.general;
+        // `MACPADIFY_LOG` in the environment wins, so a level set for a bug report sticks.
+        if std::env::var_os("MACPADIFY_LOG").is_none() {
+            log::set_max_level(crate::level_filter(g.log_level));
+        }
         let want = Desired {
             plan: SystemPlan::from_settings(&self.settings),
             autostart: match (g.launch_at_login, g.work_with_admin_apps) {
