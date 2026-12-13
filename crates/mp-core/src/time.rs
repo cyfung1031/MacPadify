@@ -24,9 +24,28 @@ impl Micros {
     }
 }
 
+/// Saturates at `u64::MAX`, like [`Micros::saturating_sub`] at zero: a deadline sum near the
+/// end of the range must not panic in debug builds or wrap to an early time in release builds.
 impl std::ops::Add for Micros {
     type Output = Micros;
     fn add(self, rhs: Micros) -> Micros {
-        Micros(self.0 + rhs.0)
+        Micros(self.0.saturating_add(rhs.0))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn add_saturates_at_the_top_of_the_range() {
+        assert_eq!(Micros(u64::MAX) + Micros(1), Micros(u64::MAX));
+        assert_eq!(Micros(u64::MAX - 5) + Micros(9), Micros(u64::MAX));
+        assert_eq!(Micros(1) + Micros(2), Micros(3));
+    }
+
+    #[test]
+    fn saturating_sub_clamps_at_zero() {
+        assert_eq!(Micros(1).saturating_sub(Micros(2)), Micros::ZERO);
     }
 }

@@ -59,10 +59,15 @@ Clarified behaviour (implemented in `mp-core/src/assembler.rs`):
   dropped at the same point, and expiry is applied before a late report is classified, so a
   continuation arriving after the deadline is dropped whether or not a tick ran first.
 - Frame time: Scan Time deltas (100 µs units, 16-bit wrap) from the last accepted report. The first
-  value after inactivity is only a base; a step of at least half the range is out of order and
-  keeps the clock. Without Scan Time, host time, and the scan base is dropped. A scan time more
-  than 50 ms ahead of host time is a corrupt jump and is rebased on host time, so frame times stay
-  in the host deadline domain. Frame times never decrease.
+  value after inactivity is only a base; a step of at least half the range is read as a step
+  backwards. A backward step of up to 500 units (50 ms) is a reordered report and keeps the clock.
+  A larger backward step is a device clock restart and is rebased on host time, symmetric with the
+  forward rule. Without Scan Time, host time, and the scan base is dropped. A scan time more than
+  50 ms ahead of host time is a corrupt jump and is rebased on host time, so frame times stay in
+  the host deadline domain. Frame times never decrease. The 50 ms bound is a judgement, to be
+  verified on hardware. A restart smaller than the bound holds the clock, lagging frame time by at
+  most 50 ms. The flip side: a genuine report more than 50 ms out of order is also treated as a
+  restart and rebased on host time, to be checked on hardware too.
 - Engine clock: `Engine` processes every frame, tick, reset and config change at no earlier than
   the latest time it has seen, so gesture event times never decrease even when a frame's rebased
   time lags a deadline already ticked.
@@ -70,7 +75,7 @@ Clarified behaviour (implemented in `mp-core/src/assembler.rs`):
 
 ## 3. ContactTracker (`mp-engine/src/tracker.rs`)
 
-Per contact id: `down_at`, `start_pos`, `pos`, `prev_pos`, `velocity` (EMA, α=0.4, mm/ms),
+Per contact id: `down_at`, `start_pos`, `pos`, `prev_pos`, `velocity` (EMA, α=0.4, mm/ms, sampled over ≥ 2.5 ms; see Timing),
 `total_travel`, `class: Finger | Thumb | Palm`, `settled: bool` (down ≥ `finger_settle_ms`).
 
 Classification
@@ -83,7 +88,8 @@ Classification
   jump is not counted as motion.
 - `Thumb`: latched per contact lifetime, never re-decided per frame (no flicker). The state is
   `Open` (counts as a finger), `Thumb{promotable}`, or `Finger` (promoted, permanent).
-  - Resting thumb: the lowest touching contact, inside `thumb_zone_mm` of the bottom edge, with
+  - Resting thumb: the lowest touching contact, on the pad and inside `thumb_zone_mm` of the bottom
+    edge (0 ≤ y ≤ pad height, the bounds `edge.rs` uses; a contact reported below the pad is not in the zone), with
     ≥2 other fingers touching, and `THUMB_MIN_GAP_MM` (10 mm) below the lowest of them. It is
     decided either while the contact is unsettled (it lands with the hand, within
     `finger_settle`), or when the hand lands around it (review SEM-02): every other finger is
@@ -105,6 +111,12 @@ Classification
     - Threshold = `min(THUMB_PROMOTE_MM, 0.5 × drag_start_mm)`, with `THUMB_PROMOTE_MM` = 1 mm.
       At the default 2 mm drag start that is 1 mm. At the 0.5 mm minimum it is 0.25 mm.
       `EngineConfig::drag_start_mm` is the only input, so the tracker stays allocation-free.
+    - Promotion can happen after a gesture has begun. Such a gesture decides for itself what the
+      promotion means. A resting thumb that was on the pad when a three-finger drag began (§4.1)
+      does not end or degrade that drag: the drag keeps counting the fingers it began with, and a
+      contact that was not present at `Begin` still counts as a finger. The exemption covers only
+      thumbs resting at `Begin`. A thumb that lands after `Begin` and is later promoted is a new
+      contact: it counts as a finger and follows §4.1.
   - Pinch thumb, any time while `Open`: the lowest contact in the zone with ≥3 touching
     contacts, moving against the others at ≥0.02 mm/ms on both. It is `Thumb{promotable: false}`.
   - The promotion threshold is at most half of `drag_start_mm` for every value in the
@@ -122,6 +134,15 @@ Classification
 Timing and identity
 - `dt` = gap to the previous frame, saturating at zero. A zero or backwards step moves positions
   but leaves velocity unchanged, so a non-monotonic clock cannot produce NaN or infinity.
+- Velocity sampling floor (review E-02). Each velocity sample is the displacement since the last
+  sample divided by the time since it, and it covers at least `VELOCITY_MIN_DT_MS` = 2.5 ms
+  (`SENSOR_JITTER_MM / PINCH_MIN_SPEED` = 0.05 mm ÷ 0.02 mm/ms). Shorter reports still update
+  position and travel every frame, but they do not sample velocity. Their displacement and time
+  accumulate until the floor is reached, and the next sample covers the whole interval. Without the
+  floor, one Scan Time unit (100 µs) of 0.05 mm jitter reads as 0.5 mm/ms, far above the 0.02 mm/ms
+  pinch threshold, and it is latched for the touch (§3 Thumb). Over 2.5 ms the same jitter reads as
+  at most 0.02 mm/ms, the slowest speed the engine acts on. Reports at the usual 8–10 ms cadence are
+  unaffected.
 - A contact missing from a frame without a `Phase::Up` is lifted, as if reported.
 - The first occurrence of a duplicate id in one frame wins. Non-finite or out-of-range positions
   (beyond 1000 mm of the origin) hold the previous position; a new contact with such a position
@@ -154,10 +175,12 @@ snapshot the tracker owns, so the hot path does not allocate.
 trait Recognizer {
     fn id(&self) -> RecognizerId;
     fn priority(&self) -> u8;                         // tie-break, higher wins
+    fn accepts_count(&self, n: u8) -> bool;           // counts it still handles once it owns the touch
     fn update(&mut self, s: &TouchState, cfg: &EngineConfig) -> Proposal;
     fn tick(&mut self, now: Micros, cfg: &EngineConfig) -> Proposal { Proposal::Idle }
     fn next_deadline(&self) -> Option<Micros> { None }
-    fn reset(&mut self);
+    fn reset(&mut self);                              // lost arbitration, engine reset
+    fn cancel(&mut self, now: Micros) -> EventBuf { EventBuf::new() }  // forced cancel while owning
 }
 enum Proposal { Idle, Possible, Begin(EventBuf), Continue(EventBuf),
                 End(EventBuf), Fail }   // EventBuf: inline, at most MAX_EVENTS_PER_CALL (2) events
@@ -177,23 +200,35 @@ drops the oldest event in release builds, with an error logged.
 | `Rotate` | `rotate.rs` | 2 | `Rotate{deg}` discrete at threshold | 45 |
 | `Swipe` | `swipe.rs` | 3,4 | `Swipe{fingers, dir}` discrete | 60 |
 | `EdgeSwipe` | `edge.rs` | 2 from right edge | `EdgeSwipe{Right}` | 80 |
-| `ThumbPinch` | `thumb_pinch.rs` | thumb+3 | `ThumbPinch{In|Out}` | 70 |
+| `ThumbPinch` | `thumb_pinch.rs` | thumb+3 (3 fingers, thumb excluded; `accepts_count(3)`) | `ThumbPinch{In|Out}` ([P5] stub, never emits) | 70 |
 | `ThreeFingerDrag` | `drag.rs` | 3 (→2) | `Drag{Begin|Move{dx,dy}|End}` | 75 |
 
 ### 4.1 ThreeFingerDrag state machine (port of reference `ThreeFingerDrag.cs` + `FingerCounter.cs`)
 
 ```
-Idle ──3 settled fingers, travel ≥ start_distance_mm, origin = 3──► Dragging (emit Begin)
+Idle ──3 settled fingers, travel ≥ start_distance_mm, origin = 3──► Dragging (emit Begin, record origin)
 Idle ──origin > 3, or origin = 3 and count ≠ 3──► Failed (until all lift)
-Dragging ──frame, ≥2 fingers, same ids──► Dragging (emit Change; restart release timer)
-Dragging ──fingers < 2 or origin≠3──► Releasing (deadline = now + release_delay_ms)
-Releasing ──3 fingers return within delay, origin = 3──► Dragging (no new mouse-down)
+Dragging ──frame, drag count 3 (or 2 with continue_with_two), peak 3──► Dragging (emit Change; no timer)
+Dragging ──drag count not kept, or peak > 3──► Releasing (deadline = now + release_delay_ms)
+Releasing ──drag count 3 and peak 3 within delay──► Dragging (no new mouse-down)
 Releasing ──deadline──► Idle (emit End)
-Any ──engine reset / device lost──► Idle (emit Cancel)  // stuck-button guard
+Dragging, Releasing ──engine reset / device lost──► Idle (emit Cancel)  // stuck-button guard
 ```
 Decisions (recognizer `drag.rs`):
-- **Origin** = `TouchState.session_max_count`: the largest finger count since all fingers were last
-  lifted. It is the reference's `originalFingersCount`, and it does not shrink while fingers stay down.
+- **Origin** = `TouchState.session_max_count` while arming: the largest finger count since all fingers
+  were last lifted. It is the reference's `originalFingersCount`, and it does not shrink while fingers
+  stay down. A drag must begin with an origin of 3.
+- **The drag's own count** (§3): once `Begin` fires, the drag does not
+  read `session_max_count` any more. At `Begin` it records the ids of the thumbs touching then. Its
+  *drag count* is the number of touching fingers, leaving out those recorded thumbs, whether or not
+  the tracker has since promoted them. Identity is per contact lifetime, not per id: a recorded thumb
+  is forgotten as soon as it lifts, because HID contact ids are reused. A later contact that takes
+  the same id is a new contact and counts as a finger. Its *peak* is the largest drag count since the touch began, and
+  it starts at 3. So a resting thumb promoted after `Begin` does not change the drag count, and the
+  drag continues as it would have with the thumb still resting. A contact that was not present at
+  `Begin` is counted as soon as it touches down, so a real fourth finger landing mid-drag makes the
+  peak 4 (→ `Releasing`). A new touch (`TouchState::new_touch`) resets the record, as the tracker's
+  session does, so a retouch during `Releasing` resumes only on three new fingers.
 - **Failed** (not in the reference's state list): a touch whose origin exceeds 3, or whose origin is 3
   and whose count later drops below 3, can never start a drag. Re-placing fingers does not re-arm it.
   Only all-lift returns to `Idle`. Otherwise a three-finger touch that loses one finger before the
@@ -220,15 +255,18 @@ Decisions (recognizer `drag.rs`):
   fingers' mean direction, and the thumb must have followed less than half of the mean motion. One
   finger leading alone is not a three-finger hand moving, and a thumb trailing the hand by a little
   is still moving with it: the tracker promotes it, and the touch becomes a four-finger swipe.
-- **Four or more fingers while dragging** go to `Releasing` (origin ≠ 3). `accepts_count` is true while
-  the drag owns the touch, so the arbiter does not cut the owner off on a 4th finger. The Releasing
-  grace then applies, and the origin keeps the drag from resuming.
+- **Four or more fingers while dragging** go to `Releasing` (drag peak ≠ 3, i.e. a fourth finger that
+  was not resting at `Begin`). `accepts_count` is true while the drag owns the touch, so the arbiter does
+  not cut the owner off on a 4th finger. The Releasing grace then applies, and the peak keeps the drag
+  from resuming.
 - **Two fingers while dragging** keep the drag when `continue_with_two_fingers` is on, and otherwise
   enter `Releasing`.
 - **`release_delay_ms = 0`** ends the drag on the frame that leaves `Dragging`, with no `Releasing` state.
 - **Still frames** while `Dragging` emit `Change` with zero delta. The mapper's `smoothing_frames`
   window counts frames (reference `CursorAveraging`). Dropping still frames would hold pending motion
   until the next move. Frames dropped by the jump filter, id changes or non-finite deltas emit nothing.
+  The frame on which a resting thumb is promoted is not an id change for the drag (the thumb was not
+  one of its fingers), so it still emits its `Change`.
 - **Cancel vs End**: a forced end (reset, device lost, arbiter rebuild) emits `Phase::Cancel`, not
   `End`, through `Recognizer::cancel`. The button is released either way. `Cancel` is emitted only
   while the button is held (`Dragging`/`Releasing`).
@@ -244,6 +282,11 @@ as soon as travel exceeds `tap_max_travel_mm`, which is below `start_distance_mm
 Tap travel counts fingers only (review DISC-03): a resting thumb that shifts while three fingers
 tap does not spoil the tap, the same way it does not count toward the finger count.
 
+Custom three-finger swipe bindings (`swipe_*_three`, global or in an app rule) do not make three
+fingers eligible under `dragging.style = three_finger` (`config.rs` `custom_swipe_fingers`). The
+drag owns three-finger motion there, so such a binding is inert until the drag style changes. Named
+three-finger options are moved to four by config resolution (`validate.rs` rule 1).
+
 A resting thumb that is promoted to a finger mid-gesture (§3) changes the finger count by one,
 with every finger already settled, and sets `thumb_promoted` on that frame. `Swipe` then re-anchors at the new count, on the frame of the
 promotion if it is tracking, or one frame later if it is still waiting, so a four-finger swipe
@@ -251,6 +294,19 @@ whose fourth contact started low is still a four-finger swipe. Only that flag pe
 re-anchor: any other count change cancels the swipe, including a settled contact joining without a
 promotion (a palm turning into a finger, review SEM-04). A finger that lands mid-swipe is unsettled
 and still cancels it, and so does a settled finger lifting.
+
+Rule: a finger count change cancels the touch's swipe for the rest of the touch, except a
+resting-thumb promotion (above), which re-anchors. Otherwise the fingers that remain do not start a
+new swipe until every contact has lifted. This holds from the moment the swipe anchors (all fingers
+settled), whether or not the fingers have moved, so a hand that rests on four fingers, loses one,
+and then swipes three does not swipe. A swipe that has fired is spent the same way (§5 touch
+session). A new swipe from the remaining fingers would be a re-anchor, which the rule above forbids
+except for the resting-thumb promotion. Changing this rule means changing that sentence, the
+promotion exception above, and the tests below. Tests:
+`recognizers::swipe::tests::anchored_count_change_fails_and_the_touch_never_re_anchors` and
+`mp-actions/tests/pipeline.rs` `count_change_on_an_anchored_swipe_cancels_it_for_the_whole_touch`,
+`committed_swipe_is_not_switched_by_a_later_count_change`, and
+`one_touch_fires_one_swipe_even_with_no_cooldown` (the spent guard).
 
 ## 5. Arbiter (`mp-engine/src/arbiter.rs`)
 
@@ -261,9 +317,10 @@ and still cancels it, and so does a settled finger lifting.
 - Discrete gestures (Swipe, EdgeSwipe, ThumbPinch, Tap, Rotate) end immediately after Begin.
   A `Begin` whose events carry `Phase::Discrete` is one-shot: the arbiter emits it, owns nothing,
   and starts a `gesture_cooldown_ms` window for the gesture's own finger count (from the event,
-  e.g. `Tap { fingers }`, not the frame it fired on). Swipes (`Swipe`, `PageSwipe`,
-  `EdgeSwipeFromRight`) of that count are dropped during the window; taps, other counts and
-  continuous gestures are unaffected.
+  e.g. `Tap { fingers }`, not the frame it fired on). `ThumbPinch` counts as 3, the thumb
+  excluded, the same unit as `Swipe { fingers }`. Swipes (`Swipe`, `PageSwipe`,
+  `EdgeSwipeFromRight`) of that count are dropped during the window. Taps, `ThumbPinch`,
+  `Rotate`, other counts and continuous gestures are unaffected: only swipes are debounced.
 - Touch session: one touch (first finger down to finger count 0, or to `TouchState::new_touch`
   when a hand lands around a resting thumb) fires at most one discrete gesture from touch
   frames. Recognizers are reset after a discrete win, so the arbiter marks the session spent and

@@ -62,7 +62,7 @@ pub fn run() -> i32 {
 
 fn run_window() -> Result<(), slint::PlatformError> {
     let ui = AppWindow::new()?;
-    let bridge = ui.global::<Bridge>();
+    let bridge = ui.global::<Bridge<'_>>();
     vm::install_options(&bridge);
     STATE.with(|s| {
         let s = s.borrow();
@@ -95,7 +95,7 @@ fn run_window() -> Result<(), slint::PlatformError> {
             let Some(ui) = weak.upgrade() else { return };
             STATE.with(|s| {
                 let st = &mut *s.borrow_mut();
-                let settings = vm::read(&ui.global::<Bridge>(), &st.settings);
+                let settings = vm::read(&ui.global::<Bridge<'_>>(), &st.settings);
                 send_edit(&ui, &tx, st, settings);
             });
         });
@@ -113,7 +113,7 @@ fn run_window() -> Result<(), slint::PlatformError> {
                 let st = &mut *s.borrow_mut();
                 // Read the window's values too: a slider moved just before the pick is not in
                 // `st.settings` until the agent replies.
-                let mut settings = vm::read(&ui.global::<Bridge>(), &st.settings);
+                let mut settings = vm::read(&ui.global::<Bridge<'_>>(), &st.settings);
                 if let Some(slot) = vm::binding_mut(&mut settings.bindings, &key) {
                     *slot = action;
                 }
@@ -137,7 +137,7 @@ fn run_window() -> Result<(), slint::PlatformError> {
         let weak = ui.as_weak();
         bridge.on_open_sandbox(move |open| {
             let Some(ui) = weak.upgrade() else { return };
-            let b = ui.global::<Bridge>();
+            let b = ui.global::<Bridge<'_>>();
             b.set_sandbox_open(open);
             let _ = tx.send(UiToAgent::SetSandbox {
                 enabled: open,
@@ -153,7 +153,7 @@ fn run_window() -> Result<(), slint::PlatformError> {
         bridge.on_toggle_paused(move || {
             if let Some(ui) = weak.upgrade() {
                 let _ = tx.send(UiToAgent::SetPaused {
-                    paused: !ui.global::<Bridge>().get_paused(),
+                    paused: !ui.global::<Bridge<'_>>().get_paused(),
                 });
             }
         });
@@ -222,7 +222,7 @@ fn send_edit(ui: &AppWindow, tx: &Sender<UiToAgent>, st: &mut State, settings: S
         log::warn!(
             "settings edit refused: the agent is not connected or its settings are not loaded"
         );
-        refresh(&ui.global::<Bridge>(), st);
+        refresh(&ui.global::<Bridge<'_>>(), st);
     }
 }
 
@@ -254,7 +254,7 @@ fn try_send_edit(
 }
 
 fn on_incoming(ui: &AppWindow, st: &mut State, incoming: Incoming) {
-    let b = ui.global::<Bridge>();
+    let b = ui.global::<Bridge<'_>>();
     match incoming {
         Incoming::Connected(connection) => {
             st.gate.reset();
@@ -357,13 +357,13 @@ fn on_incoming(ui: &AppWindow, st: &mut State, incoming: Incoming) {
     }
 }
 
-fn refresh(b: &Bridge, st: &State) {
+fn refresh(b: &Bridge<'_>, st: &State) {
     vm::write(b, &st.settings);
     refresh_devices(b, st);
     b.set_warnings_serial(b.get_warnings_serial().wrapping_add(1));
 }
 
-fn refresh_devices(b: &Bridge, st: &State) {
+fn refresh_devices(b: &Bridge<'_>, st: &State) {
     let names: Vec<SharedString> = st
         .devices
         .iter()
@@ -379,7 +379,7 @@ fn refresh_devices(b: &Bridge, st: &State) {
     b.set_devices(ModelRc::new(VecModel::from(names)));
 }
 
-fn apply_status(b: &Bridge, s: &mp_ipc::AgentStatus) {
+fn apply_status(b: &Bridge<'_>, s: &mp_ipc::AgentStatus) {
     b.set_paused(s.paused);
     b.set_touchpad_present(s.touchpad_present);
     b.set_elevated(s.elevated);

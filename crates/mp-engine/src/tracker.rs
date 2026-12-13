@@ -7,6 +7,16 @@ use crate::config::EngineConfig;
 
 /// Weight of the newest instantaneous velocity in the per-contact EMA (GESTURE_ENGINE.md §3).
 const VELOCITY_ALPHA: f32 = 0.4;
+/// Sensor jitter between two reports, mm: the step size the review found could turn into a
+/// large velocity (E-02).
+const SENSOR_JITTER_MM: f32 = 0.05;
+/// Shortest interval a velocity sample may cover, ms (GESTURE_ENGINE.md §3). Reports closer
+/// together than this, such as two Scan Time units (0.1 ms) apart, do not update velocity. Their
+/// displacement is folded into the next sample, which covers the whole interval. The floor is
+/// `SENSOR_JITTER_MM / PINCH_MIN_SPEED` = 0.05 mm / 0.02 mm/ms = 2.5 ms: a step of that much
+/// jitter over the interval reads as no more than the slowest speed the engine acts on. Typical
+/// reports come every 8 ms, well above the floor.
+const VELOCITY_MIN_DT_MS: f32 = SENSOR_JITTER_MM / PINCH_MIN_SPEED;
 /// A contact wider or taller than this is a palm when the device reports its size.
 const PALM_SIZE_MM: f32 = 15.0;
 /// Positions farther than this from the pad origin on either axis are corrupt input.
@@ -48,7 +58,8 @@ pub struct TrackedContact {
     pub start_pos: Vec2,
     pub pos: Vec2,
     pub prev_pos: Vec2,
-    /// mm per ms, exponential moving average (α = 0.4).
+    /// mm per ms, exponential moving average (α = 0.4) of samples that each cover at least
+    /// `VELOCITY_MIN_DT_MS`.
     pub velocity: Vec2,
     pub total_travel_mm: f32,
     pub class: ContactClass,
@@ -157,6 +168,11 @@ struct Slot {
     thumb: Thumbness,
     /// The only touching contact at the end of the previous frame.
     alone: bool,
+    /// Position at the last velocity sample. The next sample is measured from here.
+    vel_anchor: Vec2,
+    /// Time since `vel_anchor`, ms. Reports too close together to sample accumulate here until
+    /// `VELOCITY_MIN_DT_MS` is reached.
+    vel_elapsed_ms: f32,
 }
 
 /// Folds frames into per-contact state. Scratch space is reserved in `new`, so `update`
@@ -252,7 +268,7 @@ impl ContactTracker {
                         s.thumb = Thumbness::Open;
                     }
                     let p = pos.unwrap_or(s.c.pos);
-                    fold(&mut s.c, reanchor, p, t, dt_ms);
+                    fold(s, reanchor, p, t, dt_ms);
                     if lifting {
                         s.c.lifted = true;
                     }
@@ -280,6 +296,8 @@ impl ContactTracker {
                         was_finger: false,
                         alone: false,
                         thumb: Thumbness::Open,
+                        vel_anchor: p,
+                        vel_elapsed_ms: 0.0,
                     });
                 }
             }
@@ -399,7 +417,13 @@ fn is_finger(c: &TrackedContact) -> bool {
 }
 
 /// Folds one observation into a contact. `reanchor` starts a new lifetime at `pos`.
-fn fold(c: &mut TrackedContact, reanchor: bool, pos: Vec2, t: Micros, dt_ms: f32) {
+///
+/// Position and travel update on every report. Velocity is sampled only over an interval of at
+/// least `VELOCITY_MIN_DT_MS`: the displacement since the last sample divided by the time since
+/// it. A shorter report waits, so its displacement is averaged over the longer interval instead
+/// of dividing jitter by a tiny `dt`.
+fn fold(s: &mut Slot, reanchor: bool, pos: Vec2, t: Micros, dt_ms: f32) {
+    let c = &mut s.c;
     if reanchor {
         c.down_at = t;
         c.start_pos = pos;
@@ -407,15 +431,21 @@ fn fold(c: &mut TrackedContact, reanchor: bool, pos: Vec2, t: Micros, dt_ms: f32
         c.prev_pos = pos;
         c.velocity = Vec2::ZERO;
         c.total_travel_mm = 0.0;
+        s.vel_anchor = pos;
+        s.vel_elapsed_ms = 0.0;
         return;
     }
     let delta = pos - c.pos;
     c.prev_pos = c.pos;
     c.pos = pos;
     c.total_travel_mm += delta.length();
-    if dt_ms > 0.0 {
-        let instant = delta.scale(1.0 / dt_ms);
+    // A zero or backwards step adds no time, so velocity is unchanged until time accrues.
+    s.vel_elapsed_ms += dt_ms;
+    if s.vel_elapsed_ms >= VELOCITY_MIN_DT_MS {
+        let instant = (pos - s.vel_anchor).scale(1.0 / s.vel_elapsed_ms);
         c.velocity = instant.scale(VELOCITY_ALPHA) + c.velocity.scale(1.0 - VELOCITY_ALPHA);
+        s.vel_anchor = pos;
+        s.vel_elapsed_ms = 0.0;
     }
 }
 
@@ -449,10 +479,12 @@ fn other_fingers(slots: &[Slot], skip: usize) -> OtherFingers {
     o
 }
 
-/// True when `pos` is inside the band of `thumb_zone_mm` above the bottom edge.
+/// True when `pos` is on the pad and inside the band of `thumb_zone_mm` above the bottom edge.
+/// A position below the pad is not in the zone, even though its distance to the edge is negative
+/// (y grows downward). The bounds match `recognizers/edge.rs` `in_zone`.
 fn in_thumb_zone(cfg: &EngineConfig, pos: Vec2) -> bool {
-    // Distance from the bottom edge (y grows downward).
-    cfg.pad_size_mm.y - pos.y <= cfg.thumb_zone_mm
+    let bottom = cfg.pad_size_mm.y;
+    (0.0..=bottom).contains(&pos.y) && bottom - pos.y <= cfg.thumb_zone_mm
 }
 
 /// Promotion threshold for a resting thumb, mm of net displacement. The lower of
@@ -732,6 +764,90 @@ mod tests {
         assert_eq!(c.velocity, before, "velocity must not change with zero dt");
         assert!(c.velocity.x.is_finite());
         approx(c.pos.x, 1.6);
+    }
+
+    #[test]
+    fn sub_floor_frame_keeps_velocity_and_moves_position() {
+        let cfg = cfg();
+        let mut tr = ContactTracker::new();
+        tr.update(&frame(0, &[down(1, 0.0, 0.0)]), &cfg);
+        let before = find(tr.update(&frame(8, &[mv(1, 0.8, 0.0)]), &cfg), 1).velocity;
+        // 100 us later a 0.02 mm step back. Divided by 0.1 ms it would read as -0.2 mm/ms.
+        let c = find(tr.update(&frame_us(8_100, &[mv(1, 0.78, 0.0)]), &cfg), 1);
+        assert_eq!(c.velocity, before, "a 0.1 ms gap must not update velocity");
+        approx(c.pos.x, 0.78);
+    }
+
+    #[test]
+    fn sub_floor_gap_is_folded_into_the_next_velocity_sample() {
+        let cfg = cfg();
+        let mut tr = ContactTracker::new();
+        tr.update(&frame(0, &[down(1, 0.0, 0.0)]), &cfg);
+        // v = 0.4 * 0.1 mm/ms after the first 8 ms frame.
+        let v0 = find(tr.update(&frame(8, &[mv(1, 0.8, 0.0)]), &cfg), 1).velocity;
+        tr.update(&frame_us(8_100, &[mv(1, 0.78, 0.0)]), &cfg);
+        // Next report 8 ms after the sub-floor frame: 0.78 mm over the accumulated 8.1 ms, not
+        // 0.8 mm over 8 ms.
+        let v = find(tr.update(&frame_us(16_100, &[mv(1, 1.58, 0.0)]), &cfg), 1).velocity;
+        approx(v.x, 0.4 * (0.78 / 8.1) + 0.6 * v0.x);
+    }
+
+    #[test]
+    fn sub_floor_jitter_on_the_lowest_finger_does_not_latch_a_pinch_thumb() {
+        // Review E-02: three fingers hold, move together for three 8 ms frames, then the lowest
+        // reports a 0.02 mm step 100 us later. The step must not read as a pinch against the others.
+        let cfg = cfg();
+        let mut tr = ContactTracker::new();
+        let rest = [(30.0, 50.0), (45.0, 45.0), (60.0, 45.0)];
+        let at = |dx: f32, lowest_dx: f32| {
+            [
+                mv(1, rest[0].0 + dx + lowest_dx, rest[0].1),
+                mv(2, rest[1].0 + dx, rest[1].1),
+                mv(3, rest[2].0 + dx, rest[2].1),
+            ]
+        };
+        tr.update(
+            &frame(
+                0,
+                &[
+                    down(1, 30.0, 50.0),
+                    down(2, 45.0, 45.0),
+                    down(3, 60.0, 45.0),
+                ],
+            ),
+            &cfg,
+        );
+        for t in (8..=48).step_by(8) {
+            tr.update(&frame(t, &at(0.0, 0.0)), &cfg);
+        }
+        for i in 1..=3u64 {
+            tr.update(&frame(48 + 8 * i, &at(0.4 * i as f32, 0.0)), &cfg);
+        }
+        let s = tr.update(&frame_us(72_100, &at(1.2, -0.02)), &cfg);
+        assert_eq!(find(s, 1).class, ContactClass::Finger);
+        assert_eq!(s.count, 3);
+        assert!(!s.thumb_pending);
+    }
+
+    #[test]
+    fn contact_below_the_pad_is_not_in_the_thumb_zone() {
+        // The mock pad is 65 mm tall. A lowest contact at y = 70 is off the pad, not a thumb
+        // resting in the zone above the bottom edge (edge.rs bounds the same test).
+        let cfg = cfg();
+        let mut tr = ContactTracker::new();
+        let s = tr.update(
+            &frame(
+                0,
+                &[
+                    down(1, 30.0, 70.0),
+                    down(2, 45.0, 45.0),
+                    down(3, 60.0, 45.0),
+                ],
+            ),
+            &cfg,
+        );
+        assert_eq!(find(s, 1).class, ContactClass::Finger);
+        assert_eq!(s.count, 3);
     }
 
     #[test]
