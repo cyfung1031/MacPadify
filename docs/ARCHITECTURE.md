@@ -358,6 +358,10 @@ shows a warning (`warn-settings-unreadable` or `warn-settings-unwritable`). Bad 
 - Backpressure everywhere, nothing unbounded on the hot path:
   - input → engine: 256 reports;
   - engine → output: 256 batches;
+  - agent thread inbox (engine, IPC readers, tray): 1024 messages. The engine thread never
+    blocks on it: visualizer frames and gesture-log entries are dropped when it is full, and a
+    device list or panic notice that does not fit is logged and dropped. IPC readers and the
+    tray forwarder wait for room;
   - each IPC client: 64 messages. Frames and gestures are dropped when a client lags, and a
     client that stops reading control messages is disconnected; it reconnects and gets a
     fresh `Welcome`;
@@ -462,9 +466,11 @@ Windows build measures them.
 
 "No allocation on the hot path" is measured for the pure core only (`mp-actions/tests/no_alloc.rs`):
 assembler, engine and mapper in steady continuous gestures of the covered kinds, with a bounded
-one-shot budget for building a key chord. The agent's dispatch (foreground name, gesture tee),
-the output channel, the logger and `SendInput` are not measured; neither are latency, channel
-depth or binary size (review PERF-02).
+one-shot budget for building a key chord. The agent's dispatch looks up the foreground app only
+when an app rule exists, and then only at a gesture's `Begin`, for a one-shot gesture, and at
+most every 250 ms during one; `MapContext` borrows the name. The gesture tee (only while the
+Try-it log is open), the output channel, the logger and `SendInput` are not measured; neither are
+latency, channel depth or binary size (review PERF-02).
 
 Hot crates (`mp-core`, `mp-engine`, `mp-actions`, Slint's software renderer) are built at
 `opt-level=3` inside the size-optimised profile. `panic = "unwind"` stays, because recovering

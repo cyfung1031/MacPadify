@@ -6,11 +6,11 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::Arc;
 use std::time::Duration;
 
-use crossbeam_channel::{select, Receiver, Sender};
+use crossbeam_channel::{select, Receiver, Sender, TrySendError};
 use mp_actions::{ActionMapper, MapContext};
 use mp_config::Settings;
 use mp_core::{CommandBatch, DeviceId, DeviceInfo, Frame, Micros, OutputCommand};
-use mp_engine::{DevicePipeline, EngineConfig, GestureEvent};
+use mp_engine::{DevicePipeline, EngineConfig, GestureEvent, Phase};
 use mp_ipc::GestureLogEntry;
 use mp_platform::{Displays, ForegroundApp, InputEvent};
 
@@ -21,6 +21,9 @@ use crate::ownership::ContinuousOwner;
 const PRECISE_TIMER_HORIZON: Micros = Micros(20_000);
 /// The visualizer needs ~60 fps; frames between are skipped unless the finger count changes.
 const TEE_INTERVAL: Micros = Micros(16_000);
+/// How long a looked-up foreground app name is reused for the `Change` events of a gesture.
+/// A gesture's `Begin` and every one-shot gesture look it up afresh.
+const FOREGROUND_REFRESH: Micros = Micros(250_000);
 
 /// Fires `p`'s deadlines up to `until` in the shared order (`DevicePipeline::run_due`). A
 /// deadline that never clears is logged and left pending; the engine thread carries on.
@@ -46,8 +49,12 @@ pub struct EngineThread {
     tee_frames: bool,
     tee_gestures: bool,
     foreground: Box<dyn ForegroundApp>,
+    /// Last foreground app name and when it was looked up; `None` while no app rule exists.
+    foreground_name: Option<String>,
+    foreground_at: Option<Micros>,
     displays: Box<dyn Displays>,
     output: Sender<CommandBatch>,
+    /// The agent's bounded inbox. The engine never blocks on it (`notify_agent`).
     agent: Sender<AgentMsg>,
     /// Reused per report so the steady state does not allocate (ARCHITECTURE.md §11).
     frames: Vec<Frame>,
@@ -96,6 +103,8 @@ impl EngineThread {
             tee_frames: false,
             tee_gestures: false,
             foreground,
+            foreground_name: None,
+            foreground_at: None,
             displays,
             output,
             agent,
@@ -209,12 +218,12 @@ impl EngineThread {
                     .insert(info.id, DevicePipeline::new(info.clone(), cfg));
                 self.infos.retain(|d| d.id != info.id);
                 self.infos.push(info);
-                let _ = self.agent.send(AgentMsg::Devices(self.infos.clone()));
+                self.notify_agent(AgentMsg::Devices(self.infos.clone()));
             }
             InputEvent::DeviceRemoved(id) => {
                 self.teardown_device(id);
                 self.infos.retain(|d| d.id != id);
-                let _ = self.agent.send(AgentMsg::Devices(self.infos.clone()));
+                self.notify_agent(AgentMsg::Devices(self.infos.clone()));
             }
             InputEvent::Report(report) => {
                 if self.paused || !self.device_enabled(report.device) {
@@ -251,7 +260,8 @@ impl EngineThread {
             .is_none_or(|(t, n)| n != touching || f.t.0.saturating_sub(t.0) >= TEE_INTERVAL.0);
         if due {
             self.last_tee = Some((f.t, touching));
-            let _ = self.agent.send(AgentMsg::Frame(f.clone()));
+            // Best effort, like the gesture log.
+            let _ = self.agent.try_send(AgentMsg::Frame(f.clone()));
         }
     }
 
@@ -338,8 +348,9 @@ impl EngineThread {
         if events.is_empty() {
             return;
         }
+        self.refresh_foreground(events);
         let ctx = MapContext {
-            foreground_process: self.foreground.process_name(),
+            foreground_process: self.foreground_name.as_deref(),
             dpi: self.displays.dpi_at_cursor(),
             sandbox: self.sandbox && !self.perform_system_actions,
         };
@@ -349,17 +360,57 @@ impl EngineThread {
             }
             let mapped = self.mapper.map(ev, &ctx);
             if self.tee_gestures {
-                let _ = self.agent.send(AgentMsg::Gesture(GestureLogEntry {
+                let entry = GestureLogEntry {
                     t_ms: ev.t.0 / 1000,
                     gesture: format!("{:?} ({:?})", ev.kind, ev.phase),
                     binding: mapped.binding_key.map(str::to_string),
                     action: mapped.action.as_ref().map(|a| format!("{a:?}")),
                     skipped_in_sandbox: mapped.skipped_in_sandbox,
-                }));
+                };
+                // The log is best effort: dropped, not queued, when the agent is behind.
+                let _ = self.agent.try_send(AgentMsg::Gesture(entry));
             }
             if !mapped.commands.is_empty() {
                 let _ = self.output.send(mapped.commands);
             }
+        }
+    }
+
+    /// Looks up the foreground app for `events` when an app rule could match it: on a gesture's
+    /// `Begin`, on a one-shot gesture, and otherwise at most every [`FOREGROUND_REFRESH`]. With
+    /// no app rules nothing is looked up, so the common case costs no system call and no
+    /// allocation.
+    fn refresh_foreground(&mut self, events: &[GestureEvent]) {
+        if self.settings.app_rules.is_empty() {
+            self.foreground_name = None;
+            self.foreground_at = None;
+            return;
+        }
+        // Event time, not the wall clock: the same input always looks up at the same points.
+        let now = events[0].t;
+        let starts = events
+            .iter()
+            .any(|e| matches!(e.phase, Phase::Begin | Phase::Discrete));
+        let stale = self
+            .foreground_at
+            .is_none_or(|t| now.saturating_sub(t) >= FOREGROUND_REFRESH);
+        if starts || stale {
+            self.foreground_name = self.foreground.process_name();
+            self.foreground_at = Some(now);
+        }
+    }
+
+    /// Sends a message the agent must see (device list, engine panic) without blocking the
+    /// engine thread. The inbox only fills when the agent thread has stopped reading, for
+    /// example while it shuts down and joins this thread; blocking here would deadlock that.
+    fn notify_agent(&self, msg: AgentMsg) {
+        if let Err(TrySendError::Full(msg)) = self.agent.try_send(msg) {
+            let what = match msg {
+                AgentMsg::Devices(_) => "device list",
+                AgentMsg::EnginePanicked(_) => "engine panic notice",
+                _ => "message",
+            };
+            log::warn!("agent inbox full; dropped the {what}");
         }
     }
 
@@ -397,7 +448,7 @@ impl EngineThread {
         }
         self.mapper = ActionMapper::new(self.settings.clone());
         self.continuous.clear();
-        let _ = self.agent.send(AgentMsg::EnginePanicked(msg));
+        self.notify_agent(AgentMsg::EnginePanicked(msg));
     }
 }
 
@@ -544,6 +595,90 @@ mod tests {
         t.on_input(hand(1, now, x, true));
         t.on_tick(Micros(now + 2_000 * MS));
         assert_eq!(buttons(&rx), vec![false], "A releases exactly once");
+    }
+
+    /// Counts lookups; always reports `name`.
+    struct CountingForeground {
+        name: &'static str,
+        calls: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl ForegroundApp for CountingForeground {
+        fn process_name(&mut self) -> Option<String> {
+            self.calls
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Some(self.name.to_owned())
+        }
+    }
+
+    fn counted_thread(
+        settings: Settings,
+        name: &'static str,
+    ) -> (
+        EngineThread,
+        Receiver<CommandBatch>,
+        Arc<std::sync::atomic::AtomicUsize>,
+    ) {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (out_tx, out_rx) = unbounded();
+        let (agent_tx, _agent_rx) = unbounded();
+        let t = EngineThread::new(
+            Arc::new(settings),
+            out_tx,
+            agent_tx,
+            Box::new(CountingForeground {
+                name,
+                calls: calls.clone(),
+            }),
+            Box::new(MockDisplays),
+        );
+        (t, out_rx, calls)
+    }
+
+    fn calls(c: &std::sync::atomic::AtomicUsize) -> usize {
+        c.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    #[test]
+    fn foreground_is_not_looked_up_without_app_rules() {
+        let (mut t, rx, c) = counted_thread(linear_drag(), "game.exe");
+        t.on_input(InputEvent::DeviceAdded(device(1)));
+        start_drag(&mut t, 1, 1_000 * MS, 40);
+        assert_eq!(buttons(&rx), vec![true]);
+        assert_eq!(calls(&c), 0);
+    }
+
+    #[test]
+    fn foreground_is_looked_up_at_begin_and_then_every_refresh_interval() {
+        let mut s = linear_drag();
+        s.app_rules.push(mp_config::AppRule {
+            process: "other.exe".into(),
+            ..Default::default()
+        });
+        let (mut t, rx, c) = counted_thread(s, "game.exe");
+        t.on_input(InputEvent::DeviceAdded(device(1)));
+        // 40 moving reports, 8 ms apart: the drag's Begin, then ~320 ms of Change events.
+        start_drag(&mut t, 1, 1_000 * MS, 40);
+        assert_eq!(buttons(&rx), vec![true]);
+        let n = calls(&c);
+        assert!(
+            (1..=3).contains(&n),
+            "one lookup at Begin, one per 250 ms of Change events after it; got {n}"
+        );
+    }
+
+    #[test]
+    fn disable_all_rule_for_the_foreground_app_still_applies() {
+        let mut s = linear_drag();
+        s.app_rules.push(mp_config::AppRule {
+            process: "game.exe".into(),
+            disable_all: true,
+            ..Default::default()
+        });
+        let (mut t, rx, _) = counted_thread(s, "game.exe");
+        t.on_input(InputEvent::DeviceAdded(device(1)));
+        start_drag(&mut t, 1, 1_000 * MS, 40);
+        assert!(buttons(&rx).is_empty(), "the rule disables the drag");
     }
 
     /// Review INT-03: deadlines fire in time order at their own times. A device that goes silent

@@ -110,7 +110,7 @@ enum Step {
     /// Device loss: the assembler and the engine both forget everything.
     Reset(Micros),
     /// Foreground window and DPI as the mapper sees them from here on.
-    Context(MapContext),
+    Context(MapContext<'static>),
 }
 
 /// Host time moves forward, stands still, goes backwards, jumps past every timeout, or lands at
@@ -137,11 +137,9 @@ struct Hand {
     vel: (i32, i32),
 }
 
-fn gen_context(rng: &mut Rng) -> MapContext {
+fn gen_context(rng: &mut Rng) -> MapContext<'static> {
     MapContext {
-        foreground_process: rng
-            .pick(&[None, Some("chrome.exe"), Some("notepad.exe")])
-            .map(str::to_owned),
+        foreground_process: rng.pick(&[None, Some("chrome.exe"), Some("notepad.exe")]),
         dpi: rng.pick(&[96.0, 144.0, 0.0, -1.0, f32::NAN, f32::INFINITY, 1.0e-30]),
         sandbox: rng.chance(10),
     }
@@ -450,7 +448,7 @@ struct Pipeline {
     asm: FrameAssembler,
     engine: Engine,
     mapper: ActionMapper,
-    ctx: MapContext,
+    ctx: MapContext<'static>,
     frames: Vec<Frame>,
     events: Vec<GestureEvent>,
     held: [bool; BUTTONS],
@@ -509,7 +507,7 @@ impl Pipeline {
                 self.engine.reset(*t, &mut self.events);
                 self.map_events();
             }
-            Step::Context(c) => self.ctx = c.clone(),
+            Step::Context(c) => self.ctx = *c,
         }
     }
 

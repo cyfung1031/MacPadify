@@ -90,7 +90,7 @@ struct Rig {
     asm: FrameAssembler,
     engine: Engine,
     mapper: ActionMapper,
-    ctx: MapContext,
+    ctx: MapContext<'static>,
     now: Micros,
     hand: Vec<RawContact>,
     next_id: u32,
