@@ -2,8 +2,7 @@
 //! The engine never reads `mp_config::Settings` directly.
 
 use mp_config::{
-    DragStyle, Engine as EngineKind, FingerChoice, LookUp, Momentum, PageSwipe, PalmRejection,
-    SecondaryClick, Settings,
+    DragStyle, FingerChoice, LookUp, Momentum, PageSwipe, PalmRejection, SecondaryClick, Settings,
 };
 use mp_core::{DeviceInfo, Micros, Vec2};
 
@@ -146,7 +145,7 @@ impl EngineConfig {
         swipe_fingers.sort_unstable();
         swipe_fingers.dedup();
 
-        let macpadify_scroll = s.scroll_zoom.scroll_engine == EngineKind::Macpadify;
+        let macpadify_scroll = mp_config::runs_macpadify_scroll(s);
         let look_up_tap = s.point_click.look_up == LookUp::ThreeFingerTap;
 
         EngineConfig {
@@ -155,7 +154,7 @@ impl EngineConfig {
             palm_rejection: a.palm_rejection,
             thumb_zone_mm: a.thumb_zone_mm,
 
-            pointer: s.point_click.pointer_engine == EngineKind::Macpadify,
+            pointer: mp_config::runs_macpadify_pointer(s),
             tap_three_finger: look_up_tap || s.bindings.tap_three != mp_config::Action::None,
             tap_four_finger: s.bindings.tap_four != mp_config::Action::None,
             smart_zoom: s.scroll_zoom.smart_zoom,

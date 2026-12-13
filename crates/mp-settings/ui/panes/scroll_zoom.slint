@@ -38,16 +38,23 @@ export component ScrollZoomPane inherits ScrollView {
         Disclosure {
             Row {
                 title: "Scroll engine";
-                subtitle: "MacPadify adds macOS-style momentum";
+                subtitle: Bridge.scroll-engine-ready
+                    ? "MacPadify adds macOS-style momentum"
+                    : "MacPadify's own scroll engine comes in a later version; Windows scrolls";
                 key: "scroll_zoom.scroll_engine";
-                Choice { accessible-label: "Scroll engine"; model: Bridge.engine-options; current-index <=> Bridge.scroll-engine; }
+                Choice {
+                    accessible-label: "Scroll engine";
+                    enabled: Bridge.loaded && Bridge.scroll-engine-ready;
+                    model: Bridge.engine-options;
+                    current-index <=> Bridge.scroll-engine;
+                }
             }
-            if Bridge.scroll-engine == 1: Row {
+            if Bridge.scroll-engine-ready && Bridge.scroll-engine == 1: Row {
                 title: "Scrolling speed";
                 key: "scroll_zoom.scroll_speed";
                 TickSlider { label: "Scrolling speed"; low: "Slow"; high: "Fast"; value <=> Bridge.scroll-speed; }
             }
-            if Bridge.scroll-engine == 1: Row {
+            if Bridge.scroll-engine-ready && Bridge.scroll-engine == 1: Row {
                 title: "Momentum";
                 key: "scroll_zoom.momentum";
                 Choice { accessible-label: "Momentum"; model: Bridge.momentum-options; current-index <=> Bridge.momentum; }

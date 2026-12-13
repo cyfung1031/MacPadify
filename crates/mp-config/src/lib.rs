@@ -16,5 +16,7 @@ pub use action::{Action, KeyChord, MouseButton, MouseClickKind, SystemAction};
 pub use paths::{atomic_write, Paths};
 pub use schema::*;
 pub use store::{SettingsStore, StoreError};
-pub use system_plan::{SystemPlan, SystemTouchpadKey};
+pub use system_plan::{
+    runs_macpadify_pointer, runs_macpadify_scroll, SystemPlan, SystemTouchpadKey,
+};
 pub use validate::{normalize, Warning};

@@ -80,6 +80,9 @@ export global Bridge {
     // ── point & click ──
     in-out property <float> tracking-speed;
     in-out property <int> pointer-engine;
+    /// Whether the MacPadify pointer engine works (`ENGINE_POINTER_READY`); until then the
+    /// choice is shown but cannot be changed.
+    in property <bool> pointer-engine-ready;
     in-out property <float> acceleration;
     in-out property <int> click-pressure;
     in-out property <bool> force-click-haptics;
@@ -92,6 +95,8 @@ export global Bridge {
     // ── scroll & zoom ──
     in-out property <bool> natural-scrolling;
     in-out property <int> scroll-engine;
+    /// Whether the MacPadify scroll engine works (`ENGINE_SCROLL_READY`).
+    in property <bool> scroll-engine-ready;
     in-out property <float> scroll-speed;
     in-out property <int> momentum;
     in-out property <bool> zoom-in-out;

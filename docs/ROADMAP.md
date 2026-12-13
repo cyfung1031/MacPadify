@@ -57,6 +57,9 @@ Status: `Scroll`, `Pinch`, `Rotate`, `ThumbPinch`, `Pointer` and `Click` exist a
 - `Scroll` (macpadify engine + momentum), `Pinch`, `Rotate`, `ThumbPinch`, `Pointer`,
   bottom-left secondary click (the `hook.rs` suppressor already swallows touchpad motion and
   wheel), app rules, per-device overrides.
+- Exit item: when `Pointer` / `Scroll` work, set `ENGINE_POINTER_READY` / `ENGINE_SCROLL_READY`
+  (`mp-config::system_plan`); until then choosing the MacPadify engines changes nothing and
+  the settings window shows them as unavailable.
 - Exit item: when `Pinch` and the mapper emit zoom, set `ENGINE_PINCH_READY` to `true`
   (`mp-config::system_plan`). Then re-check the zoom gate, the `warn-zoom-macpadify-pinch`
   advisory and its text (`en-US.ftl`, `vm.rs`), SETTINGS_SPEC §3 and §9 rule 4, and the two
