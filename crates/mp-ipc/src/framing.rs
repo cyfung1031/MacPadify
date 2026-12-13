@@ -12,7 +12,8 @@
 //! - Writing never buffers more than [`MAX_MESSAGE_BYTES`] of body: serialization stops as soon
 //!   as the limit is passed.
 //! - The limit bounds one message, not a connection: a peer that sends a valid header and then
-//!   stalls blocks the reader. Connection deadlines belong to the transport (named pipe, P3).
+//!   stalls blocks the reader. [`crate::FrameDeadline`] bounds that wait; the handshake deadline is
+//!   [`crate::Watchdog`]'s.
 //! - The body buffer grows only with bytes actually received, never by the peer's claimed length.
 //! - Partial reads and writes, and `ErrorKind::Interrupted`, are retried internally.
 //! - `ErrorKind::WouldBlock` is not retried: it surfaces as [`FrameError::Io`]. A partly read
