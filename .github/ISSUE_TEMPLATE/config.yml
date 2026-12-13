@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/cyfung1031/MacPadify/blob/main/SECURITY.md
+    about: Do not open a public issue for a security problem. See SECURITY.md for private reporting.
