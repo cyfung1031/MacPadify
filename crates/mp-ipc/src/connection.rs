@@ -13,17 +13,20 @@
 //!   handshake message closes the session again.
 //! - Every fatal stream error ends the connection.
 //!
-//! [`read_loop`] runs that policy over a reader; [`Watchdog`] enforces the deadline on a blocking
-//! read by calling a shutdown function. Both ends use them, so a peer that never handshakes, or
-//! that sends garbage forever, holds a connection slot and a thread for a bounded time only.
+//! - **Within a frame** a peer has [`FRAME_DEADLINE`] from the frame's first byte to its last.
+//!
+//! [`read_loop`] runs that policy over a reader; [`Watchdog`] enforces the handshake deadline and
+//! [`FrameDeadline`] the frame deadline on a blocking read, by calling a shutdown function. So a
+//! peer that never handshakes, sends garbage forever, or stops halfway through a frame holds a
+//! connection slot and a thread for a bounded time only.
 
 use std::io::Read;
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::de::DeserializeOwned;
 
-use crate::framing::{read_message, DecodeErrorPolicy, FrameError, ReadAction};
+use crate::framing::{read_message, DecodeErrorPolicy, FrameError, ReadAction, HEADER_LEN};
 use crate::protocol::{AgentToUi, UiToAgent, PROTOCOL_VERSION};
 
 /// Time a new connection has to complete the handshake.
@@ -242,6 +245,123 @@ impl Watchdog {
     /// Cancels the deadline.
     pub fn disarm(&self) {
         let _ = self.disarm.send(());
+    }
+}
+
+/// Time a peer has to finish a frame once its first byte has arrived.
+///
+/// A 1 MiB frame crosses a local pipe in milliseconds, so only a stalled or hostile peer comes
+/// close. Idle time between frames is not limited: a settings window may sit open for hours.
+pub const FRAME_DEADLINE: Duration = Duration::from_secs(5);
+
+/// A reader that ends the connection when a frame starts but does not finish in time.
+///
+/// [`Watchdog`] bounds the handshake only. After it, a peer that sends a header (or part of one)
+/// and then goes silent would block [`read_loop`] forever and hold a connection slot. This
+/// adapter follows the frame layout (`u32` little-endian length, then that many body bytes) in
+/// the bytes passing through it. When a frame's first byte arrives it starts a timer, and when the
+/// frame's last byte arrives it stops it. If the timer runs out first, a helper thread calls
+/// `shutdown`, which must make the blocked read return, exactly as for [`Watchdog`].
+///
+/// It does not validate anything: an oversized length is rejected by
+/// [`read_message`] without reading the body, and the connection then ends anyway. Dropping the
+/// reader stops the helper thread.
+#[derive(Debug)]
+pub struct FrameDeadline<R> {
+    inner: R,
+    events: Sender<FrameEvent>,
+    /// Header bytes seen for the current frame (0 between frames).
+    header: [u8; HEADER_LEN],
+    header_len: usize,
+    /// Body bytes still to come once the header is complete.
+    body_left: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FrameEvent {
+    Started,
+    Finished,
+}
+
+impl<R: Read> FrameDeadline<R> {
+    /// Wraps `inner` and starts the helper thread.
+    pub fn new(
+        inner: R,
+        limit: Duration,
+        shutdown: impl FnOnce() + Send + 'static,
+    ) -> std::io::Result<Self> {
+        let (tx, rx) = mpsc::channel::<FrameEvent>();
+        std::thread::Builder::new()
+            .name("ipc-frame-deadline".into())
+            .spawn(move || {
+                // Between frames: wait as long as it takes. In a frame: wait until the deadline.
+                while let Ok(event) = rx.recv() {
+                    if event != FrameEvent::Started {
+                        continue;
+                    }
+                    let deadline = Instant::now() + limit;
+                    loop {
+                        let left = deadline.saturating_duration_since(Instant::now());
+                        match rx.recv_timeout(left) {
+                            Ok(FrameEvent::Finished) => break,
+                            Ok(FrameEvent::Started) => {}
+                            Err(RecvTimeoutError::Timeout) => {
+                                shutdown();
+                                return;
+                            }
+                            Err(RecvTimeoutError::Disconnected) => return,
+                        }
+                    }
+                }
+            })?;
+        Ok(FrameDeadline {
+            inner,
+            events: tx,
+            header: [0; HEADER_LEN],
+            header_len: 0,
+            body_left: 0,
+        })
+    }
+
+    /// The wrapped reader.
+    pub fn get_mut(&mut self) -> &mut R {
+        &mut self.inner
+    }
+
+    /// Advances the frame tracker over bytes that were just read.
+    fn track(&mut self, mut bytes: &[u8]) {
+        while !bytes.is_empty() {
+            if self.header_len < HEADER_LEN {
+                if self.header_len == 0 {
+                    let _ = self.events.send(FrameEvent::Started);
+                }
+                let take = (HEADER_LEN - self.header_len).min(bytes.len());
+                self.header[self.header_len..self.header_len + take]
+                    .copy_from_slice(&bytes[..take]);
+                self.header_len += take;
+                bytes = &bytes[take..];
+                if self.header_len == HEADER_LEN {
+                    self.body_left = u64::from(u32::from_le_bytes(self.header));
+                }
+            } else {
+                // `body_left` fits in a u32, so the cast cannot truncate a usize-sized slice.
+                let take = (self.body_left.min(bytes.len() as u64)) as usize;
+                self.body_left -= take as u64;
+                bytes = &bytes[take..];
+            }
+            if self.header_len == HEADER_LEN && self.body_left == 0 {
+                self.header_len = 0;
+                let _ = self.events.send(FrameEvent::Finished);
+            }
+        }
+    }
+}
+
+impl<R: Read> Read for FrameDeadline<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.track(&buf[..n]);
+        Ok(n)
     }
 }
 
@@ -473,5 +593,97 @@ mod tests {
             }
             assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
         }
+    }
+
+    /// A `FrameDeadline` over `data` whose shutdown sends on the returned channel.
+    fn deadline_over(
+        data: Vec<u8>,
+        limit: Duration,
+    ) -> (FrameDeadline<Cursor<Vec<u8>>>, mpsc::Receiver<()>) {
+        let (tx, rx) = mpsc::channel();
+        let r = FrameDeadline::new(Cursor::new(data), limit, move || {
+            let _ = tx.send(());
+        })
+        .unwrap();
+        (r, rx)
+    }
+
+    #[test]
+    fn a_frame_left_unfinished_fires_the_frame_deadline() {
+        let full = stream(&[Some(hello())]).into_inner();
+        // Part of the header; the header and part of the body; all but the last byte.
+        for cut in [2, HEADER_LEN + 3, full.len() - 1] {
+            let (mut r, fired) = deadline_over(full[..cut].to_vec(), Duration::from_millis(20));
+            let start = Instant::now();
+            let mut buf = vec![0; full.len()];
+            assert_eq!(r.read(&mut buf).unwrap(), cut);
+            fired.recv_timeout(Duration::from_secs(10)).unwrap();
+            assert!(start.elapsed() >= Duration::from_millis(20), "cut {cut}");
+        }
+    }
+
+    #[test]
+    fn whole_frames_and_idle_time_between_them_never_fire() {
+        let mut data = stream(&[Some(hello()), None, Some(paused())]).into_inner();
+        data.extend_from_slice(&0u32.to_le_bytes()); // an empty frame: header only
+        for chunk in [1, 3, 7, data.len()] {
+            let (mut r, fired) = deadline_over(data.clone(), Duration::from_millis(20));
+            let mut buf = vec![0; chunk];
+            let mut read = 0;
+            loop {
+                let n = r.read(&mut buf).unwrap();
+                if n == 0 {
+                    break;
+                }
+                read += n;
+            }
+            assert_eq!(read, data.len());
+            assert!(
+                fired.recv_timeout(Duration::from_millis(100)).is_err(),
+                "chunk {chunk}"
+            );
+        }
+    }
+
+    #[test]
+    fn messages_read_through_the_frame_deadline_are_unchanged() {
+        let data = stream(&[Some(hello()), Some(paused())]).into_inner();
+        let (mut r, _fired) = deadline_over(data, FRAME_DEADLINE);
+        assert_eq!(read_message::<UiToAgent>(&mut r).unwrap(), Some(hello()));
+        assert_eq!(read_message::<UiToAgent>(&mut r).unwrap(), Some(paused()));
+        assert_eq!(read_message::<UiToAgent>(&mut r).unwrap(), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_peer_that_stalls_mid_frame_is_disconnected() {
+        use std::io::Write;
+        use std::os::unix::net::UnixStream;
+
+        let (mut peer, ours) = UnixStream::pair().unwrap();
+        let shutter = ours.try_clone().unwrap();
+        let mut reader = FrameDeadline::new(ours, Duration::from_millis(50), move || {
+            let _ = shutter.shutdown(std::net::Shutdown::Both);
+        })
+        .unwrap();
+        let mut frames = stream(&[Some(hello())]).into_inner();
+        frames.extend_from_slice(&stream(&[Some(paused())]).into_inner()[..HEADER_LEN + 1]);
+        peer.write_all(&frames).unwrap();
+
+        let mut got = Vec::new();
+        let start = Instant::now();
+        let reason = read_loop::<UiToAgent>(
+            &mut reader,
+            |m| {
+                got.push(m);
+                true
+            },
+            || {},
+            |_, _| {},
+        );
+        assert_eq!(got, vec![hello()]);
+        assert_eq!(reason, Reason::Fatal);
+        assert!(start.elapsed() >= Duration::from_millis(50));
+        drop(peer);
     }
 }

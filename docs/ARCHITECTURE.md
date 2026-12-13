@@ -128,6 +128,12 @@ Single writer rule: **only the agent reads/writes the settings file.** The UI se
     block, so a `Watchdog` thread calls `Stream::shutdown`, which unblocks the read, and is
     disarmed when the handshake completes. A silent connection holds one of the agent's four
     client slots for at most that long.
+  - On the agent side, a client that starts a frame must finish it within `FRAME_DEADLINE`
+    (5 s), before or after the handshake. `FrameDeadline` wraps the reader and follows the
+    length prefixes going through it: the first byte of a frame starts a timer and the last
+    stops it, and if the timer runs out its thread shuts the stream down the same way. Idle
+    time between frames is not limited. A client that stops halfway through a frame therefore
+    cannot hold a slot either.
   - After the handshake, recoverable errors are skipped, so one bad message does not drop the
     connection, but at most `MAX_CONSECUTIVE_ERRORS` (16) in a row; a valid message resets the
     count. A mismatched `Hello` closes the session again.

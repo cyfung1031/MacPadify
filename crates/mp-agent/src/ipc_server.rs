@@ -1,10 +1,14 @@
-//! IPC server thread: one reader + one writer thread per settings-UI client.
+//! IPC server thread: one reader + one writer thread per settings-UI client, plus the
+//! handshake watchdog and frame-deadline helper threads that bound how long a client can stall.
 
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use crossbeam_channel::{bounded, Sender};
-use mp_ipc::{read_loop, write_message, AgentToUi, UiToAgent, Watchdog, HANDSHAKE_DEADLINE};
+use mp_ipc::{
+    read_loop, write_message, AgentToUi, FrameDeadline, UiToAgent, Watchdog, FRAME_DEADLINE,
+    HANDSHAKE_DEADLINE,
+};
 use mp_platform::ipc::{endpoint_name, Listener};
 
 use crate::app::CLIENT_QUEUE;
@@ -35,7 +39,7 @@ pub fn spawn(agent: Sender<AgentMsg>) -> std::io::Result<()> {
                     continue;
                 }
                 let client = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-                let mut reader = stream;
+                let reader = stream;
                 let mut writer = match reader.try_clone_box() {
                     Ok(w) => w,
                     Err(e) => {
@@ -59,6 +63,25 @@ pub fn spawn(agent: Sender<AgentMsg>) -> std::io::Result<()> {
                     Ok(w) => w,
                     Err(e) => {
                         log::warn!("ipc watchdog failed: {e}");
+                        continue;
+                    }
+                };
+                // After the handshake, a client that stops halfway through a frame is cut off
+                // too, for the same reason.
+                let frame_shutter = match reader.try_clone_box() {
+                    Ok(s) => s,
+                    Err(e) => {
+                        log::warn!("ipc clone failed: {e}");
+                        continue;
+                    }
+                };
+                let mut reader = match FrameDeadline::new(reader, FRAME_DEADLINE, move || {
+                    log::warn!("ipc client {client}: frame not finished within the deadline; disconnecting");
+                    let _ = frame_shutter.shutdown();
+                }) {
+                    Ok(r) => r,
+                    Err(e) => {
+                        log::warn!("ipc frame deadline failed: {e}");
                         continue;
                     }
                 };
@@ -95,7 +118,7 @@ pub fn spawn(agent: Sender<AgentMsg>) -> std::io::Result<()> {
                         },
                     );
                     log::debug!("ipc client {client} disconnected: {reason:?}");
-                    let _ = reader.shutdown();
+                    let _ = reader.get_mut().shutdown();
                     live.fetch_sub(1, Ordering::AcqRel);
                     let _ = agent.send(AgentMsg::ClientGone { client });
                 });
