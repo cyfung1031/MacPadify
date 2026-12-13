@@ -10,6 +10,11 @@
 //!   around a `Launch`. The INPUT buffer is reused, so a batch does not allocate.
 //! - `HELD` mirrors the held physical buttons as a bitmask so `emergency_release` works from a
 //!   panic hook, without locks or allocation.
+//! - Never a stuck button or key: a press counts as held as soon as it is queued (releasing a
+//!   button that is not down is harmless), but a release counts only once `SendInput` has
+//!   inserted it. A release that failed (UIPI while an elevated window is in front, or input
+//!   blocked) stays held and is sent again at the start of the next batch, and `release_all` /
+//!   `emergency_release` still cover it.
 
 use std::sync::atomic::{AtomicU8, Ordering};
 
@@ -201,6 +206,14 @@ pub struct SendInputSink {
     buf: Vec<INPUT>,
     /// Keys pressed by a `Keys` command and not yet released (normally empty between batches).
     held_keys: Vec<u16>,
+    /// Button releases in `buf`, applied to `HELD` once the batch is inserted.
+    batch_up: u8,
+    /// Key releases in `buf`, removed from `held_keys` once the batch is inserted.
+    batch_key_up: Vec<u16>,
+    /// Button releases that failed to send: sent again before the next batch.
+    retry_up: u8,
+    /// Key releases that failed to send: sent again before the next batch.
+    retry_key_up: Vec<u16>,
 }
 
 impl Default for SendInputSink {
@@ -215,6 +228,10 @@ impl SendInputSink {
         SendInputSink {
             buf: Vec::with_capacity(32),
             held_keys: Vec::new(),
+            batch_up: 0,
+            batch_key_up: Vec::new(),
+            retry_up: 0,
+            retry_key_up: Vec::new(),
         }
     }
 
@@ -224,13 +241,7 @@ impl SendInputSink {
             OutputCommand::Button { button, down } => {
                 let swap = *swapped.get_or_insert_with(buttons_swapped);
                 let b = Physical::from_logical(*button, swap);
-                let (flags, data) = b.flags(*down);
-                self.buf.push(mouse_input(flags, 0, 0, data));
-                if *down {
-                    HELD.fetch_or(b.bit(), Ordering::SeqCst);
-                } else {
-                    HELD.fetch_and(!b.bit(), Ordering::SeqCst);
-                }
+                self.queue_button(b, *down);
             }
             OutputCommand::Move { dx, dy } => {
                 if *dx != 0 || *dy != 0 {
@@ -253,24 +264,98 @@ impl SendInputSink {
             }
             OutputCommand::Keys(strokes) => {
                 for s in strokes {
-                    self.buf.push(key_input(*s));
-                    let vk = s.vk.0;
-                    if s.down {
-                        if !self.held_keys.contains(&vk) {
-                            self.held_keys.push(vk);
-                        }
-                    } else {
-                        self.held_keys.retain(|k| *k != vk);
-                    }
+                    self.queue_key(s.vk.0, s.down);
                 }
             }
             OutputCommand::Launch { .. } | OutputCommand::ReleaseAll => {}
         }
     }
 
-    fn flush(&mut self) -> Result<()> {
-        let result = send_inputs(&self.buf);
+    /// Queues a button event. A press counts as held at once; a release only once sent.
+    fn queue_button(&mut self, b: Physical, down: bool) {
+        let (flags, data) = b.flags(down);
+        self.buf.push(mouse_input(flags, 0, 0, data));
+        if down {
+            HELD.fetch_or(b.bit(), Ordering::SeqCst);
+            self.batch_up &= !b.bit();
+        } else {
+            self.batch_up |= b.bit();
+        }
+    }
+
+    /// Queues a key event. A press counts as held at once; a release only once sent.
+    fn queue_key(&mut self, vk: u16, down: bool) {
+        self.buf.push(key_input(KeyStroke {
+            vk: mp_core::VirtualKey(vk),
+            down,
+        }));
+        if down {
+            if !self.held_keys.contains(&vk) {
+                self.held_keys.push(vk);
+            }
+            self.batch_key_up.retain(|k| *k != vk);
+        } else if !self.batch_key_up.contains(&vk) {
+            self.batch_key_up.push(vk);
+        }
+    }
+
+    /// Queues a release of every held button, then every held key in reverse order of pressing
+    /// (modifiers last). Anything still queued is dropped first: it is superseded.
+    fn queue_release_all(&mut self) {
         self.buf.clear();
+        self.batch_up = 0;
+        self.batch_key_up.clear();
+        self.retry_up = 0;
+        self.retry_key_up.clear();
+        let held = HELD.load(Ordering::SeqCst);
+        for b in ALL_PHYSICAL {
+            if held & b.bit() != 0 {
+                self.queue_button(b, false);
+            }
+        }
+        for vk in self.held_keys.clone().into_iter().rev() {
+            self.queue_key(vk, false);
+        }
+    }
+
+    /// Queues the releases that failed before, for buttons and keys still held.
+    fn queue_retries(&mut self) {
+        let buttons = self.retry_up & HELD.load(Ordering::SeqCst);
+        self.retry_up = 0;
+        for b in ALL_PHYSICAL {
+            if buttons & b.bit() != 0 {
+                self.queue_button(b, false);
+            }
+        }
+        for vk in std::mem::take(&mut self.retry_key_up) {
+            if self.held_keys.contains(&vk) {
+                self.queue_key(vk, false);
+            }
+        }
+    }
+
+    fn flush(&mut self) -> Result<()> {
+        self.flush_with(send_inputs)
+    }
+
+    /// Sends the queued INPUTs with `send`, then settles the held state: inserted releases are
+    /// no longer held; failed ones stay held and are retried with the next batch.
+    fn flush_with(&mut self, send: impl FnOnce(&[INPUT]) -> Result<()>) -> Result<()> {
+        let result = send(&self.buf);
+        self.buf.clear();
+        let ups = std::mem::take(&mut self.batch_up);
+        let key_ups = std::mem::take(&mut self.batch_key_up);
+        if result.is_ok() {
+            HELD.fetch_and(!ups, Ordering::SeqCst);
+            self.held_keys.retain(|k| !key_ups.contains(k));
+        } else {
+            self.retry_up |= ups;
+            for vk in key_ups {
+                if !self.retry_key_up.contains(&vk) {
+                    self.retry_key_up.push(vk);
+                }
+            }
+        }
         result
     }
 }
@@ -298,6 +383,7 @@ impl OutputSink for SendInputSink {
     fn send(&mut self, cmds: &[OutputCommand]) -> Result<()> {
         let mut swapped = None;
         let mut first_error = None;
+        self.queue_retries();
         for cmd in cmds {
             match cmd {
                 OutputCommand::Launch { path, args } => {
@@ -320,21 +406,7 @@ impl OutputSink for SendInputSink {
     }
 
     fn release_all(&mut self) -> Result<()> {
-        let held = HELD.swap(0, Ordering::SeqCst);
-        self.buf.clear();
-        for b in ALL_PHYSICAL {
-            if held & b.bit() != 0 {
-                let (flags, data) = b.flags(false);
-                self.buf.push(mouse_input(flags, 0, 0, data));
-            }
-        }
-        // Modifiers last, in reverse order of pressing.
-        while let Some(vk) = self.held_keys.pop() {
-            self.buf.push(key_input(KeyStroke {
-                vk: mp_core::VirtualKey(vk),
-                down: false,
-            }));
-        }
+        self.queue_release_all();
         self.flush()
     }
 }
@@ -434,5 +506,65 @@ mod tests {
         // Clean up without injecting anything into the CI desktop.
         HELD.store(0, Ordering::SeqCst);
         sink.held_keys.clear();
+    }
+
+    fn fail(_: &[INPUT]) -> Result<()> {
+        Err(Error::Os {
+            api: "SendInput",
+            detail: "test".into(),
+        })
+    }
+
+    fn ok(_: &[INPUT]) -> Result<()> {
+        Ok(())
+    }
+
+    /// The X2 bit and key 0x7B (F12) are used by this test only: `HELD` is process-wide.
+    #[test]
+    fn a_failed_release_stays_held_and_is_sent_again() {
+        let x2 = Physical::X2.bit();
+        let mut sink = SendInputSink::new();
+        sink.queue_button(Physical::X2, true);
+        sink.queue_key(0x7B, true);
+        sink.flush_with(ok).unwrap();
+        assert_ne!(HELD.load(Ordering::SeqCst) & x2, 0);
+
+        // The release is refused: the button and key are still held, and marked for retry.
+        sink.queue_button(Physical::X2, false);
+        sink.queue_key(0x7B, false);
+        assert!(sink.flush_with(fail).is_err());
+        assert_ne!(
+            HELD.load(Ordering::SeqCst) & x2,
+            0,
+            "a failed release keeps the button"
+        );
+        assert_eq!(sink.held_keys, vec![0x7B]);
+
+        // The next batch starts with the releases again; once sent, nothing is held.
+        sink.queue_retries();
+        assert_eq!(sink.buf.len(), 2);
+        sink.flush_with(ok).unwrap();
+        assert_eq!(HELD.load(Ordering::SeqCst) & x2, 0);
+        assert!(sink.held_keys.is_empty());
+        sink.queue_retries();
+        assert!(sink.buf.is_empty(), "nothing left to retry");
+    }
+
+    /// Release then press again in one batch: the button ends held even though the batch
+    /// contained a release.
+    #[test]
+    fn a_press_after_a_release_in_one_batch_stays_held() {
+        let mut sink = SendInputSink::new();
+        sink.queue_key(0x7A, true);
+        sink.flush_with(ok).unwrap();
+        sink.queue_key(0x7A, false);
+        sink.queue_key(0x7A, true);
+        sink.flush_with(ok).unwrap();
+        assert_eq!(sink.held_keys, vec![0x7A]);
+        sink.queue_release_all();
+        // SAFETY: reading the union member `key_input` wrote.
+        unsafe { assert!(sink.buf[0].Anonymous.ki.dwFlags.contains(KEYEVENTF_KEYUP)) };
+        sink.flush_with(ok).unwrap();
+        assert!(sink.held_keys.is_empty());
     }
 }

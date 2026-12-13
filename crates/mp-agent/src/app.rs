@@ -32,6 +32,10 @@ pub(crate) const CLIENT_QUEUE: usize = 64;
 /// How long a started settings window may take to connect before another may be started. A
 /// window that never connects (the process failed) must not block the tray for ever.
 const SETTINGS_START_WAIT: Duration = Duration::from_secs(10);
+/// How often the output thread retries an injection that failed (a release still owed), while
+/// no new output arrives.
+const OUTPUT_RETRY: Duration = Duration::from_millis(250);
+
 /// Engine → output thread. Backpressure instead of unbounded growth if `SendInput` stalls.
 const OUTPUT_QUEUE: usize = 256;
 /// The agent thread's inbox (engine, IPC, tray). Bounded so a stalled agent thread cannot grow
@@ -169,8 +173,23 @@ impl App {
                 mp_platform::perf::boost_current_thread();
                 // SendInput fails for every batch while an elevated window is in front (UIPI),
                 // so a run of failures is logged at powers of two, not hundreds of times a second.
+                // After a failure the sink may still owe a button or key release, which it
+                // sends again before its next batch; with no gesture coming, an empty batch
+                // every OUTPUT_RETRY carries the retry, so nothing stays pressed.
                 let mut failures = 0u32;
-                for cmds in out_rx {
+                loop {
+                    let cmds = if failures == 0 {
+                        match out_rx.recv() {
+                            Ok(cmds) => cmds,
+                            Err(_) => break,
+                        }
+                    } else {
+                        match out_rx.recv_timeout(OUTPUT_RETRY) {
+                            Ok(cmds) => cmds,
+                            Err(RecvTimeoutError::Timeout) => CommandBatch::new(),
+                            Err(RecvTimeoutError::Disconnected) => break,
+                        }
+                    };
                     match output.send(&cmds) {
                         Ok(()) => failures = 0,
                         Err(e) => {
