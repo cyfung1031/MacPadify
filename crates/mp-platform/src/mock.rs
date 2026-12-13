@@ -1,7 +1,7 @@
 //! Mock platform: lets the agent + settings UI run on macOS/Linux (docs/TESTING.md §1).
 //! Input replays a `.mprec` in real time; output and system calls are logged and kept in memory.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -126,10 +126,23 @@ impl InputSource for MockInput {
 
 // ───────────────────────────── output ─────────────────────────────
 
-/// Logs every command; `sent` lets tests assert on the stream.
+/// Logs every command and keeps the latest [`LogOutput::CAPACITY`] for tests to assert on.
+///
+/// The mock platform can replay a script forever (`--mock --loop`), so the record is bounded: once
+/// it is full, each new command drops the oldest.
 #[derive(Default)]
 pub struct LogOutput {
-    pub sent: Vec<OutputCommand>,
+    sent: VecDeque<OutputCommand>,
+}
+
+impl LogOutput {
+    /// Most commands kept; older ones are dropped first.
+    pub const CAPACITY: usize = 4_096;
+
+    /// The commands kept, oldest first.
+    pub fn sent(&self) -> impl ExactSizeIterator<Item = &OutputCommand> + '_ {
+        self.sent.iter()
+    }
 }
 
 impl OutputSink for LogOutput {
@@ -137,7 +150,11 @@ impl OutputSink for LogOutput {
         for c in cmds {
             log::info!("[mock output] {c:?}");
         }
-        self.sent.extend_from_slice(cmds);
+        // Keep only the newest CAPACITY: skip what a large batch would push straight out.
+        let keep = &cmds[cmds.len().saturating_sub(Self::CAPACITY)..];
+        let overflow = (self.sent.len() + keep.len()).saturating_sub(Self::CAPACITY);
+        self.sent.drain(..overflow);
+        self.sent.extend(keep.iter().cloned());
         Ok(())
     }
 
@@ -330,5 +347,48 @@ impl Tray for LogTray {
     fn set_tooltip(&mut self, text: &str) -> Result<()> {
         log::info!("[mock tray] tooltip={text}");
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mp_core::Button;
+
+    fn button(down: bool) -> OutputCommand {
+        OutputCommand::Button {
+            button: Button::Primary,
+            down,
+        }
+    }
+
+    #[test]
+    fn log_output_keeps_the_newest_commands_up_to_capacity() {
+        let mut out = LogOutput::default();
+        for _ in 0..LogOutput::CAPACITY {
+            out.send(&[button(true)]).unwrap();
+        }
+        assert_eq!(out.sent().len(), LogOutput::CAPACITY);
+
+        out.send(&[button(false), OutputCommand::ReleaseAll])
+            .unwrap();
+        assert_eq!(out.sent().len(), LogOutput::CAPACITY);
+        let tail: Vec<_> = out.sent().skip(LogOutput::CAPACITY - 3).cloned().collect();
+        assert_eq!(
+            tail,
+            vec![button(true), button(false), OutputCommand::ReleaseAll]
+        );
+    }
+
+    #[test]
+    fn log_output_batch_larger_than_capacity_keeps_its_tail() {
+        let mut out = LogOutput::default();
+        out.send(&[OutputCommand::ReleaseAll]).unwrap();
+        let mut batch = vec![button(true); LogOutput::CAPACITY];
+        batch.push(button(false));
+        out.send(&batch).unwrap();
+        assert_eq!(out.sent().len(), LogOutput::CAPACITY);
+        assert_eq!(out.sent().next(), Some(&button(true)));
+        assert_eq!(out.sent().last(), Some(&button(false)));
     }
 }
