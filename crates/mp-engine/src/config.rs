@@ -94,9 +94,9 @@ pub struct EngineConfig {
 
 /// Finger counts that have at least one custom swipe binding (`swipe_<dir>_three|four`) that
 /// is not `None`, globally or in any app rule. Three fingers are left out under the
-/// three-finger drag: a three-finger swipe starts a drag there, so the binding could never fire
-/// (GESTURE_ENGINE.md §4.2).
-fn custom_swipe_fingers(s: &Settings) -> impl Iterator<Item = u8> {
+/// three-finger drag (`drag`): a three-finger swipe starts a drag there, so the binding could
+/// never fire (GESTURE_ENGINE.md §4.2).
+fn custom_swipe_fingers(s: &Settings, drag: bool) -> impl Iterator<Item = u8> {
     use mp_config::Action;
     let b = &s.bindings;
     let global = |actions: [&Action; 4]| actions.iter().any(|a| **a != Action::None);
@@ -120,7 +120,7 @@ fn custom_swipe_fingers(s: &Settings) -> impl Iterator<Item = u8> {
         })
     };
     let three = three || per_app("_three");
-    let three = three && s.dragging.style != DragStyle::ThreeFinger;
+    let three = three && !drag;
     let four = four || per_app("_four");
     [(three, 3u8), (four, 4u8)]
         .into_iter()
@@ -146,7 +146,12 @@ impl EngineConfig {
         // Custom direction bindings (global or in any app rule) make their finger count
         // eligible too, so a custom swipe is reachable with every named swipe off. The mapper
         // resolves the binding for the foreground app; the recognizer only decides the count.
-        swipe_fingers.extend(custom_swipe_fingers(s));
+        // The three-finger drag, unless this touchpad turns it off (SETTINGS_SPEC.md §7).
+        let three_finger_drag = s.dragging.style == DragStyle::ThreeFinger
+            && s.devices
+                .get(&device.key)
+                .is_none_or(|o| o.three_finger_drag);
+        swipe_fingers.extend(custom_swipe_fingers(s, three_finger_drag));
         swipe_fingers.sort_unstable();
         swipe_fingers.dedup();
 
@@ -182,7 +187,7 @@ impl EngineConfig {
             swipe_fingers,
             edge_swipe: g.notification_center,
             thumb_pinch: g.launchpad || g.show_desktop,
-            three_finger_drag: s.dragging.style == DragStyle::ThreeFinger,
+            three_finger_drag,
 
             tap_max_duration: Micros::from_ms(a.tap_max_duration_ms.into()),
             tap_max_travel_mm: a.tap_max_travel_mm,
@@ -268,6 +273,35 @@ mod tests {
             vec![3],
             "app-only custom binding is reachable"
         );
+    }
+
+    #[test]
+    fn a_touchpad_can_turn_the_three_finger_drag_off() {
+        use mp_config::{Action, DeviceOverrides, SystemAction};
+        let mut s = Settings::default();
+        s.bindings.swipe_up_three = Action::system(SystemAction::NextDesktop);
+        let pad = DeviceInfo::mock();
+        s.devices.insert(
+            pad.key.clone(),
+            DeviceOverrides {
+                three_finger_drag: false,
+                ..DeviceOverrides::default()
+            },
+        );
+        let off = EngineConfig::compile(&s, &pad);
+        assert!(!off.three_finger_drag);
+        assert!(
+            off.swipe_fingers.contains(&3),
+            "three fingers swipe there instead"
+        );
+
+        let other = DeviceInfo {
+            key: mp_core::DeviceKey::new(9, 9, "other"),
+            ..DeviceInfo::mock()
+        };
+        let on = EngineConfig::compile(&s, &other);
+        assert!(on.three_finger_drag, "other touchpads keep the drag");
+        assert!(!on.swipe_fingers.contains(&3));
     }
 
     #[test]

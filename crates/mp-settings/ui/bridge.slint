@@ -47,6 +47,15 @@ export global Bridge {
     in property <string> status-text;
     in property <[string]> devices;
     in-out property <int> device-index;
+    // Settings of the touchpad picked in `device-index` (SETTINGS_SPEC.md §7). Rust writes them
+    // when the pick or the settings change and reads them back on `edited`.
+    in-out property <string> device-name;
+    in-out property <bool> device-enabled: true;
+    in-out property <bool> device-three-finger-drag: true;
+    in-out property <bool> device-custom-drag-speed;
+    in-out property <float> device-drag-speed: 0.5;
+    in-out property <bool> device-custom-drag-acceleration;
+    in-out property <float> device-drag-acceleration: 0.5;
 
     // ── capabilities (CAP rows) ──
     in property <bool> cap-haptics;

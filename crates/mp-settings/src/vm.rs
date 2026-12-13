@@ -466,9 +466,117 @@ pub fn read(b: &Bridge<'_>, base: &Settings) -> Settings {
     s
 }
 
+// ───────────────────────────── one touchpad ─────────────────────────────
+
+/// What the DEVICES rows show for one touchpad: its overrides, with the global drag speed and
+/// acceleration filled in where it has none, so a slider turned on starts at the global value.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DeviceView {
+    pub name: String,
+    pub enabled: bool,
+    pub three_finger_drag: bool,
+    pub custom_drag_speed: bool,
+    pub drag_speed: f32,
+    pub custom_drag_acceleration: bool,
+    pub drag_acceleration: f32,
+}
+
+impl DeviceView {
+    pub fn of(o: Option<&DeviceOverrides>, global: &Dragging) -> DeviceView {
+        let d = DeviceOverrides::default();
+        let o = o.unwrap_or(&d);
+        DeviceView {
+            name: o.name.clone().unwrap_or_default(),
+            enabled: o.enabled,
+            three_finger_drag: o.three_finger_drag,
+            custom_drag_speed: o.dragging_cursor_speed.is_some(),
+            drag_speed: o.dragging_cursor_speed.unwrap_or(global.cursor_speed),
+            custom_drag_acceleration: o.dragging_cursor_acceleration.is_some(),
+            drag_acceleration: o
+                .dragging_cursor_acceleration
+                .unwrap_or(global.cursor_acceleration),
+        }
+    }
+
+    /// The overrides this view stands for, `base` keeping what the rows do not show (the
+    /// tracking speed). `None` when nothing differs from the defaults: no entry is stored then.
+    pub fn overrides(&self, base: Option<&DeviceOverrides>) -> Option<DeviceOverrides> {
+        let name = self.name.trim();
+        let o = DeviceOverrides {
+            name: (!name.is_empty()).then(|| name.to_owned()),
+            enabled: self.enabled,
+            three_finger_drag: self.three_finger_drag,
+            dragging_cursor_speed: self.custom_drag_speed.then_some(self.drag_speed),
+            dragging_cursor_acceleration: self
+                .custom_drag_acceleration
+                .then_some(self.drag_acceleration),
+            ..base.cloned().unwrap_or_default()
+        };
+        (o != DeviceOverrides::default()).then_some(o)
+    }
+}
+
+pub fn write_device(b: &Bridge<'_>, v: &DeviceView) {
+    b.set_device_name(v.name.as_str().into());
+    b.set_device_enabled(v.enabled);
+    b.set_device_three_finger_drag(v.three_finger_drag);
+    b.set_device_custom_drag_speed(v.custom_drag_speed);
+    b.set_device_drag_speed(v.drag_speed);
+    b.set_device_custom_drag_acceleration(v.custom_drag_acceleration);
+    b.set_device_drag_acceleration(v.drag_acceleration);
+}
+
+pub fn read_device(b: &Bridge<'_>) -> DeviceView {
+    DeviceView {
+        name: b.get_device_name().to_string(),
+        enabled: b.get_device_enabled(),
+        three_finger_drag: b.get_device_three_finger_drag(),
+        custom_drag_speed: b.get_device_custom_drag_speed(),
+        drag_speed: b.get_device_drag_speed(),
+        custom_drag_acceleration: b.get_device_custom_drag_acceleration(),
+        drag_acceleration: b.get_device_drag_acceleration(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_touchpad_without_overrides_shows_the_global_drag_and_stores_nothing() {
+        let global = Dragging {
+            cursor_speed: 0.3,
+            cursor_acceleration: 0.7,
+            ..Dragging::default()
+        };
+        let v = DeviceView::of(None, &global);
+        assert!(v.enabled && v.three_finger_drag);
+        assert!(!v.custom_drag_speed && !v.custom_drag_acceleration);
+        assert_eq!((v.drag_speed, v.drag_acceleration), (0.3, 0.7));
+        assert_eq!(v.overrides(None), None, "untouched: no entry");
+    }
+
+    #[test]
+    fn touchpad_rows_round_trip_and_keep_what_they_do_not_show() {
+        let base = DeviceOverrides {
+            name: Some("Desk pad".into()),
+            enabled: false,
+            tracking_speed: Some(0.2),
+            dragging_cursor_speed: Some(0.9),
+            dragging_cursor_acceleration: None,
+            three_finger_drag: false,
+        };
+        let v = DeviceView::of(Some(&base), &Dragging::default());
+        assert_eq!(v.overrides(Some(&base)), Some(base.clone()));
+
+        let mut cleared = v.clone();
+        cleared.name = "  ".into();
+        cleared.custom_drag_speed = false;
+        let o = cleared.overrides(Some(&base)).expect("still differs");
+        assert_eq!(o.name, None, "blank name: the device name");
+        assert_eq!(o.dragging_cursor_speed, None, "the global speed again");
+        assert_eq!(o.tracking_speed, Some(0.2), "not shown, so kept");
+    }
 
     /// `key = value` pairs of the Fluent file, comments and blank lines skipped.
     fn ftl_entries() -> Vec<(String, String)> {
