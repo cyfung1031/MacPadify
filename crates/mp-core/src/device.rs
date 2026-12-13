@@ -13,6 +13,7 @@ pub struct DeviceId(pub u64);
 pub struct DeviceKey(pub String);
 
 impl DeviceKey {
+    /// Builds the key from the HID vendor and product ids and the device interface path.
     pub fn new(vendor_id: u16, product_id: u16, device_path: &str) -> Self {
         DeviceKey(format!(
             "{vendor_id:04x}:{product_id:04x}:{:016x}",
@@ -33,7 +34,9 @@ fn fnv1a64(bytes: &[u8]) -> u64 {
 /// Logical → physical mapping of one HID axis (from HIDP_VALUE_CAPS).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct AxisInfo {
+    /// Logical value at one end of the axis (HID logical minimum).
     pub logical_min: i32,
+    /// Logical value at the other end (HID logical maximum). May be below `logical_min`.
     pub logical_max: i32,
     /// Physical extent of the axis in millimetres.
     pub extent_mm: f32,
@@ -92,24 +95,38 @@ impl AxisInfo {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// A precision touchpad as the platform layer found it: identity, axes and capabilities.
 pub struct DeviceInfo {
+    /// Handle for this session.
     pub id: DeviceId,
+    /// Stable identity, used to key per-device settings.
     pub key: DeviceKey,
+    /// Name shown in the device picker.
     pub display_name: String,
+    /// HID vendor id.
     pub vendor_id: u16,
+    /// HID product id.
     pub product_id: u16,
+    /// Horizontal axis (HID usage X).
     pub x: AxisInfo,
+    /// Vertical axis (HID usage Y), +y towards the user.
     pub y: AxisInfo,
     /// True when the device reported no physical units and we assumed 100 × 65 mm.
     pub size_is_guess: bool,
+    /// Most simultaneous contacts the device reports (HID Contact Count Maximum).
     pub max_contacts: u8,
+    /// The device reports Tip Switch per contact.
     pub reports_tip_switch: bool,
+    /// The device reports Confidence per contact (palm detection).
     pub reports_confidence: bool,
+    /// The device reports contact width and height.
     pub reports_contact_size: bool,
+    /// The pad has a physical button (a clickpad).
     pub has_button: bool,
 }
 
 impl DeviceInfo {
+    /// Physical size of the pad, millimetres.
     pub fn size_mm(&self) -> Vec2 {
         Vec2::new(self.x.extent_mm, self.y.extent_mm)
     }

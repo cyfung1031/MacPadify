@@ -34,6 +34,11 @@ pub(crate) const CLIENT_QUEUE: usize = 64;
 const SETTINGS_START_WAIT: Duration = Duration::from_secs(10);
 /// Engine → output thread. Backpressure instead of unbounded growth if `SendInput` stalls.
 const OUTPUT_QUEUE: usize = 256;
+/// The agent thread's inbox (engine, IPC, tray). Bounded so a stalled agent thread cannot grow
+/// memory without limit: the engine thread drops visualizer frames and gesture-log entries when
+/// it is full and never blocks on it; IPC readers and the tray forwarder wait, which slows their
+/// sources. About 8 s of 120 Hz visualizer frames.
+const AGENT_QUEUE: usize = 1024;
 
 struct Client {
     tx: Sender<AgentToUi>,
@@ -154,7 +159,7 @@ impl App {
         // data folder never stops gestures (docs/SETTINGS_SPEC.md §10).
         let (settings, warnings) = store.load();
         let settings = Arc::new(settings);
-        let (agent_tx, agent_rx) = unbounded::<AgentMsg>();
+        let (agent_tx, agent_rx) = bounded::<AgentMsg>(AGENT_QUEUE);
 
         // output thread: ends (after releasing every button) when the engine thread drops its sender
         let (out_tx, out_rx) = bounded::<CommandBatch>(OUTPUT_QUEUE);

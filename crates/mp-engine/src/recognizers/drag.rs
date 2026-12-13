@@ -157,18 +157,23 @@ impl ArmHistory {
 // `Arming` holds the fixed arming ring inline; boxing it would allocate on every new touch, and
 // the engine hot path is allocation-free (ARCHITECTURE.md §11).
 #[allow(clippy::large_enum_variant)]
+/// State of the three-finger drag (GESTURE_ENGINE.md §4.1).
 pub enum DragState {
+    /// Not tracking a three-finger touch.
     Idle,
     /// Three settled fingers down. `travel_mm` is the largest displacement of any finger over the
     /// rolling window (`ArmHistory`); the drag begins once it reaches `drag_start_mm`.
     Arming {
+        /// Largest finger displacement over the window, mm.
         travel_mm: f32,
+        /// Recent finger positions.
         history: ArmHistory,
     },
     /// Button is down.
     Dragging,
     /// Fingers dropped below the drag set; button stays down until `deadline`.
     Releasing {
+        /// When the button is released unless enough fingers return.
         deadline: Micros,
     },
     /// Touch rejected (origin not three, or three lost before drag start). Ignored until all lift.
@@ -205,12 +210,14 @@ impl DragOrigin {
     }
 }
 
+/// Three-finger drag: presses the drag button and moves the pointer with the fingers.
 pub struct ThreeFingerDragRecognizer {
     state: DragState,
     origin: DragOrigin,
 }
 
 impl ThreeFingerDragRecognizer {
+    /// An idle recognizer.
     pub fn new() -> Self {
         ThreeFingerDragRecognizer {
             state: DragState::Idle,
@@ -218,6 +225,7 @@ impl ThreeFingerDragRecognizer {
         }
     }
 
+    /// Current state, for tests and diagnostics.
     pub fn state(&self) -> DragState {
         self.state
     }
