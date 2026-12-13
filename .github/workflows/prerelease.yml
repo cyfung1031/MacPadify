@@ -1,6 +1,6 @@
 name: Pre-release
 
-# Manual only: builds macpadify.exe for Windows x64 and arm64 from the selected branch and, when
+# Manual only: builds macpadify.exe for Windows x64, arm64 and x86 (32-bit) from the selected branch and, when
 # `publish` is on, publishes them as a GitHub pre-release under the given tag (created on the
 # run's commit). Every build is unsigned and labelled for testing; the release notes say how to
 # put Windows' own touchpad settings back.
@@ -40,6 +40,8 @@ jobs:
             target: x86_64-pc-windows-msvc
           - arch: arm64
             target: aarch64-pc-windows-msvc
+          - arch: x86
+            target: i686-pc-windows-msvc
     steps:
       - name: Check the tag
         shell: bash
@@ -77,10 +79,11 @@ jobs:
         with:
           key: ${{ matrix.target }}
 
-      # The x64 runner also runs the tests; arm64 is cross-compiled and cannot run them there.
+      # The x64 build also runs the tests; arm64 is cross-compiled and cannot run there, and x86
+      # tests run in the x86 build (the runner executes 32-bit code).
       - name: Test
-        if: matrix.arch == 'x64'
-        run: cargo test --workspace --locked
+        if: matrix.arch != 'arm64'
+        run: cargo test --workspace --locked --target ${{ matrix.target }}
 
       # .cargo/config.toml enables +crt-static, so the exe needs no Visual C++ Redistributable.
       - name: Build release executable
@@ -145,7 +148,8 @@ jobs:
             back when you quit. If anything goes wrong, run \`macpadify --restore-windows\` from a
             terminal in the folder of the exe; \`macpadify --uninstall\` also removes autostart.
           - Logs: set \`MACPADIFY_LOG=debug\` before starting, and attach the log to an issue.
-          - Pick the zip for your PC: \`windows-x64\` (Intel or AMD) or \`windows-arm64\` (Snapdragon).
+          - Pick the zip for your PC: \`windows-x64\` (Intel or AMD), \`windows-arm64\` (Snapdragon)
+            or \`windows-x86\` (32-bit Windows only).
             Check the download against its \`.sha256\` file.
 
           Built from ${SHA}.

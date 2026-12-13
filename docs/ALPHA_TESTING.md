@@ -15,8 +15,8 @@ Touchpad. Thank you: what you report decides what the first real release can pro
 ## Before you start
 
 1. Keep a USB or Bluetooth mouse at hand, in case the touchpad stops behaving.
-2. Download the zip for your PC from the pre-release: `windows-x64` (Intel or AMD) or
-   `windows-arm64` (Snapdragon). Check it against the `.sha256` file:
+2. Download the zip for your PC from the pre-release: `windows-x64` (Intel or AMD),
+   `windows-arm64` (Snapdragon) or `windows-x86` (32-bit Windows only). Check it against the `.sha256` file:
    `Get-FileHash .\macpadify-*.zip` in PowerShell.
 3. Unzip it into a folder of its own, for example `C:\Tools\MacPadify`. For a fully portable
    test, create an empty `MacPadifyData` folder next to `macpadify.exe`; settings and logs then
