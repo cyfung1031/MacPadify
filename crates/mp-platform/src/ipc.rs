@@ -81,13 +81,15 @@ mod tests {
             &mut c,
             &UiToAgent::Hello {
                 protocol: PROTOCOL_VERSION,
+                window: true,
             },
         )
         .unwrap();
         assert_eq!(
             server.join().unwrap(),
             Some(UiToAgent::Hello {
-                protocol: PROTOCOL_VERSION
+                protocol: PROTOCOL_VERSION,
+                window: true,
             })
         );
         let _ = std::fs::remove_file(&name);
@@ -167,6 +169,7 @@ mod tests {
             &mut c,
             &UiToAgent::Hello {
                 protocol: PROTOCOL_VERSION,
+                window: true,
             },
         )
         .unwrap();

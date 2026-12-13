@@ -1,6 +1,7 @@
 //! Agent mode of `macpadify.exe` — ARCHITECTURE.md §2. Entry points are called by
 //! `crates/macpadify/src/main.rs`, which parses the command line.
 
+mod activate;
 mod app;
 mod engine_thread;
 mod ipc_server;
@@ -54,9 +55,9 @@ pub fn run(opts: AgentOptions, paths: Paths) -> i32 {
         }
     }
     match app::App::start(platform, paths) {
-        Ok((app, rx)) => {
+        Ok((mut app, rx)) => {
             if opts.open_settings {
-                launch_settings_ui();
+                app.open_settings();
             }
             app.run(rx);
             0
@@ -178,9 +179,7 @@ fn send_to_running_agent(msg: UiToAgent) {
     let name = mp_platform::ipc::endpoint_name();
     match mp_platform::ipc::connect(&name) {
         Ok(mut s) => {
-            let hello = UiToAgent::Hello {
-                protocol: mp_ipc::PROTOCOL_VERSION,
-            };
+            let hello = launcher_hello();
             let sent = if msg == UiToAgent::OpenSettings {
                 write_message(&mut s, &msg)
             } else {
@@ -191,6 +190,16 @@ fn send_to_running_agent(msg: UiToAgent) {
             }
         }
         Err(e) => log::warn!("cannot reach the running agent: {e}"),
+    }
+}
+
+/// The `Hello` a one-shot launcher (`--uninstall`, `--restore-windows`, `--open-settings`) sends
+/// first. `window` is `false`: a launcher is never the settings window, so it may take over while
+/// one is open (UI_DESIGN.md §7).
+fn launcher_hello() -> UiToAgent {
+    UiToAgent::Hello {
+        protocol: mp_ipc::PROTOCOL_VERSION,
+        window: false,
     }
 }
 
@@ -263,5 +272,16 @@ mod tests {
             "{message}"
         );
         assert!(paths.windows_originals().exists());
+    }
+
+    #[test]
+    fn the_launcher_hello_is_a_session_opener_that_is_not_a_settings_window() {
+        match launcher_hello() {
+            UiToAgent::Hello { protocol, window } => {
+                assert_eq!(protocol, mp_ipc::PROTOCOL_VERSION);
+                assert!(!window, "a launcher must not count as the settings window");
+            }
+            other => panic!("the launcher sent {other:?} instead of a Hello"),
+        }
     }
 }

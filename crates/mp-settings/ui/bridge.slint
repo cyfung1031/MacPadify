@@ -38,6 +38,9 @@ export struct LogRow {
 export global Bridge {
     // ── connection / status (StatusBar) ──
     in property <bool> connected;
+    // True once the agent's settings arrived on this connection. Every settings control is
+    // disabled until then, so the window never sends settings it was not given (UI_DESIGN.md §7).
+    in property <bool> loaded;
     in property <bool> touchpad-present;
     in property <bool> paused;
     in property <bool> elevated;

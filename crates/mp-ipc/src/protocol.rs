@@ -8,13 +8,21 @@
 //! Serialization: internally tagged JSON, `{"type": "<snake_case variant>", ...fields}`. Unknown
 //! fields are ignored, so additive changes do not break older peers. An unknown `type` is a
 //! decode error (see [`crate::FrameError`]).
+//!
+//! Edit replies: each `SetSettings` may carry a `seq`. The agent broadcasts its `SettingsApplied`
+//! to every client with `reply_to` set to that `seq`, so a client can tell which edit a reply
+//! answers. Both fields are optional, so a peer that sends or echoes neither still interoperates.
 
 use mp_config::{Settings, Warning};
 use mp_core::{DeviceInfo, Frame};
 use serde::{Deserialize, Serialize};
 
 /// Protocol version spoken by this build. Exact match is required; there is no range negotiation.
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
+
+/// `message_id` of the `AgentToUi::Error` the agent sends a settings window it drops because it
+/// did not answer `Activate` in time. The window exits on it (UI_DESIGN.md §7 "Frozen window").
+pub const ERR_SETTINGS_UNRESPONSIVE: &str = "err-settings-unresponsive";
 
 /// Requests from the settings UI to the agent.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -24,11 +32,26 @@ pub enum UiToAgent {
     Hello {
         /// The UI's protocol version.
         protocol: u32,
+        /// `true` from the settings window, `false` from a one-shot launcher (`Quit` on
+        /// take-over). The agent shows one settings window at a time and refuses a second one
+        /// (UI_DESIGN.md §7). Required: a `Hello` without it does not decode, so a peer that
+        /// forgets the flag is refused rather than taken for a launcher.
+        window: bool,
+    },
+    /// The settings window's answer to `AgentToUi::Activate`, sent after it has shown itself.
+    Activated {
+        /// The `token` of the `Activate` this answers.
+        token: u64,
     },
     /// Replace settings. Agent validates, persists, applies, replies `SettingsApplied`.
     SetSettings {
         /// The complete new settings, not a patch.
         settings: Box<Settings>,
+        /// Correlation id chosen by the sender. The agent copies it into `reply_to` of the
+        /// `SettingsApplied` it broadcasts, so each window can tell its own replies from others'.
+        /// Omitted by peers that predate it; those edits are answered without `reply_to`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seq: Option<u64>,
     },
     /// Live contacts for the visualizer (UI_DESIGN.md §4 `TouchpadLive`). Enables or disables
     /// `AgentToUi::Frame` messages on this connection.
@@ -90,12 +113,16 @@ pub enum AgentToUi {
         /// Current settings, warnings, devices, status and capabilities.
         state: Box<AgentState>,
     },
-    /// Settings after validation + the warnings to render under rows.
+    /// Settings after validation + the warnings to render under rows. The agent broadcasts this to
+    /// every client, so a client may receive replies to edits it did not send.
     SettingsApplied {
         /// The settings as validated and persisted, which may differ from what the UI sent.
         settings: Box<Settings>,
         /// Forced changes and conflicts to show under the affected rows.
         warnings: Vec<Warning>,
+        /// The `seq` of the `SetSettings` this reply answers. `None` when that edit sent no `seq`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reply_to: Option<u64>,
     },
     /// The agent's status changed.
     Status {
@@ -130,8 +157,13 @@ pub enum AgentToUi {
         /// Technical detail for logs and diagnostics. Not shown to users verbatim.
         detail: String,
     },
-    /// Bring the window to the front (another launch asked for settings).
-    Activate,
+    /// Bring the window to the front (another launch asked for settings). The window answers
+    /// with `UiToAgent::Activated` carrying the same `token`, from its UI thread, once it has
+    /// shown itself. The agent drops a window that does not answer in time.
+    Activate {
+        /// Correlation id for this request; the agent ignores answers with any other value.
+        token: u64,
+    },
 }
 
 /// Full agent state, sent once in `AgentToUi::Welcome`.
@@ -233,6 +265,13 @@ mod tests {
         assert!(check_protocol(u32::MAX).is_err());
     }
 
+    /// Protocol 2 added `Hello.window` and the edit reply correlation. A protocol 1 peer has
+    /// neither, so it must get the "restart to finish updating" refusal rather than a session.
+    #[test]
+    fn a_protocol_1_peer_is_refused() {
+        assert!(check_protocol(1).is_err());
+    }
+
     #[test]
     fn hello_handshake_over_framing_accepts_match_and_rejects_mismatch() {
         use crate::framing::{read_message, write_message};
@@ -242,6 +281,7 @@ mod tests {
             &mut wire,
             &UiToAgent::Hello {
                 protocol: PROTOCOL_VERSION,
+                window: true,
             },
         )
         .unwrap();
@@ -249,17 +289,18 @@ mod tests {
             &mut wire,
             &UiToAgent::Hello {
                 protocol: PROTOCOL_VERSION + 1,
+                window: false,
             },
         )
         .unwrap();
         let mut r = wire.as_slice();
 
-        let UiToAgent::Hello { protocol } = read_message(&mut r).unwrap().unwrap() else {
+        let UiToAgent::Hello { protocol, .. } = read_message(&mut r).unwrap().unwrap() else {
             panic!("expected Hello");
         };
         assert_eq!(check_protocol(protocol), Ok(()));
 
-        let UiToAgent::Hello { protocol } = read_message(&mut r).unwrap().unwrap() else {
+        let UiToAgent::Hello { protocol, .. } = read_message(&mut r).unwrap().unwrap() else {
             panic!("expected Hello");
         };
         assert_eq!(
@@ -289,6 +330,64 @@ mod tests {
             AgentToUi::Welcome { protocol, .. } => assert_eq!(check_protocol(protocol), Ok(())),
             other => panic!("expected Welcome, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn set_settings_seq_round_trips() {
+        let msg = UiToAgent::SetSettings {
+            settings: Box::default(),
+            seq: Some(u64::MAX - 1),
+        };
+        let json = serde_json::to_string(&msg).unwrap();
+        assert!(json.contains("\"seq\":18446744073709551614"), "{json}");
+        let back: UiToAgent = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, msg);
+    }
+
+    #[test]
+    fn set_settings_without_seq_is_sent_in_the_v1_shape_and_decodes_as_none() {
+        let msg = UiToAgent::SetSettings {
+            settings: Box::default(),
+            seq: None,
+        };
+        let v = serde_json::to_value(&msg).unwrap();
+        assert!(
+            v.get("seq").is_none(),
+            "an older agent must see the message it already knows: {v}"
+        );
+        // A message from an older UI, which has no `seq`, still decodes, as `None`.
+        let back: UiToAgent = serde_json::from_value(v).unwrap();
+        assert_eq!(back, msg);
+    }
+
+    #[test]
+    fn settings_applied_reply_to_round_trips_and_is_optional() {
+        let reply = AgentToUi::SettingsApplied {
+            settings: Box::default(),
+            warnings: Vec::new(),
+            reply_to: Some(7),
+        };
+        let json = serde_json::to_string(&reply).unwrap();
+        let back: AgentToUi = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, reply);
+
+        // A reply from an agent that does not echo `seq` has no `reply_to` field at all.
+        let mut v = serde_json::to_value(&reply).unwrap();
+        assert_eq!(
+            v["reply_to"],
+            serde_json::json!(7),
+            "the key is written when set"
+        );
+        v.as_object_mut().unwrap().remove("reply_to");
+        let old: AgentToUi = serde_json::from_value(v).unwrap();
+        assert_eq!(
+            old,
+            AgentToUi::SettingsApplied {
+                settings: Box::default(),
+                warnings: Vec::new(),
+                reply_to: None,
+            }
+        );
     }
 
     #[test]

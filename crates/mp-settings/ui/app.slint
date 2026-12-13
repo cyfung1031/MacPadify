@@ -30,6 +30,7 @@ component Header inherits HorizontalBox {
         }
         Switch {
             text: Bridge.enabled ? "On" : "Off";
+            enabled: Bridge.loaded;
             checked <=> Bridge.enabled;
             toggled => { Bridge.edited(); }
         }
