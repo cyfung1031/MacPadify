@@ -54,7 +54,7 @@ pub fn record_error(dir: Option<PathBuf>, message: &str) {
     ));
 }
 
-fn format_line(level: log::Level, target: &str, args: std::fmt::Arguments) -> String {
+fn format_line(level: log::Level, target: &str, args: std::fmt::Arguments<'_>) -> String {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
