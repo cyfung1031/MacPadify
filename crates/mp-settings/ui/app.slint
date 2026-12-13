@@ -25,11 +25,13 @@ component Header inherits HorizontalBox {
         ComboBox {
             model: Bridge.devices;
             current-index <=> Bridge.device-index;
+            accessible-label: "Touchpad";
             min-width: 200px;
             selected => { Bridge.set-device(self.current-index); }
         }
         Switch {
             text: Bridge.enabled ? "On" : "Off";
+            accessible-label: "MacPadify gestures";
             enabled: Bridge.loaded;
             checked <=> Bridge.enabled;
             toggled => { Bridge.edited(); }
@@ -40,11 +42,16 @@ component Header inherits HorizontalBox {
 component StatusBar inherits HorizontalBox {
     Text {
         text: !Bridge.connected ? "MacPadify isn't running" : Bridge.status-text;
+        accessible-live-region: polite;
         font-size: 12px;
         vertical-alignment: center;
         color: Palette.foreground.with-alpha(0.7);
     }
-    if !Bridge.connected: Button { text: "Start"; clicked => { Bridge.start-agent(); } }
+    if !Bridge.connected: Button {
+        text: "Start";
+        accessible-description: "Start MacPadify";
+        clicked => { Bridge.start-agent(); }
+    }
     HorizontalLayout {
         alignment: end;
         spacing: 8px;

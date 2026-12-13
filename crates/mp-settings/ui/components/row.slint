@@ -45,6 +45,8 @@ export component Row inherits Rectangle {
         }
         if Bridge.warning-for(root.key, Bridge.warnings-serial) != "": Text {
             text: "ⓘ " + Bridge.warning-for(root.key, Bridge.warnings-serial);
+            accessible-label: Bridge.warning-for(root.key, Bridge.warnings-serial);
+            accessible-live-region: polite;
             font-size: 11px;
             color: #c77700;
             wrap: word-wrap;
@@ -63,16 +65,36 @@ export component Disclosure inherits VerticalLayout {
     spacing: 4px;
     Rectangle {
         height: 32px;
+        accessible-role: button;
+        accessible-label: root.title;
+        accessible-expandable: true;
+        accessible-expanded: root.open;
+        accessible-action-default => { root.open = !root.open; }
+        accessible-action-expand => { root.open = true; }
         TouchArea {
-            clicked => { root.open = !root.open; }
+            clicked => {
+                root.open = !root.open;
+                focus.focus();
+            }
+        }
+        // Space or Enter toggles it, like a button.
+        focus := FocusScope {
+            key-pressed(event) => {
+                if event.text == " " || event.text == Key.Return {
+                    root.open = !root.open;
+                    return accept;
+                }
+                return reject;
+            }
         }
         HorizontalLayout {
             alignment: start;
             Text {
                 text: (root.open ? "▾ " : "▸ ") + root.title;
                 font-size: 13px;
-                color: Palette.accent-background;
+                color: focus.has-focus ? Palette.foreground : Palette.accent-background;
                 vertical-alignment: center;
+                accessible-role: none;
             }
         }
     }

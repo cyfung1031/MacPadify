@@ -338,7 +338,7 @@ fn on_incoming(ui: &AppWindow, st: &mut State, incoming: Incoming) {
                 if quits_on_agent_error(&message_id) {
                     let _ = slint::quit_event_loop();
                 } else {
-                    b.set_status_text(format!("{message_id}: {detail}").into());
+                    b.set_status_text(vm::error_text(&message_id, &detail).into());
                 }
             }
             AgentToUi::Activate { token } => {
