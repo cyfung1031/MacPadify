@@ -107,9 +107,12 @@ action; "Custom…" opens the shortcut recorder.
   `media_play_pause`, `media_next`, `media_prev`, `volume_up`, `volume_down`, `mute`,
   `show_app_windows`, `magnifier_toggle`
 - `mouse { button, kind }` — `left|right|middle|x1|x2`, `click|double_click`
-- `keys { chord }` — e.g. `"Ctrl+Shift+Esc"`. Grammar (`mp-actions::keys`): keys separated by
-  `+`; names case-insensitive; whitespace around names ignored; repeated keys pressed once;
-  the + and − keys are `Plus` and `Minus`; an empty segment (`"Ctrl++"`) is an error.
+- `keys { chord }` — e.g. `"Ctrl+Shift+Esc"`. Grammar (`mp_config::chord`, re-exported as
+  `mp_actions::keys`): keys separated by `+`; names case-insensitive; whitespace around names
+  ignored; repeated keys pressed once; the + and − keys are `Plus` and `Minus`; an empty segment
+  (`"Ctrl++"`) is an error. A chord that does not parse is reset when settings are normalized and
+  logged, not shown: a global binding goes back to its default, an app rule's override is
+  dropped, and `general.pause_hotkey` becomes `none`.
 - `launch { path, args }`
 
 Binding keys (one per discrete gesture id; continuous gestures — pointer, scroll, pinch-zoom,

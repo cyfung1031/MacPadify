@@ -320,7 +320,7 @@ mod tests {
 
     #[test]
     fn every_system_action_chord_parses() {
-        for &a in mp_config::SystemAction::ALL {
+        for &a in crate::action::SystemAction::ALL {
             if let Some(chord) = a.chord() {
                 parse_chord(chord).unwrap_or_else(|e| panic!("{a:?}: {e}"));
             }

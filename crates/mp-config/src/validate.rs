@@ -13,6 +13,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::action::{Action, KeyChord};
+use crate::chord::ChordError;
 use crate::schema::*;
 use crate::system_plan::{engine_takes_pinch, ENGINE_PINCH_READY};
 
@@ -268,14 +269,71 @@ fn clamp_ranges(s: &mut Settings) {
     a.gesture_cooldown_ms = a.gesture_cooldown_ms.min(2000);
 }
 
-/// Text fields: language, the pause hotkey, and per-app rules. Problems are logged and reset.
+/// The chord error of a key-chord action that does not parse.
+fn bad_chord(action: &Action) -> Option<ChordError> {
+    match action {
+        Action::Keys { chord } => chord.parse().err(),
+        _ => None,
+    }
+}
+
+/// Every global binding with its key, in [`BINDING_KEYS`] order.
+fn bindings_mut(b: &mut Bindings) -> [(&'static str, &mut Action); 24] {
+    [
+        ("look_up", &mut b.look_up),
+        ("smart_zoom", &mut b.smart_zoom),
+        ("rotate_cw", &mut b.rotate_cw),
+        ("rotate_ccw", &mut b.rotate_ccw),
+        ("swipe_pages_left", &mut b.swipe_pages_left),
+        ("swipe_pages_right", &mut b.swipe_pages_right),
+        ("desktops_left", &mut b.desktops_left),
+        ("desktops_right", &mut b.desktops_right),
+        ("notification_center", &mut b.notification_center),
+        ("mission_control", &mut b.mission_control),
+        ("app_expose", &mut b.app_expose),
+        ("launchpad", &mut b.launchpad),
+        ("show_desktop", &mut b.show_desktop),
+        ("tap_three", &mut b.tap_three),
+        ("tap_four", &mut b.tap_four),
+        ("click_three", &mut b.click_three),
+        ("swipe_up_three", &mut b.swipe_up_three),
+        ("swipe_down_three", &mut b.swipe_down_three),
+        ("swipe_left_three", &mut b.swipe_left_three),
+        ("swipe_right_three", &mut b.swipe_right_three),
+        ("swipe_up_four", &mut b.swipe_up_four),
+        ("swipe_down_four", &mut b.swipe_down_four),
+        ("swipe_left_four", &mut b.swipe_left_four),
+        ("swipe_right_four", &mut b.swipe_right_four),
+    ]
+}
+
+/// Text fields: language, the pause hotkey, key-chord bindings, and per-app rules. Problems are
+/// logged and reset.
 fn normalize_text(s: &mut Settings) {
     let g = &mut s.general;
     g.language = normalize_language(&g.language);
     if let Some(chord) = g.pause_hotkey.take() {
         let text = chord.0.trim();
         if !text.is_empty() && !text.eq_ignore_ascii_case("none") {
-            g.pause_hotkey = Some(KeyChord(text.to_owned()));
+            let chord = KeyChord(text.to_owned());
+            match chord.parse() {
+                Ok(_) => g.pause_hotkey = Some(chord),
+                Err(e) => log::warn!("settings: pause hotkey {text:?} reset: {e}"),
+            }
+        }
+    }
+
+    // A key-chord binding that does not parse would never send anything (review F5). The
+    // global one goes back to its default; an app rule's override is dropped, so the global
+    // binding applies.
+    let mut defaults = Bindings::default();
+    for ((key, action), (_, default)) in bindings_mut(&mut s.bindings)
+        .into_iter()
+        .zip(bindings_mut(&mut defaults))
+    {
+        if let Some(e) = bad_chord(action) {
+            log::warn!("settings: bindings.{key} reset to its default: {e}");
+            *action = default.clone();
         }
     }
 
@@ -285,15 +343,23 @@ fn normalize_text(s: &mut Settings) {
             log::warn!("settings: dropping an app rule with no process name");
             return false;
         }
-        rule.bindings.retain(|key, _| {
+        rule.bindings.retain(|key, action| {
             let known = BINDING_KEYS.contains(&key.as_str());
             if !known {
                 log::warn!(
                     "settings: dropping unknown binding key {key:?} in app rule {:?}",
                     rule.process
                 );
+                return false;
             }
-            known
+            if let Some(e) = bad_chord(action) {
+                log::warn!(
+                    "settings: dropping binding {key:?} in app rule {:?}: {e}",
+                    rule.process
+                );
+                return false;
+            }
+            true
         });
         true
     });
@@ -873,6 +939,70 @@ mod tests {
             normalize(&mut s);
             assert_eq!(s.dragging.button, b);
         }
+    }
+
+    #[test]
+    fn pause_hotkey_that_does_not_parse_is_reset() {
+        let mut s = Settings::default();
+        s.general.pause_hotkey = Some(KeyChord::new("Ctrl+Hyper+P"));
+        let w = normalize(&mut s);
+        assert_eq!(s.general.pause_hotkey, None);
+        assert!(w.is_empty(), "logged, not shown: the UI has no row for it");
+        s.general.pause_hotkey = Some(KeyChord::new("Ctrl+"));
+        normalize(&mut s);
+        assert_eq!(s.general.pause_hotkey, None);
+    }
+
+    #[test]
+    fn key_binding_that_does_not_parse_goes_back_to_its_default() {
+        let mut s = Settings::default();
+        s.bindings.tap_three = Action::Keys {
+            chord: KeyChord::new("Ctrl+Nope"),
+        };
+        s.bindings.tap_four = Action::Keys {
+            chord: KeyChord::new("Ctrl+Shift+T"),
+        };
+        normalize(&mut s);
+        assert_eq!(s.bindings.tap_three, Bindings::default().tap_three);
+        assert_eq!(
+            s.bindings.tap_four,
+            Action::Keys {
+                chord: KeyChord::new("Ctrl+Shift+T")
+            },
+            "a chord that parses is kept"
+        );
+    }
+
+    #[test]
+    fn app_rule_key_binding_that_does_not_parse_is_dropped() {
+        let mut s = Settings::default();
+        let mut rule = AppRule {
+            process: "code.exe".into(),
+            ..Default::default()
+        };
+        rule.bindings.insert(
+            "tap_three".into(),
+            Action::Keys {
+                chord: KeyChord::new("Ctrl++"),
+            },
+        );
+        rule.bindings.insert(
+            "tap_four".into(),
+            Action::Keys {
+                chord: KeyChord::new("Ctrl+Plus"),
+            },
+        );
+        s.app_rules.push(rule);
+        normalize(&mut s);
+        let kept: Vec<&String> = s.app_rules[0].bindings.keys().collect();
+        assert_eq!(kept, vec!["tap_four"]);
+    }
+
+    #[test]
+    fn bindings_mut_lists_every_binding_key_in_order() {
+        let mut b = Bindings::default();
+        let keys: Vec<&str> = bindings_mut(&mut b).iter().map(|(k, _)| *k).collect();
+        assert_eq!(keys, BINDING_KEYS);
     }
 
     #[test]
