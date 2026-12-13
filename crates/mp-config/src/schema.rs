@@ -13,16 +13,27 @@ pub const CURRENT_VERSION: u32 = 1;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
+/// Every user setting (docs/SETTINGS_SPEC.md). Saved as `settings.toml`.
 pub struct Settings {
+    /// Schema version this build writes ([`CURRENT_VERSION`]).
     pub version: u32,
+    /// General behaviour (§1).
     pub general: General,
+    /// Point & Click (§2).
     pub point_click: PointClick,
+    /// Scroll & Zoom (§3).
     pub scroll_zoom: ScrollZoom,
+    /// More Gestures (§4).
     pub gestures: Gestures,
+    /// Dragging (§5).
     pub dragging: Dragging,
+    /// Gesture → action bindings (§6).
     pub bindings: Bindings,
+    /// Per-device overrides, by device key (§7).
     pub devices: BTreeMap<DeviceKey, DeviceOverrides>,
+    /// Per-app rules; the first match wins (§7).
     pub app_rules: Vec<AppRule>,
+    /// Fine tuning (§8).
     pub advanced: Advanced,
 }
 
@@ -47,18 +58,26 @@ impl Default for Settings {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
+/// General behaviour (SETTINGS_SPEC.md §1).
 pub struct General {
+    /// Master switch. Off leaves the engine idle and restores Windows' settings.
     pub enabled: bool,
+    /// Start MacPadify at sign-in.
     pub launch_at_login: bool,
+    /// Use an elevated scheduled task so gestures also work in elevated apps.
     pub work_with_admin_apps: bool,
+    /// Show the notification-area icon. When hidden, starting the exe again opens settings.
     pub show_tray_icon: bool,
     /// `"system"` or a BCP-47 tag.
     pub language: String,
+    /// Let MacPadify switch off Windows gestures that conflict with its own.
     pub manage_windows_gestures: bool,
+    /// Put back the original Windows gesture settings on quit or disable.
     pub restore_windows_gestures_on_exit: bool,
     /// `None` is written to disk as `"none"` (TOML has no null, so an absent key would revert
     /// to the default); see [`crate::disk`]. In JSON (IPC) it is `null`.
     pub pause_hotkey: Option<KeyChord>,
+    /// Log file verbosity.
     pub log_level: LogLevel,
 }
 
@@ -80,13 +99,20 @@ impl Default for General {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+/// Log verbosity.
 pub enum LogLevel {
+    /// No logging.
     Off,
+    /// Errors only.
     Error,
+    /// Errors and warnings.
     Warn,
     #[default]
+    /// Normal operation (default).
     Info,
+    /// Diagnostics.
     Debug,
+    /// Everything, including per-frame detail (compiled out of release builds).
     Trace,
 }
 
@@ -94,19 +120,27 @@ pub enum LogLevel {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
+/// Point & Click (SETTINGS_SPEC.md §2).
 pub struct PointClick {
     /// 0.0‥1.0
     pub tracking_speed: f32,
+    /// Who moves the pointer: Windows, or MacPadify's macOS-like curve.
     pub pointer_engine: Engine,
     /// 0.0‥1.0, only used when `pointer_engine = macpadify`.
     pub acceleration: f32,
+    /// Click pressure, on pads that report force.
     pub click_pressure: ClickPressure,
+    /// Force click and haptic feedback, on pads that have them.
     pub force_click_haptics: bool,
     /// 0.0‥1.0
     pub haptic_intensity: f32,
+    /// How Look up is triggered.
     pub look_up: LookUp,
+    /// How a secondary (right) click is made.
     pub secondary_click: SecondaryClick,
+    /// Tap to click.
     pub tap_to_click: bool,
+    /// Ignore the touchpad while a mouse is connected.
     pub ignore_when_mouse_present: bool,
 }
 
@@ -132,35 +166,50 @@ impl Default for PointClick {
 #[serde(rename_all = "snake_case")]
 pub enum Engine {
     #[default]
+    /// Windows' own precision touchpad handling.
     Windows,
+    /// MacPadify's engine.
     Macpadify,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+/// Click pressure needed on force-sensing pads.
 pub enum ClickPressure {
+    /// A light press clicks.
     Light,
     #[default]
+    /// The default pressure.
     Medium,
+    /// A firm press is needed.
     Firm,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+/// How Look up is triggered.
 pub enum LookUp {
+    /// Not at all.
     Off,
     #[default]
+    /// Three-finger tap (default).
     ThreeFingerTap,
+    /// Force click, on pads that report pressure.
     ForceClick,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+/// How a secondary click is made.
 pub enum SecondaryClick {
+    /// Not at all.
     Off,
     #[default]
+    /// Two-finger click or tap (default; Windows handles it).
     TwoFinger,
+    /// Click the bottom-right corner (Windows handles it).
     BottomRight,
+    /// Click the bottom-left corner (MacPadify handles it).
     BottomLeft,
 }
 
@@ -168,14 +217,21 @@ pub enum SecondaryClick {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
+/// Scroll & Zoom (SETTINGS_SPEC.md §3).
 pub struct ScrollZoom {
+    /// Content follows the fingers (macOS natural scrolling).
     pub natural_scrolling: bool,
+    /// Who scrolls: Windows, or MacPadify's pan with macOS inertia.
     pub scroll_engine: Engine,
     /// 0.0‥1.0, macpadify engine only.
     pub scroll_speed: f32,
+    /// Scroll inertia after the fingers lift (MacPadify scroll engine only).
     pub momentum: Momentum,
+    /// Pinch to zoom.
     pub zoom_in_out: bool,
+    /// Smart zoom: double-tap with two fingers.
     pub smart_zoom: bool,
+    /// Rotate with two fingers.
     pub rotate: bool,
 }
 
@@ -195,11 +251,16 @@ impl Default for ScrollZoom {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+/// How long scrolling coasts after the fingers lift.
 pub enum Momentum {
+    /// No inertia.
     Off,
+    /// A short coast.
     Short,
     #[default]
+    /// macOS-like (default).
     Natural,
+    /// A long coast.
     Long,
 }
 
@@ -207,13 +268,18 @@ pub enum Momentum {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+/// Which finger count a swipe gesture uses.
 pub enum FingerChoice {
+    /// The gesture is off.
     Off,
+    /// Three fingers (forced to four while three-finger drag is on).
     Three,
+    /// Four fingers.
     Four,
 }
 
 impl FingerChoice {
+    /// The finger count, or `None` when off.
     pub fn fingers(self) -> Option<u8> {
         match self {
             FingerChoice::Off => None,
@@ -225,22 +291,35 @@ impl FingerChoice {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+/// How to swipe between pages (browser back and forward).
 pub enum PageSwipe {
+    /// Off.
     Off,
+    /// Two-finger horizontal scroll (default).
     TwoFingerScroll,
+    /// Three-finger swipe.
     Three,
+    /// Two-finger scroll or three-finger swipe.
     TwoOrThree,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
+/// More Gestures (SETTINGS_SPEC.md §4).
 pub struct Gestures {
+    /// Swipe between pages.
     pub swipe_between_pages: PageSwipe,
+    /// Swipe between desktops (macOS: full-screen apps).
     pub swipe_between_desktops: FingerChoice,
+    /// Two-finger swipe in from the right edge opens the notification centre.
     pub notification_center: bool,
+    /// Swipe up for Task View (macOS: Mission Control).
     pub mission_control: FingerChoice,
+    /// Swipe down for the app's windows (macOS: App Exposé).
     pub app_expose: FingerChoice,
+    /// Pinch the thumb and three fingers for Start (macOS: Launchpad).
     pub launchpad: bool,
+    /// Spread the thumb and three fingers to show the desktop.
     pub show_desktop: bool,
 }
 
@@ -263,30 +342,44 @@ impl Default for Gestures {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+/// How dragging works (macOS: Dragging style).
 pub enum DragStyle {
+    /// No drag gesture.
     Off,
     #[default]
+    /// Three-finger drag (default).
     ThreeFinger,
+    /// Double-tap and drag, without drag lock.
     DoubleTap,
+    /// Double-tap and drag, with drag lock.
     DoubleTapLock,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
+/// Dragging (SETTINGS_SPEC.md §5).
 pub struct Dragging {
+    /// Dragging style.
     pub style: DragStyle,
     /// Logical button. On disk it is written `"primary" | "secondary" | "middle"` (`primary`
     /// respects swapped buttons; see [`crate::disk`]); in JSON (IPC) it keeps the
     /// [`MouseButton`] spelling. Only Left, Right and Middle are valid: `normalize` maps others
     /// to Left.
     pub button: MouseButton,
+    /// How long the button stays down after the fingers lift, so they can be re-placed. 0 drops
+    /// at once.
     pub release_delay_ms: u32,
+    /// Drag motion gain, 0‥1.
     pub cursor_speed: f32,
+    /// Drag acceleration, 0‥1 (0 is linear).
     pub cursor_acceleration: f32,
+    /// Finger travel before the drag button goes down, mm.
     pub start_distance_mm: f32,
+    /// Keep dragging when one of the three fingers lifts.
     pub continue_with_two_fingers: bool,
     /// 0 = off.
     pub max_jump_mm: f32,
+    /// Frames averaged to smooth drag motion (1 = none).
     pub smoothing_frames: u8,
 }
 
@@ -313,29 +406,53 @@ impl Default for Dragging {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Bindings {
+    /// Look up.
     pub look_up: Action,
+    /// Smart zoom (two-finger double tap).
     pub smart_zoom: Action,
+    /// Rotate clockwise.
     pub rotate_cw: Action,
+    /// Rotate counter-clockwise.
     pub rotate_ccw: Action,
+    /// Swipe to the previous page.
     pub swipe_pages_left: Action,
+    /// Swipe to the next page.
     pub swipe_pages_right: Action,
+    /// Swipe to the desktop on the left.
     pub desktops_left: Action,
+    /// Swipe to the desktop on the right.
     pub desktops_right: Action,
+    /// Two-finger swipe in from the right edge.
     pub notification_center: Action,
+    /// Swipe up (Task View).
     pub mission_control: Action,
+    /// Swipe down (app windows).
     pub app_expose: Action,
+    /// Thumb and three fingers pinch.
     pub launchpad: Action,
+    /// Thumb and three fingers spread.
     pub show_desktop: Action,
+    /// Three-finger tap, when Look up does not use it.
     pub tap_three: Action,
+    /// Four-finger tap.
     pub tap_four: Action,
+    /// Physical click with three fingers (middle click by default).
     pub click_three: Action,
+    /// Three-finger swipe up, when no named gesture uses it.
     pub swipe_up_three: Action,
+    /// Three-finger swipe down, when no named gesture uses it.
     pub swipe_down_three: Action,
+    /// Three-finger swipe left, when no named gesture uses it.
     pub swipe_left_three: Action,
+    /// Three-finger swipe right, when no named gesture uses it.
     pub swipe_right_three: Action,
+    /// Four-finger swipe up, when no named gesture uses it.
     pub swipe_up_four: Action,
+    /// Four-finger swipe down, when no named gesture uses it.
     pub swipe_down_four: Action,
+    /// Four-finger swipe left, when no named gesture uses it.
     pub swipe_left_four: Action,
+    /// Four-finger swipe right, when no named gesture uses it.
     pub swipe_right_four: Action,
 }
 
@@ -408,10 +525,15 @@ pub const BINDING_KEYS: &[&str] = &[
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
+/// Settings for one touchpad (SETTINGS_SPEC.md §7).
 pub struct DeviceOverrides {
+    /// User label shown instead of the device name.
     pub name: Option<String>,
+    /// Gestures from this touchpad are processed.
     pub enabled: bool,
+    /// Overrides `point_click.tracking_speed` for this touchpad.
     pub tracking_speed: Option<f32>,
+    /// Overrides `dragging.cursor_speed` for this touchpad.
     pub dragging_cursor_speed: Option<f32>,
 }
 
@@ -428,9 +550,11 @@ impl Default for DeviceOverrides {
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
+/// Overrides for one app (SETTINGS_SPEC.md §7).
 pub struct AppRule {
     /// Executable file name, case-insensitive, e.g. `"photoshop.exe"`.
     pub process: String,
+    /// Every gesture does nothing in this app. A drag in progress still releases its button.
     pub disable_all: bool,
     /// Binding key (field name of `Bindings`) → override.
     pub bindings: BTreeMap<String, Action>,
@@ -460,27 +584,44 @@ pub fn reachable_app_rules(rules: &[AppRule]) -> impl Iterator<Item = &AppRule> 
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+/// How aggressively palms are ignored.
 pub enum PalmRejection {
+    /// Every contact counts.
     Off,
     #[default]
+    /// Ignore contacts the pad marks as palms, or that are oversized (default).
     Normal,
+    /// Normal, plus rejection near the edges while typing (planned; today the same as normal).
     Strict,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
+/// Fine tuning (SETTINGS_SPEC.md §8). Every value is clamped to its range on load and edit.
 pub struct Advanced {
+    /// Longest contact that is still a tap, ms (50‥500).
     pub tap_max_duration_ms: u32,
+    /// Most a finger may move during a tap, mm (0.2‥5).
     pub tap_max_travel_mm: f32,
+    /// Window for the second tap of a double tap, ms (100‥800).
     pub double_tap_window_ms: u32,
+    /// Quarantine before a newly placed finger affects motion, ms (20‥200).
     pub finger_settle_ms: u32,
+    /// Travel that triggers a swipe, mm (3‥50).
     pub swipe_min_distance_mm: f32,
+    /// How much the main axis must dominate for a swipe to have a direction (1‥5).
     pub swipe_direction_ratio: f32,
+    /// Width of the right-edge band for the notification-centre swipe, mm (1‥20).
     pub edge_zone_mm: f32,
+    /// Relative scale change that commits a pinch (0.02‥1).
     pub pinch_min_scale: f32,
+    /// Angle that commits a rotate, degrees (5‥90).
     pub rotate_min_deg: f32,
+    /// Palm rejection.
     pub palm_rejection: PalmRejection,
+    /// Bottom band where the lowest contact may be a thumb, mm (0‥40).
     pub thumb_zone_mm: f32,
+    /// After a discrete gesture, how long swipes of the same finger count are ignored, ms (0‥2000).
     pub gesture_cooldown_ms: u32,
 }
 

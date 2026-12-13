@@ -13,14 +13,19 @@
 use mp_core::{KeyStroke, VirtualKey};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+/// Why a chord does not parse.
 pub enum ChordError {
     #[error("empty shortcut")]
+    /// Nothing but separators and spaces.
     Empty,
     #[error("empty key name in shortcut (spell the + key as `Plus`)")]
+    /// An empty name between separators, as in `"Ctrl++"`.
     EmptyKey,
     #[error("unknown key `{0}`")]
+    /// A name that is not a known key.
     UnknownKey(String),
     #[error("too many keys in shortcut (at most {MAX_CHORD_KEYS})")]
+    /// More than [`MAX_CHORD_KEYS`] distinct keys.
     TooManyKeys,
 }
 

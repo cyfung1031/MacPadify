@@ -19,6 +19,7 @@ pub mod tray;
 
 use crate::Platform;
 
+/// Builds the Windows [`Platform`]: Raw Input, `SendInput` and the other Windows services.
 pub fn platform() -> Platform {
     Platform {
         input: Box::new(rawinput::RawInputSource::new()),

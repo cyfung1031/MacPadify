@@ -18,8 +18,11 @@ use crate::{InputEvent, InputHandle, InputSource, Result};
 /// Cached per device: preparsed data, value caps, link collections with finger usages,
 /// axis conversion (`DeviceInfo.x/y`). Built from `RIDI_PREPARSEDDATA` + `HidP_GetCaps`.
 pub struct HidLayout {
+    /// Device identity and axis ranges, from the HID value caps.
     pub info: DeviceInfo,
+    /// The `RIDI_PREPARSEDDATA` blob passed to the `HidP_*` calls.
     pub preparsed: Vec<u8>,
+    /// Link collections that carry per-finger usages.
     pub finger_collections: Vec<u16>,
 }
 
@@ -32,6 +35,7 @@ impl HidLayout {
     }
 }
 
+/// Touchpad input from Raw Input on a dedicated message-only window thread.
 pub struct RawInputSource;
 
 impl Default for RawInputSource {
@@ -41,6 +45,7 @@ impl Default for RawInputSource {
 }
 
 impl RawInputSource {
+    /// Creates the source; the input thread starts when the source is started.
     pub fn new() -> Self {
         RawInputSource
     }

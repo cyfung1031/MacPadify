@@ -3,6 +3,7 @@
 
 use crate::ForegroundApp;
 
+/// Looks up the process that owns the foreground window, for per-app rules.
 pub struct WindowsForeground {
     cache: Option<(isize, String)>,
 }
@@ -14,6 +15,7 @@ impl Default for WindowsForeground {
 }
 
 impl WindowsForeground {
+    /// Creates the lookup with an empty cache.
     pub fn new() -> Self {
         WindowsForeground { cache: None }
     }

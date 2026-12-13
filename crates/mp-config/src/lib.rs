@@ -1,5 +1,7 @@
 //! Settings: the single typed source of truth. Mirrors docs/SETTINGS_SPEC.md one-to-one.
 
+#![warn(missing_docs)]
+
 pub mod action;
 pub mod chord;
 pub mod disk;

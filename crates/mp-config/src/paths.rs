@@ -15,8 +15,11 @@ use std::time::{Duration, SystemTime};
 pub const PORTABLE_DIR: &str = "MacPadifyData";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+/// Where MacPadify keeps its files.
 pub struct Paths {
+    /// The data folder.
     pub root: PathBuf,
+    /// The folder is `MacPadifyData` next to the executable, so nothing is written elsewhere.
     pub portable: bool,
 }
 
@@ -53,6 +56,7 @@ impl Paths {
         })
     }
 
+    /// `settings.toml`.
     pub fn settings(&self) -> PathBuf {
         self.root.join("settings.toml")
     }
@@ -62,10 +66,12 @@ impl Paths {
         self.root.join("windows-originals.toml")
     }
 
+    /// The log folder.
     pub fn logs(&self) -> PathBuf {
         self.root.join("logs")
     }
 
+    /// Where gesture recordings (`.mprec`) are saved.
     pub fn recordings(&self) -> PathBuf {
         self.root.join("recordings")
     }

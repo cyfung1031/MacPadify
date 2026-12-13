@@ -2,6 +2,7 @@
 
 use crate::Displays;
 
+/// Windows display enumeration, used to place the on-screen overlays.
 pub struct WindowsDisplays;
 
 impl Displays for WindowsDisplays {

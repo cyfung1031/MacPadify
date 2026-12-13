@@ -5,6 +5,7 @@ use std::io;
 
 /// Bidirectional byte stream; clone the handle to read and write from different threads.
 pub trait Stream: io::Read + io::Write + Send {
+    /// Another handle to the same connection.
     fn try_clone_box(&self) -> io::Result<Box<dyn Stream>>;
 
     /// Ends the connection in both directions, from any clone: a read or write blocked on
@@ -249,6 +250,7 @@ mod unix {
         }
     }
 
+    /// The agent's listening socket.
     pub struct Listener(UnixListener);
 
     impl Listener {

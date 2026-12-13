@@ -24,6 +24,7 @@ pub fn emergency_release() {
     todo!("[P2] one SendInput with an up event per set bit")
 }
 
+/// Output sink that injects keyboard and mouse events with `SendInput`.
 pub struct SendInputSink {
     /// Buttons we pressed and have not released (for `release_all`).
     held: Vec<Button>,
@@ -36,6 +37,7 @@ impl Default for SendInputSink {
 }
 
 impl SendInputSink {
+    /// Creates the sink.
     pub fn new() -> Self {
         SendInputSink { held: Vec::new() }
     }

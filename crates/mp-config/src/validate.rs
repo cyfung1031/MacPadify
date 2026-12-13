@@ -38,6 +38,7 @@ const _: () = assert!(
 /// TOML path of the row the UI shows the note under.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Warning {
+    /// TOML path of the row the note belongs to, for example `dragging.style`.
     pub key: String,
     /// i18n message id (`crates/mp-settings/i18n/*.ftl`).
     pub message_id: String,

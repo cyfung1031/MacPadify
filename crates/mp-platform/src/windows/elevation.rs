@@ -3,6 +3,7 @@
 
 use crate::{Elevation, Result};
 
+/// Reports whether the agent or the foreground window runs elevated (UIPI limits).
 pub struct WindowsElevation;
 
 impl Elevation for WindowsElevation {

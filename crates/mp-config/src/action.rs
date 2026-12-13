@@ -4,27 +4,40 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
+/// What a binding does.
 pub enum Action {
     #[default]
+    /// Nothing.
     None,
+    /// A named system action, sent as its Windows shortcut.
     System {
+        /// Which action.
         name: SystemAction,
     },
+    /// A mouse click.
     Mouse {
+        /// Which button.
         button: MouseButton,
+        /// Single or double click.
         kind: MouseClickKind,
     },
+    /// A key chord.
     Keys {
+        /// The chord, for example `"Ctrl+Shift+Esc"`.
         chord: KeyChord,
     },
+    /// Start a program.
     Launch {
+        /// Executable path.
         path: String,
         #[serde(default)]
+        /// Command-line arguments.
         args: Vec<String>,
     },
 }
 
 impl Action {
+    /// `Action::System` for `name`.
     pub const fn system(name: SystemAction) -> Self {
         Action::System { name }
     }
@@ -34,40 +47,72 @@ impl Action {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SystemAction {
+    /// Task View (Win+Tab).
     TaskView,
+    /// Show the desktop (Win+D).
     ShowDesktop,
+    /// Open Start (Win).
     StartMenu,
+    /// Open the notification centre (Win+N).
     NotificationCenter,
+    /// Open quick settings (Win+A).
     QuickSettings,
+    /// Next virtual desktop (Ctrl+Win+Right).
     NextDesktop,
+    /// Previous virtual desktop (Ctrl+Win+Left).
     PrevDesktop,
+    /// Browser back.
     BrowserBack,
+    /// Browser forward.
     BrowserForward,
+    /// Zoom in (Ctrl+Plus).
     ZoomIn,
+    /// Zoom out (Ctrl+Minus).
     ZoomOut,
+    /// Reset zoom (Ctrl+0).
     ZoomReset,
+    /// Sticky app switcher (Ctrl+Alt+Tab).
     AppSwitcher,
+    /// Search (Win+S).
     Search,
+    /// Snap the window left (Win+Left).
     SnapLeft,
+    /// Snap the window right (Win+Right).
     SnapRight,
+    /// Maximize the window (Win+Up).
     Maximize,
+    /// Minimize or restore down (Win+Down).
     Minimize,
+    /// Close the window (Alt+F4).
     CloseWindow,
+    /// Copy (Ctrl+C).
     Copy,
+    /// Paste (Ctrl+V).
     Paste,
+    /// Undo (Ctrl+Z).
     Undo,
+    /// Look up the word under the pointer. No Windows equivalent yet, so it sends nothing.
     LookUp,
+    /// Media play or pause.
     MediaPlayPause,
+    /// Next track.
     MediaNext,
+    /// Previous track.
     MediaPrev,
+    /// Volume up.
     VolumeUp,
+    /// Volume down.
     VolumeDown,
+    /// Mute or unmute.
     Mute,
+    /// The app's windows. Windows has no per-app overview, so this opens Task View.
     ShowAppWindows,
+    /// Magnifier on (Win+Plus).
     MagnifierToggle,
 }
 
 impl SystemAction {
+    /// Every system action, in the order the UI lists them.
     pub const ALL: &'static [SystemAction] = &[
         Self::TaskView,
         Self::ShowDesktop,
@@ -162,18 +207,28 @@ impl SystemAction {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+/// A mouse button as settings name it. Left and right are logical: swapped buttons are
+/// resolved when the click is sent.
 pub enum MouseButton {
+    /// The primary button.
     Left,
+    /// The secondary button.
     Right,
+    /// The middle button.
     Middle,
+    /// The first extra button (Back).
     X1,
+    /// The second extra button (Forward).
     X2,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+/// Single or double click.
 pub enum MouseClickKind {
+    /// One click.
     Click,
+    /// Two clicks in quick succession.
     DoubleClick,
 }
 
@@ -185,6 +240,7 @@ pub enum MouseClickKind {
 pub struct KeyChord(pub String);
 
 impl KeyChord {
+    /// A chord from its text, unchecked (`validate::normalize` checks it).
     pub fn new(s: &str) -> Self {
         KeyChord(s.to_string())
     }

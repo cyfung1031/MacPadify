@@ -1,6 +1,8 @@
 //! OS boundary. Everything above this crate is pure; only `windows/` may use `unsafe`.
 //! Trait table: docs/ARCHITECTURE.md §6. Win32 details: docs/WINDOWS_INTEGRATION.md.
 
+#![warn(missing_docs)]
+
 use crossbeam_channel::Sender;
 use mp_config::{KeyChord, SystemPlan, SystemTouchpadKey};
 use mp_core::{DeviceId, DeviceInfo, OutputCommand, RawReport};
@@ -14,17 +16,28 @@ pub mod perf;
 pub mod windows;
 
 #[derive(Debug, thiserror::Error)]
+/// A platform operation failed.
 pub enum Error {
     #[error("no precision touchpad found")]
+    /// No precision touchpad is present.
     NoTouchpad,
+    /// An OS call failed.
     #[error("{api} failed: {detail}")]
-    Os { api: &'static str, detail: String },
+    Os {
+        /// The API that failed.
+        api: &'static str,
+        /// What it reported.
+        detail: String,
+    },
     #[error("not supported on this system: {0}")]
+    /// The operation has no implementation on this system.
     Unsupported(&'static str),
     #[error("user cancelled the elevation prompt")]
+    /// The user dismissed the UAC prompt.
     ElevationCancelled,
 }
 
+/// Result of a platform operation.
 pub type Result<T> = std::result::Result<T, Error>;
 
 /// Process-wide monotonic clock shared by input stamping and engine ticks
@@ -52,15 +65,20 @@ pub fn emergency_release() {
 #[derive(Debug, Clone, PartialEq)]
 // `Report` is produced per HID report; boxing it would heap-allocate on the input hot path (ARCHITECTURE.md §11).
 #[allow(clippy::large_enum_variant)]
+/// What the input thread delivers.
 pub enum InputEvent {
+    /// One HID report from a touchpad.
     Report(RawReport),
+    /// A touchpad appeared, or its information changed.
     DeviceAdded(DeviceInfo),
+    /// A touchpad went away.
     DeviceRemoved(DeviceId),
 }
 
 /// Stops the source when dropped.
 pub trait InputHandle: Send {}
 
+/// Delivers touchpad input (Windows Raw Input; the mock replays a recording).
 pub trait InputSource: Send {
     /// Spawn the input thread and deliver events to `sink`. Called once.
     fn start(self: Box<Self>, sink: Sender<InputEvent>) -> Result<Box<dyn InputHandle>>;
@@ -68,7 +86,9 @@ pub trait InputSource: Send {
 
 // ───────────────────────────── output ─────────────────────────────
 
+/// Performs output commands (Windows `SendInput`; the mock logs them).
 pub trait OutputSink: Send {
+    /// Performs `cmds` in order.
     fn send(&mut self, cmds: &[OutputCommand]) -> Result<()>;
     /// Release every button and modifier we injected and still hold.
     fn release_all(&mut self) -> Result<()>;
@@ -79,36 +99,49 @@ pub trait OutputSink: Send {
 /// Which OS-generated (touchpad, non-injected) mouse events to swallow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct SuppressPolicy {
+    /// Swallow pointer motion the OS generates from the touchpad (MacPadify moves the pointer).
     pub pointer_motion: bool,
+    /// Swallow wheel events the OS generates from the touchpad (MacPadify scrolls).
     pub wheel: bool,
     /// Swallow the OS left-click while the finger is in the bottom-left zone (we emit right-click).
     pub bottom_left_click: bool,
 }
 
 impl SuppressPolicy {
+    /// Nothing is suppressed, so no hook is needed.
     pub fn is_empty(&self) -> bool {
         *self == SuppressPolicy::default()
     }
 }
 
+/// Swallows OS-generated touchpad mouse events MacPadify replaces (a low-level mouse hook).
 pub trait Suppressor: Send {
     /// Installing/removing the hook is lazy: an empty policy uninstalls it.
     fn set_policy(&mut self, policy: SuppressPolicy) -> Result<()>;
+    /// A hook is installed.
     fn is_active(&self) -> bool;
 }
 
 // ───────────────────────────── system settings ─────────────────────────────
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// What the system touchpad supports, which gates rows in the settings window.
 pub struct SystemCapabilities {
+    /// A precision touchpad is present.
     pub touchpad_present: bool,
+    /// The pad has haptic feedback.
     pub haptics: bool,
+    /// The pad reports click pressure (force click).
     pub click_force: bool,
+    /// Settings changes apply without signing out.
     pub live_apply: bool,
 }
 
+/// The Windows touchpad settings (SPI and the PrecisionTouchPad registry values).
 pub trait SystemTouchpad: Send {
+    /// What the system supports.
     fn capabilities(&self) -> Result<SystemCapabilities>;
+    /// The current value of `key`, or `None` when it is not set.
     fn read(&self, key: SystemTouchpadKey) -> Result<Option<u32>>;
     /// Apply every key in the plan. Returns keys that need sign-out to take effect.
     fn apply(&mut self, plan: &SystemPlan) -> Result<Vec<SystemTouchpadKey>>;
@@ -121,31 +154,40 @@ pub trait SystemTouchpad: Send {
 // ───────────────────────────── lifecycle ─────────────────────────────
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// How MacPadify starts at sign-in.
 pub enum AutostartMode {
+    /// It does not.
     Off,
+    /// A per-user Run entry.
     User,
     /// Elevated logon task (one UAC prompt to install).
     Elevated,
 }
 
+/// Starting MacPadify at sign-in.
 pub trait Autostart: Send {
     /// An entry that launches a different executable path reports `Off`, so the agent
     /// re-registers it with the current path (a portable exe that was moved keeps working).
     fn mode(&self) -> Result<AutostartMode>;
+    /// Installs `mode` and removes the other mechanisms.
     fn set_mode(&mut self, mode: AutostartMode) -> Result<()>;
 }
 
+/// Administrator rights, for working with elevated apps.
 pub trait Elevation: Send {
+    /// This process runs elevated.
     fn is_elevated(&self) -> bool;
     /// Start `macpadify.exe --apply-elevation=<on|off>` elevated (UAC) and return.
     fn relaunch_elevated(&self, args: &[&str]) -> Result<()>;
 }
 
+/// The app in front, for per-app rules.
 pub trait ForegroundApp: Send {
     /// Lower-case executable file name of the foreground window's process.
     fn process_name(&mut self) -> Option<String>;
 }
 
+/// Monitor information for DPI-aware motion.
 pub trait Displays: Send {
     /// DPI of the monitor under the cursor (96 = 100 %).
     fn dpi_at_cursor(&self) -> f32;
@@ -155,30 +197,41 @@ pub trait Displays: Send {
 /// (`WM_WTSSESSION_CHANGE`, `WM_POWERBROADCAST`, `WM_QUERYENDSESSION`/`WM_ENDSESSION`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayCommand {
+    /// Open the settings window.
     OpenSettings,
+    /// Pause or resume gestures.
     TogglePaused,
+    /// Quit MacPadify.
     Quit,
     /// Lock screen / switch user: release held buttons and reset gestures.
     SessionLocked,
+    /// The session is unlocked or switched back to.
     SessionUnlocked,
     /// Sleep or hibernate: same as locked. Resume re-reads devices (pads re-enumerate).
     Suspend,
+    /// Woke from sleep or hibernation.
     Resume,
     /// Sign-out or shutdown: shut down synchronously before replying to `WM_ENDSESSION`.
     EndSession,
 }
 
+/// The notification-area icon.
 pub trait Tray: Send {
+    /// Shows or hides the icon.
     fn show(&mut self, visible: bool) -> Result<()>;
+    /// Shows the paused or running state.
     fn set_paused(&mut self, paused: bool) -> Result<()>;
+    /// Sets the hover text.
     fn set_tooltip(&mut self, text: &str) -> Result<()>;
 }
 
+/// The global pause hotkey.
 pub trait Hotkeys: Send {
     /// Register the global pause hotkey; `None` unregisters.
     fn set_pause_hotkey(&mut self, chord: Option<&KeyChord>) -> Result<()>;
 }
 
+/// Whether this process is the agent.
 pub enum InstanceRole {
     /// We are the agent.
     Primary,
@@ -186,21 +239,33 @@ pub enum InstanceRole {
     Secondary,
 }
 
+/// At most one agent per user session.
 pub trait SingleInstance: Send {
+    /// Claims the agent role, or reports that another process holds it.
     fn claim(&mut self) -> Result<InstanceRole>;
 }
 
 /// Everything the agent needs from the OS. `current()` picks the implementation.
 pub struct Platform {
+    /// Touchpad input.
     pub input: Box<dyn InputSource>,
+    /// Mouse and keyboard output.
     pub output: Box<dyn OutputSink>,
+    /// Suppression of OS touchpad mouse events.
     pub suppressor: Box<dyn Suppressor>,
+    /// Windows touchpad settings.
     pub system_touchpad: Box<dyn SystemTouchpad>,
+    /// Start at sign-in.
     pub autostart: Box<dyn Autostart>,
+    /// Elevation.
     pub elevation: Box<dyn Elevation>,
+    /// The foreground app.
     pub foreground: Box<dyn ForegroundApp>,
+    /// Display DPI.
     pub displays: Box<dyn Displays>,
+    /// The pause hotkey.
     pub hotkeys: Box<dyn Hotkeys>,
+    /// The single-instance lock.
     pub instance: Box<dyn SingleInstance>,
     /// The tray runs its own hidden-window thread and reports clicks on the given channel.
     pub tray_factory: TrayFactory,

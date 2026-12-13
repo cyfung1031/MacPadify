@@ -6,6 +6,7 @@
 
 use crate::{Autostart, AutostartMode, Result};
 
+/// Windows autostart: the per-user `Run` registry value for the agent.
 pub struct WindowsAutostart;
 
 impl Default for WindowsAutostart {
@@ -15,6 +16,7 @@ impl Default for WindowsAutostart {
 }
 
 impl WindowsAutostart {
+    /// Creates the autostart handle; no system call is made until it is used.
     pub fn new() -> Self {
         WindowsAutostart
     }
