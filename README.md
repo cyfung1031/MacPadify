@@ -45,8 +45,9 @@ fixtures/       recorded touchpad sessions for replay tests
 
 One file, no installer: `macpadify.exe` (x64 or ARM64) runs on a clean Windows 10/11 machine.
 Put a `MacPadifyData` folder next to it for fully portable mode; otherwise settings go to
-`%APPDATA%\MacPadify`. `macpadify --uninstall` undoes autostart and every Windows setting
-MacPadify changed. Size, memory and latency budgets: `docs/ARCHITECTURE.md` §11.
+`%APPDATA%\MacPadify`. `macpadify --uninstall` undoes autostart and puts back the Windows touchpad settings
+MacPadify changed, unless its saved originals file is damaged; then the command says which
+file to check by hand (`docs/WINDOWS_INTEGRATION.md` §4). Size, memory and latency budgets: `docs/ARCHITECTURE.md` §11.
 
 ## Develop (macOS/Linux or Windows)
 

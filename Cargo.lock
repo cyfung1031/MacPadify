@@ -2545,6 +2545,7 @@ dependencies = [
  "mp-engine",
  "mp-ipc",
  "mp-platform",
+ "serde",
  "toml",
 ]
 
