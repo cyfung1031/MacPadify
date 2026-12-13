@@ -2,6 +2,11 @@ version: 2
 
 # Weekly update checks. Minor and patch updates are grouped so each ecosystem opens one PR per
 # week rather than one per crate or action; major updates stay separate and need their own review.
+#
+# Cooldown: a newly published version is not proposed until it has been public for 7 days (30 for
+# major). A malicious release is usually yanked, or caught by the registry or the community, within
+# days, so waiting lets that happen before this repository takes it. Dependabot security updates
+# (fixes for published advisories) are not held back by cooldown.
 updates:
   # Keeps the commit SHA pins in .github/workflows/ci.yml current, using the trailing version comment.
   - package-ecosystem: github-actions
@@ -9,6 +14,9 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
+      semver-major-days: 30
     groups:
       github-actions-minor-patch:
         update-types: [minor, patch]
@@ -19,6 +27,9 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
+      semver-major-days: 30
     groups:
       cargo-minor-patch:
         update-types: [minor, patch]
