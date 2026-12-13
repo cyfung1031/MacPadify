@@ -15,6 +15,7 @@ pub mod pipe;
 pub mod rawinput;
 pub mod sendinput;
 pub mod system_touchpad;
+pub mod token;
 pub mod tray;
 
 use crate::Platform;
