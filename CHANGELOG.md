@@ -57,6 +57,19 @@ Windows input, output, the settings window and system integration are not implem
     are cut off, and stale edits never cross a reconnect;
   - recording: the picked touchpad, a real time limit, no hang on write errors, honest results;
   - the 32-bit package links the C runtime statically, and every package is checked for it.
+- Review of those fixes (PR #66):
+  - swapping the mouse buttons during a drag, then clicking on a second touchpad, no longer leaves the
+    dragged button held;
+  - a failed change of the administrator mode always brings an agent back, returns to the actual previous
+    state and says what went wrong; it does not start while an edit is unsaved;
+  - an entry at sign-in is replaced or removed only when it is this installation's own, or the user says so.
+    After moving a copy registered by an earlier build, choose "Replace it" once;
+  - a settings window that stops reading is cut off within 2 s of its removal, also in the middle of a
+    message;
+  - a damaged settings file that cannot be backed up or replaced keeps MacPadify off, instead of running on
+    defaults;
+  - unplugging the recorded touchpad always ends the recording, also when MacPadify is busy or the touchpad
+    is back at once, and an empty recording says why.
 - Engine semantics (#12):
   - a thumb is latched when three fingers land above it, and promoted only on joint motion;
   - resting thumbs are not counted as fingers;

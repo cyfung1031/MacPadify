@@ -325,6 +325,7 @@ rotate it; no line is lost.
 |---|---|
 | `settings.toml` | Human-readable; preserving comments is a non-goal. Atomic write + fsync. |
 | `windows-originals.toml` | Windows values before MacPadify changed them (or that the key was absent); written durably *before* the first change, deleted after restore. A damaged file is moved to `windows-originals.corrupt.toml`, and no Windows setting changes until that file is removed. |
+| `autostart.toml` | The executables this installation registered to start at sign-in, so that it recognizes its own entry after it was moved (WINDOWS_INTEGRATION.md §6). Removed with the entry. |
 | `mock/windows-originals.toml` | The same for a `--mock` run, whose touchpad exists in memory only. It never reads or writes the real file. |
 | `logs/agent.log`, `logs/settings.log` | Capped at 1 MiB, one rotation (`*.1.log`): at most 4 MiB total. Level from `MACPADIFY_LOG`, later `general.log_level`. |
 | `logs/cli-errors.log` | Command-line errors (rejected before logging starts). Same cap and rotation as above, at most 2 MiB. |
@@ -335,7 +336,8 @@ If the folder is read-only, the settings are used in memory and a warning is sho
 it, the user's intent is unknown (`LoadHealth`): the agent starts with gestures off, changes no Windows
 setting and no autostart entry, refuses edits, and the settings window shows a banner with "Try again"
 and "Start over" (which keeps the old file as a backup). A missing file is a first run, and a corrupt
-one is moved aside and replaced by defaults, as before.
+one is moved aside and replaced by defaults. If it cannot be moved, or no new file can be written after
+that, the settings are held in the same way.
 
 ---
 
@@ -380,15 +382,17 @@ one is moved aside and replaced by defaults, as before.
 - Backpressure everywhere, nothing unbounded on the hot path:
   - input → engine: 256 reports;
   - engine → output: 256 batches;
-  - agent thread inbox (engine, IPC readers, tray): 256 messages. The engine thread never
-    blocks on it: visualizer frames and gesture-log entries are dropped when it is full, and a
-    device list or panic notice that does not fit is logged and dropped. IPC readers and the
+  - agent thread inbox (engine, IPC readers, tray): 64 messages. The engine thread never
+    blocks on it: visualizer frames and gesture-log entries are dropped when it is full. A device
+    list or panic notice that does not fit is kept (the latest of each kind) and offered again, at least
+    every 50 ms, until it is delivered. IPC readers and the
     tray forwarder wait for room;
   - each IPC client: 64 messages. Frames and gestures are dropped when a client lags, and a
     client that stops reading control messages is disconnected; it reconnects and gets a
     fresh `Welcome`;
   - IPC: at most 4 clients; the next one is accepted once every handle of an earlier one is
-    closed. A client the agent lets go of gets 2 s to read the last message and hang up; one that
+    closed. A client the agent lets go of gets 2 s in all, from that moment, to read what is queued
+    and hang up; then it is cut, also in the middle of a write. One that
     is evicted is cut at once, also in the middle of a write. Each message is at most 1 MiB. On Unix, each write syscall to a
     peer gets 5 s. A peer that accepts nothing is cut off after 5 s, so a client that stops
     reading releases its slot. A peer that takes a few bytes and then stalls can hold one message
@@ -400,8 +404,9 @@ one is moved aside and replaced by defaults, as before.
 - Single instance per session: the named mutex is held for the agent's lifetime. A second
   launch forwards `OpenSettings`, which focuses the existing window (`AgentToUi::Activate`)
   or starts one.
-- Moved portable exe: an autostart entry or logon task pointing at another path counts as off,
-  so the agent re-registers it with the current path.
+- Moved portable exe: an autostart entry or logon task that starts the executable this installation
+  registered before is replaced by one with the current path. Entries of anything else under the same name
+  are left alone until the user decides (WINDOWS_INTEGRATION.md §6).
 
 ---
 
@@ -500,5 +505,5 @@ latency, channel depth or binary size (review PERF-02).
 
 Hot crates (`mp-core`, `mp-engine`, `mp-actions`, Slint's software renderer) are built at
 `opt-level=3` inside the size-optimised profile; the settings window (`mp-settings`, mostly generated
-glue that runs once or per click) at `opt-level="z"`. `panic = "unwind"` stays, because recovering
+glue that runs once or per click) and the settings file code (`mp-config`, `toml`) at `opt-level="z"`. `panic = "unwind"` stays, because recovering
 from an engine panic is worth the small size cost.

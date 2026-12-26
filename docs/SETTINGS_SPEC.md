@@ -267,7 +267,10 @@ their recognizer works. The settings window says so, and greys out the toggles:
 - **Corrupt content** (not UTF-8, invalid TOML, invalid `version`, or a value the schema rejects,
   such as an unknown enum name) moves the file to `settings.toml.bad`, or `settings.toml.bad.N`
   when that name is taken, so earlier backups are never overwritten. Defaults are written and a
-  warning (`warn-settings-reset`) is shown. A UTF-8 byte-order mark is accepted.
+  warning (`warn-settings-reset`) is shown. A UTF-8 byte-order mark is accepted. The warning is shown
+  only once both steps worked. If all backup names are taken or the file cannot be moved
+  (`warn-settings-damaged`), or defaults cannot be written after the move (`warn-settings-moved`), the
+  settings are held like those of a newer version, also after a restart, until a retry works.
 - **Unreadable file**: like a newer version, with `warn-settings-unreadable`.
 - **Unwritable folder**: the settings are used in memory and a warning is shown
   (`warn-settings-unwritable`). Startup never fails on content or I/O.

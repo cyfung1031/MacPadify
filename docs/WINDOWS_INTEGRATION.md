@@ -133,18 +133,38 @@ The engine recognizes a tap or custom swipe exactly when the plan takes it
   relaunch through it (`schtasks /run` equivalent `IRegisteredTask::Run`) to avoid UAC each
   login. Non-elevated autostart = `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`
   value `MacPadify` = `"<current exe path>" --background`; the task runs the same command.
-- Portable exe: a Run value or task action that points at a different path counts as wrong, so the
-  agent re-registers with the current one at startup. `macpadify --uninstall` removes both
-  mechanisms.
+- Both names are fixed, so an entry found there may be someone else's. MacPadify changes or removes an
+  entry only when it knows that it is its own (`crate::startup`):
+
+  | The entry starts | What happens |
+  |---|---|
+  | this executable | it is MacPadify's own: kept, or removed when it is not wanted |
+  | an executable that this installation registered before (`autostart.toml` in the data folder) | a portable app that was moved: repaired at startup, or removed |
+  | anything else, whatever the file name | left alone and reported (`Error::AutostartConflict`). General shows what it starts, and "Replace it" (`ClaimAutostart`) lets MacPadify take the name over |
+  | something for another Windows user (the task names another SID; the task name is machine-wide) | left alone, and no conflict unless this user wants the task too. "Replace it" does not take it |
+  | unknown: the query failed or its answer makes no sense | never changed; reported and queried again |
+
+  A copy that was registered by a build without `autostart.toml` and then moved needs "Replace it" once.
+  `macpadify --uninstall` removes MacPadify's own entries; when it leaves another one it says so and exits 1.
+  The task is started (`schtasks /Run`) only while it starts this executable.
 - Exactly one entry may exist, and every change is read back (`crate::startup`). The task is queried
   with `schtasks /Query /XML /HRESULT`: only the "not found" codes mean that there is none. An error or
   an unreadable definition is reported as incomplete, retried, and makes `--uninstall` exit 1.
 - Toggling elevation requires one UAC prompt: `ShellExecuteExW(lpVerb="runas")` of
   `macpadify.exe --apply-elevation=on|off` (replaces the reference's separate
   Elevator exe and StartupAction-in-settings-file handoff). The settings window sends
-  `SetWorkWithAdminApps`; the value in an ordinary edit is ignored. The helper (`mp-agent/src/elevate.rs`)
-  stops the agent, switches autostart, saves the setting, starts the new agent and asks it whether it
-  really is elevated; any failure puts the old mode back. A cancelled prompt changes nothing.
+  `SetWorkWithAdminApps`; the value in an ordinary edit is ignored. A cancelled prompt changes nothing.
+  The helper (`mp-agent/src/elevate.rs`) goes on from the settings file, so the prompt opens only once
+  the last edit is saved, and an agent that cannot save a later one does not quit for the helper. The helper
+  notes the setting, the autostart entry and the rights of the running agent, stops it, switches autostart,
+  saves the setting, starts the new agent and asks it whether it has the wanted rights. After a failure:
+  - turning **on**: setting, entry and rights go back to what was noted, not to an assumed "off";
+  - turning **off**: a saved change stays, and a normal start is tried a second time. The helper never
+    starts an elevated agent after the user asked to drop the rights. If the change could not be saved, the
+    setting stays on, a normal agent runs, and the row says that the mode is not in effect;
+  - at most one agent runs, and there is no second prompt. The helper shows a message with the reason; when
+    no agent could be started, or it is still elevated, also with what to do. An agent that is elevated while
+    the setting is off says so in its row (`warn-admin-still-running`).
 - With **Launch at login** off there is no task: the mode holds for the agent started by the switch. An
   agent that is started later without the rights says so under the setting.
 - Status: the task is created from task XML with `schtasks.exe /Create /XML` (and started with
@@ -200,8 +220,9 @@ window minimised, and behind another app, brings it to the front.
 - Name `\\.\pipe\MacPadify-<user SID>-<session id>`: pipe names are machine-wide, so the session
   id keeps two sign-ins of one user apart (RDP, fast user switching).
 - `PIPE_REJECT_REMOTE_CLIENTS`; at most 4 instances; byte mode. The agent accepts only while an
-  instance is free. `DisconnectNamedPipe` discards what the client has not read, so before it the
-  agent waits up to 2 s for the client to hang up.
+  instance is free. `DisconnectNamedPipe` discards what the client has not read, so a client that is let
+  go gets 2 s, from that moment, to read what is queued and hang up. A thread of its own then cuts the
+  connection, also under a write that the client does not read.
 - A `--mock` run uses the name with `-mock` appended, so it never meets the real agent.
 - Security descriptor `D:P(A;;GA;;;<SID>)(A;;GA;;;SY)S:(ML;;NW;;;ME)`. Without the explicit
   medium label, a pipe created by an elevated agent gets a high label, and the normal-user

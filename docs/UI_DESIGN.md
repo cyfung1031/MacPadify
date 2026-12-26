@@ -176,7 +176,13 @@ The UI never computes conflicts itself; it renders `warnings` returned by the ag
   banner above them says why, with "Try again" (`RetrySettings`) and "Start over" (`ResetSettings`).
 - **Settings not in effect.** The agent adds notes about Windows to the warnings of the rows: touchpad
   settings or autostart not (fully) changed yet, a hotkey that is taken, administrator mode without
-  the rights. They disappear when it works.
+  the rights, or rights without the mode. They disappear when it works.
+- **Other entry at sign-in** (`AgentStatus.autostart_conflict`): General shows what the entry starts, with
+  "Replace it" (`ClaimAutostart`). Nothing is replaced before that.
+- **Recording.** The window names the touchpad to record only to an agent that can pick
+  (`Capabilities.record_device`). With an older agent, which always records its first touchpad, it refuses to
+  record another one. A window that predates the field gets the first touchpad. `RecordingSaved` without
+  counts comes from an older agent and is shown as "number of reports unknown", never as empty.
 - **Administrator mode** is not an edit: the switch sends `SetWorkWithAdminApps` and stays disabled
   until the agent answers. The new agent's `Welcome`, or the old one's refusal, sets it.
 - **Reconnect.** Messages queued while the agent was away are discarded, not re-sent (`ipc_client.rs`).

@@ -63,7 +63,7 @@ creates the file.
 ## 2a. Windows code without Windows
 
 The decisions behind the Win32 calls are in portable modules of `mp-platform` that every platform
-tests: `inject` (held buttons, owed releases), `probe` (device queries), `startup` (autostart entries),
+tests: `inject` (held buttons, owed releases), `probe` (device queries), `startup` (whose autostart entries),
 `hotkey_slot` (replacing the hotkey) and `hid`. `windows/` turns them into system calls.
 
 ## 3. Golden tests
