@@ -81,6 +81,58 @@ pub struct SettingsStore {
     path: PathBuf,
 }
 
+/// Whether the user's own settings are in effect. The agent changes nothing outside its process
+/// (Windows touchpad settings, autostart) on settings that are only a guess.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LoadHealth {
+    /// Read from the file, or first-run defaults, or defaults after a corrupt file was moved
+    /// aside (`settings.toml` then holds them).
+    #[default]
+    Good,
+    /// A settings file exists but cannot be read; defaults stand in for it.
+    Unreadable,
+    /// A settings file from a newer MacPadify exists; defaults stand in for it.
+    Newer,
+}
+
+impl LoadHealth {
+    /// The settings in memory are the user's (or a fresh start), not a stand-in.
+    pub fn intent_known(self) -> bool {
+        self == LoadHealth::Good
+    }
+}
+
+/// The result of [`SettingsStore::load_checked`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Loaded {
+    /// The settings to run on.
+    pub settings: Settings,
+    /// Notes for the settings window.
+    pub warnings: Vec<Warning>,
+    /// Whether `settings` are the user's own.
+    pub health: LoadHealth,
+}
+
+/// Reads `path` for a tool: migrated and normalized like the agent does, but strictly read-only
+/// (nothing is rewritten, moved or cleaned up). Unlike [`SettingsStore::load`], a missing,
+/// damaged or newer file is an error, so a tool never runs on defaults by accident.
+pub fn read_settings(path: &Path) -> Result<(Settings, Vec<Warning>), String> {
+    let fail = |why: String| Err(format!("{}: {why}", path.display()));
+    match SettingsStore::new(path.to_owned()).read_disk(migrate::migrate) {
+        Disk::Valid { settings, .. } => {
+            let mut settings = *settings;
+            let warnings = normalize(&mut settings);
+            Ok((settings, warnings))
+        }
+        Disk::Missing => fail("no such file".into()),
+        Disk::Unreadable(e) => fail(e.to_string()),
+        Disk::Newer(found) => fail(format!(
+            "settings version {found} is newer than this build reads ({CURRENT_VERSION})"
+        )),
+        Disk::Corrupt(reason) => fail(reason),
+    }
+}
+
 /// What the file on disk currently holds.
 enum Disk {
     Missing,
@@ -122,11 +174,37 @@ impl SettingsStore {
         self.load_with(migrate::migrate)
     }
 
+    /// [`SettingsStore::load`], also saying whether the settings are the user's own.
+    pub fn load_checked(&self) -> Loaded {
+        self.load_full(migrate::migrate)
+    }
+
+    /// The user chose to start over: moves the existing file aside (never deletes it) and writes
+    /// defaults. This is the only way a newer or unreadable file is replaced.
+    pub fn reset(&self) -> Result<Settings, StoreError> {
+        if self.path.exists() {
+            let kept = self.back_up().map_err(|e| self.io_error(e))?;
+            log::warn!(
+                "settings reset by the user; the old file is {}",
+                kept.display()
+            );
+        }
+        let s = Settings::default();
+        self.write(&s, None)?;
+        Ok(s)
+    }
+
     /// [`SettingsStore::load`] with an injected migration, so tests can exercise a rewrite.
     fn load_with(&self, migrate: Migrator) -> (Settings, Vec<Warning>) {
+        let loaded = self.load_full(migrate);
+        (loaded.settings, loaded.warnings)
+    }
+
+    fn load_full(&self, migrate: Migrator) -> Loaded {
         // A crash during an earlier save can strand its temp file; clear those out here.
         remove_stale_temp_files(&self.path, SystemTime::now());
         let mut warnings = Vec::new();
+        let mut health = LoadHealth::Good;
         let settings = match self.read_disk(migrate) {
             Disk::Missing => {
                 let s = Settings::default();
@@ -136,6 +214,7 @@ impl SettingsStore {
             Disk::Unreadable(e) => {
                 log::error!("cannot read {} ({e}); using defaults", self.path.display());
                 warnings.push(warning(WARN_UNREADABLE));
+                health = LoadHealth::Unreadable;
                 Settings::default()
             }
             Disk::Newer(found) => {
@@ -144,6 +223,7 @@ impl SettingsStore {
                     self.path.display()
                 );
                 warnings.push(warning(WARN_NEWER));
+                health = LoadHealth::Newer;
                 Settings::default()
             }
             Disk::Corrupt(reason) => {
@@ -188,7 +268,11 @@ impl SettingsStore {
             }
         };
         // Defaults are already normal; the valid branch normalized above.
-        (settings, warnings)
+        Loaded {
+            settings,
+            warnings,
+            health,
+        }
     }
 
     /// Writes `s` to disk, keeping unknown keys from the existing file. Clamps and resolves
@@ -286,6 +370,10 @@ impl SettingsStore {
             }
         }
         let text = toml::to_string_pretty(&table)?;
+        // Moving a slider and back leaves the file as it was: no temp file, fsync and rename.
+        if fs::read(&self.path).is_ok_and(|now| now == text.as_bytes()) {
+            return Ok(());
+        }
         atomic_write(&self.path, text.as_bytes()).map_err(|e| self.io_error(e))
     }
 
@@ -518,6 +606,70 @@ mod tests {
         let (second, w) = store.load();
         assert_eq!(first, second);
         assert!(w.is_empty());
+        cleanup(dir);
+    }
+
+    /// MP-10: a newer or unreadable file is not a first run, and nothing touches it until the
+    /// user resets, which keeps the old bytes.
+    #[test]
+    fn load_health_separates_first_run_from_unknown_intent() {
+        let (dir, store) = fixture("health");
+        assert_eq!(store.load_checked().health, LoadHealth::Good, "first run");
+
+        let newer = "version = 99\n[general]\nenabled = false\n";
+        write_raw(&store, newer);
+        let loaded = store.load_checked();
+        assert_eq!(loaded.health, LoadHealth::Newer);
+        assert!(!loaded.health.intent_known());
+        assert_eq!(fs::read_to_string(store.path()).unwrap(), newer);
+
+        store.reset().unwrap();
+        assert_eq!(fs::read_to_string(bad_path(&store)).unwrap(), newer);
+        assert_eq!(store.load_checked().health, LoadHealth::Good);
+
+        // A directory in the file's place is a portable read error.
+        fs::remove_file(store.path()).unwrap();
+        fs::create_dir(store.path()).unwrap();
+        assert_eq!(store.load_checked().health, LoadHealth::Unreadable);
+        cleanup(dir);
+    }
+
+    /// MP-24: the tool reader normalizes like the agent and never writes.
+    #[test]
+    fn read_settings_normalizes_and_leaves_the_file_alone() {
+        let (dir, store) = fixture("readonly");
+        assert!(read_settings(store.path()).is_err(), "missing is an error");
+        assert!(!store.path().exists());
+
+        let text =
+            "[dragging]\nstyle = \"three_finger\"\n[gestures]\nmission_control = \"three\"\n";
+        write_raw(&store, text);
+        let (s, w) = read_settings(store.path()).unwrap();
+        assert_eq!(s.gestures.mission_control, FingerChoice::Four);
+        assert_eq!(w.len(), 1);
+        assert_eq!(fs::read_to_string(store.path()).unwrap(), text);
+
+        write_raw(&store, "version = 99\n");
+        assert!(read_settings(store.path()).unwrap_err().contains("99"));
+        write_raw(&store, "broken = [");
+        assert!(read_settings(store.path()).is_err());
+        assert!(!bad_path(&store).exists(), "nothing is moved aside");
+        cleanup(dir);
+    }
+
+    #[test]
+    fn saving_unchanged_settings_does_not_rewrite_the_file() {
+        let (dir, store) = fixture("unchanged");
+        let (s, _) = store.load();
+        let old = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        fs::File::options()
+            .write(true)
+            .open(store.path())
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        store.save(&s).unwrap();
+        assert_eq!(fs::metadata(store.path()).unwrap().modified().unwrap(), old);
         cleanup(dir);
     }
 

@@ -15,6 +15,13 @@ fn run(reports: Vec<RawReport>, settings: &Settings) -> Vec<GestureEvent> {
     replay(DeviceInfo::mock(), settings, reports.into_iter().map(Ok)).expect("replay")
 }
 
+/// Settings with an action on the three-finger tap, so that it is recognized.
+fn tap_settings() -> Settings {
+    let mut s = Settings::default();
+    s.bindings.tap_three = mp_config::Action::system(mp_config::SystemAction::Copy);
+    s
+}
+
 /// Events as `(time µs, phase, kind)`, for exact comparison.
 fn summary(events: &[GestureEvent]) -> Vec<(u64, Phase, GestureKind)> {
     events.iter().map(|e| (e.t.0, e.phase, e.kind)).collect()
@@ -25,7 +32,7 @@ fn summary(events: &[GestureEvent]) -> Vec<(u64, Phase, GestureKind)> {
 /// lift, so the tap would look longer than `tap_max_duration` and be dropped.
 #[test]
 fn tap_lifted_after_an_earlier_cooldown_deadline_is_not_lost() {
-    let events = run(twelve_report_recording(), &Settings::default());
+    let events = run(twelve_report_recording(), &tap_settings());
 
     assert_eq!(
         summary(&events),
@@ -101,7 +108,7 @@ fn recording_that_ends_mid_drag_ends_the_drag_and_releases_the_button() {
 /// nothing more arrives, so only the silence is run out (`drain`). Replay must match that exactly.
 fn agent_order(reports: &[RawReport]) -> Vec<GestureEvent> {
     let device = DeviceInfo::mock();
-    let cfg = EngineConfig::compile(&Settings::default(), &device);
+    let cfg = EngineConfig::compile(&tap_settings(), &device);
     let mut pipeline = DevicePipeline::new(device, cfg);
     let mut frames: Vec<Frame> = Vec::new();
     let mut events = Vec::new();
@@ -123,7 +130,7 @@ fn agent_order(reports: &[RawReport]) -> Vec<GestureEvent> {
 fn replay_orders_deadlines_like_the_agent() {
     let reports = twelve_report_recording();
     assert_eq!(
-        summary(&run(reports.clone(), &Settings::default())),
+        summary(&run(reports.clone(), &tap_settings())),
         summary(&agent_order(&reports)),
     );
 }

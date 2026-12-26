@@ -6,8 +6,7 @@
 //! and a task XML (creating or deleting it needs elevation). **VERIFY** on hardware; the
 //! `ITaskService` COM route of the reference can replace `schtasks` later.
 //!
-//! An entry that starts a different executable reports `Off`, so the agent registers the
-//! current path again (a moved portable exe keeps starting).
+//! Which entries to keep is decided, and verified, by the portable `crate::startup`.
 
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -15,6 +14,7 @@ use std::process::Command;
 
 use super::registry;
 use super::token::user_sid;
+use crate::startup::{self, StartupEntries, TaskState};
 use crate::{Autostart, AutostartMode, Error, Result};
 
 /// The per-user Run key.
@@ -131,13 +131,26 @@ fn schtasks_ok(args: &[&str]) -> Result<()> {
     }
 }
 
-/// The executable the logon task starts, or `None` when there is no task.
-fn task_exe() -> Option<String> {
-    let out = schtasks(&["/Query", "/TN", TASK_NAME, "/XML"]).ok()?;
-    if !out.status.success() {
-        return None;
+/// `HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND)` and `(ERROR_PATH_NOT_FOUND)`: the exit codes of
+/// `schtasks /Query /HRESULT` when the task, or its folder, does not exist.
+const NOT_FOUND: [i32; 2] = [0x8007_0002_u32 as i32, 0x8007_0003_u32 as i32];
+
+/// What a finished `schtasks /Query /XML /HRESULT` says about the task. The text of the errors
+/// is localized, so only the exit code tells "no such task" from "not allowed to look".
+fn task_state(code: Option<i32>, stdout: &str, stderr: &str, exe: &Path) -> TaskState {
+    match code {
+        Some(0) => match task_command(stdout) {
+            Some(command) => TaskState::Present {
+                ours: same_path(&command, exe),
+            },
+            None => TaskState::Unknown("the logon task's definition cannot be read".into()),
+        },
+        Some(c) if NOT_FOUND.contains(&c) => TaskState::Absent,
+        _ => TaskState::Unknown(format!(
+            "the logon task cannot be queried: {}",
+            stderr.trim()
+        )),
     }
-    task_command(&decode(&out.stdout))
 }
 
 fn current_exe() -> Result<PathBuf> {
@@ -163,13 +176,6 @@ fn create_task(exe: &Path) -> Result<()> {
     let result = schtasks_ok(&["/Create", "/TN", TASK_NAME, "/XML", &path, "/F"]);
     let _ = std::fs::remove_file(&file);
     result
-}
-
-fn delete_task() -> Result<()> {
-    if task_exe().is_none() {
-        return Ok(());
-    }
-    schtasks_ok(&["/Delete", "/TN", TASK_NAME, "/F"])
 }
 
 /// Starts the logon task now (the elevated agent, without a UAC prompt).
@@ -218,44 +224,60 @@ impl WindowsAutostart {
     }
 }
 
+/// The entries for one executable.
+struct Entries {
+    exe: PathBuf,
+}
+
+impl StartupEntries for Entries {
+    fn task(&self) -> TaskState {
+        match schtasks(&["/Query", "/TN", TASK_NAME, "/XML", "/HRESULT"]) {
+            Ok(out) => task_state(
+                out.status.code(),
+                &decode(&out.stdout),
+                &decode(&out.stderr),
+                &self.exe,
+            ),
+            Err(e) => TaskState::Unknown(e.to_string()),
+        }
+    }
+
+    fn create_task(&mut self) -> Result<()> {
+        create_task(&self.exe)
+    }
+
+    fn delete_task(&mut self) -> Result<()> {
+        schtasks_ok(&["/Delete", "/TN", TASK_NAME, "/F"])
+    }
+
+    fn run_value(&self) -> Result<Option<bool>> {
+        Ok(registry::read_string(RUN_KEY, RUN_VALUE)?
+            .map(|run| command_exe(&run).is_some_and(|p| same_path(p, &self.exe))))
+    }
+
+    fn write_run(&mut self) -> Result<()> {
+        registry::write_string(RUN_KEY, RUN_VALUE, &run_command(&self.exe))
+    }
+
+    fn delete_run(&mut self) -> Result<()> {
+        registry::delete_value(RUN_KEY, RUN_VALUE)
+    }
+}
+
 impl Autostart for WindowsAutostart {
     fn mode(&self) -> Result<AutostartMode> {
-        let exe = current_exe()?;
-        if task_exe().is_some_and(|t| same_path(&t, &exe)) {
-            return Ok(AutostartMode::Elevated);
-        }
-        let run = registry::read_string(RUN_KEY, RUN_VALUE)?;
-        if run
-            .as_deref()
-            .and_then(command_exe)
-            .is_some_and(|p| same_path(p, &exe))
-        {
-            return Ok(AutostartMode::User);
-        }
-        Ok(AutostartMode::Off)
+        startup::mode(&Entries {
+            exe: current_exe()?,
+        })
     }
 
     fn set_mode(&mut self, mode: AutostartMode) -> Result<()> {
-        let exe = current_exe()?;
-        match mode {
-            AutostartMode::Off => {
-                registry::delete_value(RUN_KEY, RUN_VALUE)?;
-                delete_task()
-            }
-            AutostartMode::User => {
-                registry::write_string(RUN_KEY, RUN_VALUE, &run_command(&exe))?;
-                // Deleting the task needs elevation; the Run value already starts the agent,
-                // and the task only starts it again (IgnoreNew), so a leftover is logged only.
-                if let Err(e) = delete_task() {
-                    log::warn!("the elevated logon task stays (needs administrator rights): {e}");
-                }
-                Ok(())
-            }
-            AutostartMode::Elevated => {
-                create_task(&exe)?;
-                registry::delete_value(RUN_KEY, RUN_VALUE)
-            }
-        }
+        startup::set_mode(
+            &mut Entries {
+                exe: current_exe()?,
+            },
+            mode,
+        )
     }
 }
 
@@ -287,6 +309,29 @@ mod tests {
             task_command(&xml).as_deref(),
             Some(r"C:\Tools & More\macpadify.exe")
         );
+    }
+
+    /// MP-09: an error is never read as "no task".
+    #[test]
+    fn only_the_not_found_codes_mean_there_is_no_task() {
+        let exe = Path::new(r"C:\a.exe");
+        let xml = task_xml("S-1-5-21-1", exe);
+        let ours = TaskState::Present { ours: true };
+        assert_eq!(task_state(Some(0), &xml, "", exe), ours);
+        let moved = task_state(Some(0), &xml, "", Path::new(r"D:\a.exe"));
+        assert_eq!(moved, TaskState::Present { ours: false });
+        for code in NOT_FOUND {
+            assert_eq!(task_state(Some(code), "", "", exe), TaskState::Absent);
+        }
+        for (code, out) in [
+            (Some(0x8007_0005_u32 as i32), ""),
+            (Some(1), ""),
+            (None, ""),
+            (Some(0), "<Task/>"),
+        ] {
+            let state = task_state(code, out, "denied", exe);
+            assert!(matches!(state, TaskState::Unknown(_)), "{code:?}");
+        }
     }
 
     #[test]

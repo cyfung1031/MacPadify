@@ -5,6 +5,7 @@
 
 mod activate;
 mod app;
+mod elevate;
 mod engine_thread;
 mod ipc_server;
 mod msg;
@@ -33,6 +34,9 @@ pub struct AgentOptions {
 /// Run the agent until Quit / sign-out. Returns the process exit code.
 pub fn run(opts: AgentOptions, paths: Paths) -> i32 {
     mp_platform::perf::init_process();
+    if opts.mock.force_mock {
+        mp_platform::ipc::use_mock_endpoint();
+    }
     log::info!(
         "MacPadify {} data folder {} (portable: {})",
         env!("CARGO_PKG_VERSION"),
@@ -62,7 +66,8 @@ pub fn run(opts: AgentOptions, paths: Paths) -> i32 {
             return 1;
         }
     }
-    match app::App::start(platform, paths) {
+    let recovery = recovery_paths(&paths, opts.mock.force_mock || ALWAYS_MOCK);
+    match app::App::start(platform, paths, &recovery) {
         Ok((mut app, rx)) => {
             if opts.open_settings {
                 app.open_settings();
@@ -75,6 +80,20 @@ pub fn run(opts: AgentOptions, paths: Paths) -> i32 {
             1
         }
     }
+}
+
+/// Without Windows there is only the mock platform, with or without `--mock`.
+const ALWAYS_MOCK: bool = cfg!(not(windows));
+
+/// Where the original Windows settings are saved. A mock run changes and restores a touchpad that
+/// exists only in memory, so it gets a folder of its own: in the shared one it would delete the
+/// real originals after "restoring" them, or leave invented ones for the next real run.
+fn recovery_paths(paths: &Paths, mock: bool) -> Paths {
+    let mut recovery = paths.clone();
+    if mock {
+        recovery.root.push("mock");
+    }
+    recovery
 }
 
 /// Claim the agent role, retrying for up to `wait` while another instance holds it.
@@ -98,7 +117,7 @@ pub fn restore_windows(paths: &Paths) -> i32 {
     let Some(mut platform) = take_over() else {
         return 1;
     };
-    let mut originals = system::Originals::load(paths);
+    let mut originals = system::Originals::load(&recovery_paths(paths, ALWAYS_MOCK));
     match originals.restore(platform.system_touchpad.as_mut()) {
         Ok(()) => 0,
         Err(e) => {
@@ -116,7 +135,7 @@ pub fn uninstall(paths: &Paths) -> i32 {
     };
     // Autostart goes even when the restore fails, so the agent does not re-apply its settings
     // at the next sign-in. A kept originals file stays for `--restore-windows`.
-    let mut originals = system::Originals::load(paths);
+    let mut originals = system::Originals::load(&recovery_paths(paths, ALWAYS_MOCK));
     let restored = originals.restore(platform.system_touchpad.as_mut());
     let hint = originals.restore_retry_hint();
     let autostart = platform.autostart.set_mode(AutostartMode::Off);
@@ -152,31 +171,17 @@ fn restore_failure_message(e: &mp_platform::Error, hint: Option<&str>) -> String
     }
 }
 
-/// `macpadify --apply-elevation=on|off`, started elevated through UAC by the agent.
-/// Stops the running agent, switches autostart between the elevated logon task and the `Run`
-/// value, and starts the agent again in the new mode. Exit code 0 on success.
-pub fn apply_elevation(on: bool) -> i32 {
-    let Some(mut platform) = take_over() else {
-        return 1;
-    };
-    let mode = if on {
-        AutostartMode::Elevated
-    } else {
-        AutostartMode::User
-    };
-    let applied = platform.autostart.set_mode(mode);
-    if let Err(e) = &applied {
-        log::error!("switching autostart to {mode:?} failed: {e}");
+/// `macpadify --apply-elevation=on|off`, started elevated through UAC by the agent. Restarts the
+/// agent in the other mode (`elevate.rs`). Exit code 0 on success.
+pub fn apply_elevation(on: bool, paths: &Paths) -> i32 {
+    let store = mp_config::SettingsStore::new(paths.settings());
+    match elevate::switch(&mut elevate::RealHost::default(), &store, on) {
+        Ok(()) => 0,
+        Err(e) => {
+            log::error!("switching the administrator mode failed: {e}");
+            1
+        }
     }
-    // Release the agent mutex before the new agent starts. When the switch failed, the agent
-    // still starts again (in the old mode), so the user is never left without one.
-    drop(platform);
-    let elevated = on && applied.is_ok();
-    if let Err(e) = mp_platform::launch_agent(elevated) {
-        log::error!("starting the agent again failed: {e}");
-        return 1;
-    }
-    i32::from(applied.is_err())
 }
 
 /// Ask a running agent to quit and wait until this process can claim the agent role.
@@ -237,7 +242,13 @@ fn launcher_hello() -> UiToAgent {
 pub fn launch_settings_ui() {
     match std::env::current_exe() {
         Ok(exe) => {
-            if let Err(e) = std::process::Command::new(&exe).arg("--settings").spawn() {
+            let mut command = std::process::Command::new(&exe);
+            command.arg("--settings");
+            if mp_platform::ipc::is_mock() {
+                // The window of a mock agent must find that agent, not the real one.
+                command.env(mp_platform::ipc::MOCK_ENV, "1");
+            }
+            if let Err(e) = command.spawn() {
                 log::error!("cannot start {} --settings: {e}", exe.display());
             }
         }
@@ -286,6 +297,30 @@ mod tests {
         let policy = suppress_policy(&s);
         assert!(!policy.pointer_motion && !policy.wheel);
         assert_eq!(policy, SuppressPolicy::default());
+    }
+
+    /// MP-01: a whole mock run on a data folder with a real recovery file leaves the file alone.
+    #[test]
+    fn a_mock_run_leaves_the_real_recovery_file_alone() {
+        let paths = system::scratch_paths("mock-run");
+        std::fs::create_dir_all(&paths.root).unwrap();
+        let real = "version = 3\nabsent = [\"three_finger_slide_enabled\"]\n[registry]\n\
+                    tap_enabled = 0\n[live]\n[unknown]\n";
+        std::fs::write(paths.windows_originals(), real).unwrap();
+
+        let recovery = recovery_paths(&paths, true);
+        assert_ne!(recovery.windows_originals(), paths.windows_originals());
+        assert_eq!(recovery_paths(&paths, false), paths);
+        let mut originals = system::Originals::load(&recovery);
+        let mut touchpad = MemorySystemTouchpad::default();
+        let plan = SystemPlan::from_settings(&Settings::default());
+        originals.apply_plan(&mut touchpad, &plan, true).unwrap();
+        assert!(recovery.windows_originals().exists());
+        originals.restore(&mut touchpad).unwrap();
+
+        assert!(!recovery.windows_originals().exists());
+        let after = std::fs::read_to_string(paths.windows_originals()).unwrap();
+        assert_eq!(after, real, "byte for byte");
     }
 
     #[test]

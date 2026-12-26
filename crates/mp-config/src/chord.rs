@@ -37,6 +37,33 @@ fn is_modifier(vk: VirtualKey) -> bool {
     matches!(vk.0, 0x10 | 0x11 | 0x12 | 0x5B)
 }
 
+/// A global hotkey: modifiers and one other key, as `RegisterHotKey` takes them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Hotkey {
+    /// `MOD_ALT` 1, `MOD_CONTROL` 2, `MOD_SHIFT` 4, `MOD_WIN` 8.
+    pub modifiers: u32,
+    /// The virtual key.
+    pub key: u32,
+}
+
+/// The hotkey `strokes` press, or `None` unless exactly one pressed key is not a modifier.
+/// Left and right variants of a modifier count as that modifier.
+pub fn hotkey(strokes: &[KeyStroke]) -> Option<Hotkey> {
+    let mut modifiers = 0;
+    let mut key = None;
+    for s in strokes.iter().filter(|s| s.down) {
+        match s.vk.0 {
+            0x12 | 0xA4 | 0xA5 => modifiers |= 1,
+            0x11 | 0xA2 | 0xA3 => modifiers |= 2,
+            0x10 | 0xA0 | 0xA1 => modifiers |= 4,
+            0x5B | 0x5C => modifiers |= 8,
+            vk if key.is_none() => key = Some(u32::from(vk)),
+            _ => return None,
+        }
+    }
+    key.map(|key| Hotkey { modifiers, key })
+}
+
 /// Windows VK codes for the names the shortcut recorder produces. Case-insensitive, trims whitespace.
 pub fn vk_from_name(name: &str) -> Option<VirtualKey> {
     let n = name.trim().to_ascii_lowercase();

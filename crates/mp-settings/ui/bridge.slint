@@ -46,6 +46,12 @@ export global Bridge {
     in property <bool> paused;
     in property <bool> elevated;
     in property <string> status-text;
+    // A note about the settings file as a whole, shown above every pane until it is resolved.
+    in property <string> banner;
+    // The settings file exists but could not be used: nothing can be edited, only retried or reset.
+    in property <bool> held;
+    // "Work with administrator apps" was switched and the agent has not answered yet.
+    in property <bool> admin-pending;
     in property <[string]> devices;
     in-out property <int> device-index;
     // Settings of the touchpad picked in `device-index` (SETTINGS_SPEC.md §7). Rust writes them
@@ -107,6 +113,8 @@ export global Bridge {
     in-out property <int> scroll-engine;
     /// Whether the MacPadify scroll engine works (`ENGINE_SCROLL_READY`).
     in property <bool> scroll-engine-ready;
+    /// Whether the engine recognizes pinches (`ENGINE_PINCH_READY`).
+    in property <bool> pinch-ready;
     /// Whether the engine recognizes rotation (`ENGINE_ROTATE_READY`).
     in property <bool> rotate-ready;
     /// Whether the engine recognizes thumb pinches (`ENGINE_THUMB_PINCH_READY`): Launchpad and
@@ -170,6 +178,9 @@ export global Bridge {
 
     // ── callbacks into Rust ──
     callback edited();                          // any settings property changed
+    callback set-admin-mode(bool);              // restarts the agent; not part of an edit
+    callback retry-settings();
+    callback reset-settings();
     callback set-binding(string, int);          // key, action index
     callback set-device(int);
     callback open-sandbox(bool);
@@ -179,4 +190,6 @@ export global Bridge {
     callback record(bool);
     /// A recording is in progress (from the agent's status).
     in property <bool> recording;
+    /// The touchpad being recorded, which may not be the one picked now.
+    in property <string> recording-device;
 }

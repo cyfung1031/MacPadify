@@ -366,7 +366,10 @@ mod tests {
             UiToAgent::Record {
                 enabled: true,
                 note: "two fingers, \"quoted\"\nnewline ✓".into(),
+                device: Some(mp_core::DeviceId(7)),
             },
+            UiToAgent::RetrySettings,
+            UiToAgent::ResetSettings,
             UiToAgent::OpenLogsFolder,
             UiToAgent::OpenSettings,
             UiToAgent::Quit,
@@ -396,7 +399,10 @@ mod tests {
                 elevated: false,
                 hook_active: true,
                 version: "0.1.0".into(),
-                recording: false,
+                recording: true,
+                recording_device: Some("Desk pad".into()),
+                touchpad_unavailable: true,
+                settings_held: true,
             },
             capabilities: Capabilities {
                 haptics: true,
@@ -435,6 +441,9 @@ mod tests {
             },
             AgentToUi::RecordingSaved {
                 path: "C:\\logs\\run.mprec".into(),
+                reports: 12,
+                dropped: 3,
+                disconnected: true,
             },
             AgentToUi::Error {
                 message_id: "err-protocol-mismatch".into(),
@@ -996,6 +1005,8 @@ mod tests {
             ("set_paused", "SetPaused"),
             ("set_work_with_admin_apps", "SetWorkWithAdminApps"),
             ("record", "Record"),
+            ("retry_settings", "RetrySettings"),
+            ("reset_settings", "ResetSettings"),
             ("open_logs_folder", "OpenLogsFolder"),
             ("open_settings", "OpenSettings"),
             ("quit", "Quit"),
@@ -1034,6 +1045,32 @@ mod tests {
         for (msg, tag) in msgs.iter().zip(expected) {
             assert_eq!(serde_json::to_value(msg).unwrap()["type"], json!(tag));
         }
+    }
+
+    /// The fields added within protocol 2 are optional, so peers of either age understand each
+    /// other (and `--uninstall` of a new build can still stop an older agent).
+    #[test]
+    fn fields_added_to_protocol_2_default_when_missing() {
+        let record: UiToAgent =
+            serde_json::from_slice(br#"{"type":"record","enabled":true,"note":""}"#).unwrap();
+        assert!(matches!(record, UiToAgent::Record { device: None, .. }));
+        let saved: AgentToUi =
+            serde_json::from_slice(br#"{"type":"recording_saved","path":"p"}"#).unwrap();
+        assert_eq!(
+            saved,
+            AgentToUi::RecordingSaved {
+                path: "p".into(),
+                reports: 0,
+                dropped: 0,
+                disconnected: false,
+            }
+        );
+        let status = json!({
+            "paused": false, "touchpad_present": true, "elevated": false,
+            "hook_active": false, "version": "0.1.0",
+        });
+        let status: AgentStatus = serde_json::from_value(status).unwrap();
+        assert!(!status.settings_held && !status.touchpad_unavailable);
     }
 
     #[test]

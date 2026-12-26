@@ -1,6 +1,6 @@
 // General — SETTINGS_SPEC.md §1, §7 and diagnostics.
 import { Bridge } from "../bridge.slint";
-import { Button, LineEdit, ScrollView, VerticalBox } from "std-widgets.slint";
+import { Button, LineEdit, ScrollView, Switch, VerticalBox } from "std-widgets.slint";
 import { Row, Disclosure, Heading } from "../components/row.slint";
 import { Toggle, Choice, TickSlider } from "common.slint";
 
@@ -14,9 +14,17 @@ export component GeneralPane inherits ScrollView {
         }
         Row {
             title: "Work with administrator apps";
-            subtitle: "Needs one administrator approval";
+            subtitle: Bridge.admin-pending
+                ? "Restarting MacPadify…"
+                : "Needs one administrator approval. MacPadify restarts";
             key: "general.work_with_admin_apps";
-            Toggle { accessible-label: "Work with administrator apps"; checked <=> Bridge.work-with-admin-apps; }
+            // Not a Toggle: the agent restarts into the other mode, so this is not an ordinary edit.
+            Switch {
+                accessible-label: "Work with administrator apps";
+                enabled: Bridge.loaded && !Bridge.admin-pending;
+                checked <=> Bridge.work-with-admin-apps;
+                toggled => { Bridge.set-admin-mode(self.checked); }
+            }
         }
         Row {
             title: "Manage Windows gestures";
@@ -123,8 +131,8 @@ export component GeneralPane inherits ScrollView {
             Row {
                 title: "Record a gesture";
                 subtitle: Bridge.recording
-                    ? "Recording the touchpad. Do the gesture, then stop (at most 5 minutes)"
-                    : "Saves a .mprec file of raw touchpad input for bug reports";
+                    ? "Recording " + Bridge.recording-device + ". Do the gesture, then stop (at most 5 minutes)"
+                    : "Saves a .mprec file of raw input from the touchpad picked at the top, for bug reports";
                 Button {
                     text: Bridge.recording ? "Stop and save" : "Record";
                     enabled: Bridge.loaded;

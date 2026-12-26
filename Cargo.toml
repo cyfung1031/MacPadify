@@ -45,6 +45,7 @@ mp-ipc = { path = "crates/mp-ipc" }
 mp-platform = { path = "crates/mp-platform" }
 mp-agent = { path = "crates/mp-agent" }
 mp-settings = { path = "crates/mp-settings" }
+mp-replay = { path = "crates/mp-replay" }
 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -78,3 +79,7 @@ opt-level = 3
 opt-level = 3
 [profile.release.package.i-slint-renderer-software]
 opt-level = 3
+# The settings window's code is mostly generated glue that runs once or per click: smallest code.
+# Drawing (the renderer above) and text layout keep their level.
+[profile.release.package.mp-settings]
+opt-level = "z"

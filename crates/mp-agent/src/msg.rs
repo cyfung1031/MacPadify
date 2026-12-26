@@ -8,6 +8,8 @@ use mp_core::{DeviceInfo, Frame};
 use mp_ipc::{AgentToUi, GestureLogEntry, UiToAgent};
 use mp_platform::TrayCommand;
 
+use crate::ipc_server::Closer;
+
 pub type ClientId = u64;
 
 /// Everything the main thread reacts to.
@@ -17,6 +19,8 @@ pub enum AgentMsg {
     ClientConnected {
         client: ClientId,
         tx: Sender<AgentToUi>,
+        /// Cuts the connection when the client has to be evicted.
+        closer: Closer,
     },
     ClientGone {
         client: ClientId,
@@ -27,6 +31,8 @@ pub enum AgentMsg {
     },
     Tray(TrayCommand),
     Devices(Vec<DeviceInfo>),
+    /// A possible touchpad is connected but cannot be read (it is retried).
+    DeviceUnavailable,
     Frame(Frame),
     Gesture(GestureLogEntry),
     EnginePanicked(String),

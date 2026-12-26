@@ -15,7 +15,6 @@
 //!   `mp_core::MAX_CONTACTS` are ignored, logged once per device.
 //! - X/Y are read as unsigned values: precision touchpads use non-negative logical ranges.
 
-use std::collections::HashMap;
 use std::ffi::c_void;
 use std::mem::{offset_of, size_of};
 
@@ -49,6 +48,7 @@ use super::hid_usages::{
 use super::token::os_error;
 use super::window_thread::{create_window, pump, quit_on_destroy, WindowThread};
 use crate::hid::{layout, ButtonCap, Layout, SlotCounter, ValueCap};
+use crate::probe::{DeviceTable, Probe, Seen};
 use crate::{InputEvent, InputHandle, InputSource, Result};
 
 /// `GetRawInputData` / `GetRawInputDeviceInfoW` / `GetRawInputDeviceList` error value.
@@ -73,16 +73,29 @@ impl HidLayout {
         PHIDP_PREPARSED_DATA(self.preparsed.as_ptr() as isize)
     }
 
-    /// Queries a Raw Input device. `None` when it is not a precision touchpad in PTP mode, or
-    /// it went away while being queried.
-    pub fn query(device_handle: isize) -> Option<HidLayout> {
+    /// Queries a Raw Input device: a precision touchpad in PTP mode, certainly something else,
+    /// or a query that failed (the device may be starting up or going away).
+    pub fn query(device_handle: isize) -> Probe<HidLayout> {
         let handle = HANDLE(device_handle as *mut c_void);
-        let (vendor_id, product_id) = touchpad_ids(handle)?;
-        let path = device_name(handle).unwrap_or_default();
-        let preparsed = preparsed_data(handle)?;
+        let (vendor_id, product_id) = match touchpad_ids(handle) {
+            Probe::Touchpad(ids) => ids,
+            Probe::NotATouchpad => return Probe::NotATouchpad,
+            Probe::Failed(why) => return Probe::Failed(why),
+        };
+        // The path is part of the settings key, so a pad is not announced without it.
+        let Some(path) = device_name(handle) else {
+            return Probe::Failed("the device name could not be read");
+        };
+        let Some(preparsed) = preparsed_data(handle) else {
+            return Probe::Failed("the HID preparsed data could not be read");
+        };
         let pp = PHIDP_PREPARSED_DATA(preparsed.as_ptr() as isize);
-        let (values, buttons) = capabilities(pp)?;
-        let layout = layout(&values, &buttons)?;
+        let Some((values, buttons)) = capabilities(pp) else {
+            return Probe::Failed("the HID capabilities could not be read");
+        };
+        let Some(layout) = layout(&values, &buttons) else {
+            return Probe::NotATouchpad;
+        };
         if layout.dropped_fingers > 0 {
             log::warn!(
                 "touchpad {vendor_id:04x}:{product_id:04x}: ignoring {} finger collections beyond {}",
@@ -114,7 +127,7 @@ impl HidLayout {
             reports_contact_size: layout.reports_contact_size,
             has_button: layout.button_link.is_some(),
         };
-        Some(HidLayout {
+        Probe::Touchpad(HidLayout {
             info,
             layout,
             preparsed,
@@ -225,7 +238,7 @@ fn pressed<'a>(
 }
 
 /// Vendor and product id when the device is a precision touchpad collection.
-fn touchpad_ids(handle: HANDLE) -> Option<(u16, u16)> {
+fn touchpad_ids(handle: HANDLE) -> Probe<(u16, u16)> {
     let mut info = RID_DEVICE_INFO {
         cbSize: size_of::<RID_DEVICE_INFO>() as u32,
         ..Default::default()
@@ -240,13 +253,19 @@ fn touchpad_ids(handle: HANDLE) -> Option<(u16, u16)> {
             &mut size,
         )
     };
-    if got == FAILED || info.dwType != RIM_TYPEHID {
-        return None;
+    if got == FAILED {
+        return Probe::Failed("the device information could not be read");
+    }
+    if info.dwType != RIM_TYPEHID {
+        return Probe::NotATouchpad;
     }
     // SAFETY: dwType is RIM_TYPEHID, so the `hid` member is the one written.
     let hid = unsafe { info.Anonymous.hid };
-    (hid.usUsagePage == PAGE_DIGITIZER && hid.usUsage == USAGE_TOUCHPAD)
-        .then_some((hid.dwVendorId as u16, hid.dwProductId as u16))
+    if hid.usUsagePage == PAGE_DIGITIZER && hid.usUsage == USAGE_TOUCHPAD {
+        Probe::Touchpad((hid.dwVendorId as u16, hid.dwProductId as u16))
+    } else {
+        Probe::NotATouchpad
+    }
 }
 
 /// The device interface path (`\\?\HID#…`), the stable part of the settings key.
@@ -407,9 +426,8 @@ fn product_string(path: &str) -> Option<String> {
 /// State of the input thread.
 struct Reader {
     sink: Sender<InputEvent>,
-    /// Every Raw Input HID device seen; `None` for those that are not touchpads, so they are
-    /// not queried again for each report.
-    devices: HashMap<isize, Option<HidLayout>>,
+    /// Every Raw Input HID device seen.
+    devices: DeviceTable<HidLayout>,
     /// `GetRawInputData` buffer, reused (u64 for RAWINPUT alignment).
     buf: Vec<u64>,
     usages: [u16; MAX_USAGES],
@@ -421,30 +439,33 @@ impl Reader {
         self.sink.send(event).is_ok()
     }
 
-    /// Learns about `handle` if it is new; `false` once the engine side is gone.
-    fn add_device(&mut self, handle: isize) -> bool {
-        if self.devices.contains_key(&handle) {
-            return true;
-        }
-        let device = HidLayout::query(handle);
-        let added = device.as_ref().map(|d| d.info.clone());
-        self.devices.insert(handle, device);
-        match added {
-            Some(info) => {
+    /// Learns about `handle` if it is new or a failed query is due again; `announced` when
+    /// Windows just reported its arrival. `false` once the engine side is gone.
+    fn add_device(&mut self, handle: isize, announced: bool) -> bool {
+        let query = || HidLayout::query(handle);
+        match self.devices.see(handle, crate::now(), announced, query) {
+            Seen::Known => true,
+            Seen::Added => {
+                let Some(info) = self.devices.get_mut(handle).map(|d| d.info.clone()) else {
+                    return true;
+                };
                 log::info!("touchpad added: {} ({})", info.display_name, info.key.0);
                 self.send(InputEvent::DeviceAdded(info))
             }
-            None => true,
+            Seen::Unavailable(why) => {
+                log::warn!("a possible touchpad cannot be read yet, trying again: {why}");
+                self.send(InputEvent::DeviceUnavailable(why))
+            }
         }
     }
 
     fn remove_device(&mut self, handle: isize) -> bool {
-        match self.devices.remove(&handle) {
-            Some(Some(d)) => {
+        match self.devices.remove(handle) {
+            Some(d) => {
                 log::info!("touchpad removed: {}", d.info.display_name);
                 self.send(InputEvent::DeviceRemoved(d.info.id))
             }
-            _ => true,
+            None => true,
         }
     }
 
@@ -465,7 +486,7 @@ impl Reader {
         list.truncate(got as usize);
         list.iter()
             .filter(|d| d.dwType == RIM_TYPEHID)
-            .all(|d| self.add_device(d.hDevice.0 as isize))
+            .all(|d| self.add_device(d.hDevice.0 as isize, true))
     }
 
     /// One `WM_INPUT`; `false` once the engine side is gone.
@@ -502,10 +523,10 @@ impl Reader {
         let handle = raw.header.hDevice.0 as isize;
         // SAFETY: dwType is RIM_TYPEHID, so `hid` is the member written.
         let (report_len, count) = unsafe { (raw.data.hid.dwSizeHid, raw.data.hid.dwCount) };
-        if !self.add_device(handle) {
+        if !self.add_device(handle, false) {
             return false;
         }
-        let Some(Some(device)) = self.devices.get_mut(&handle) else {
+        let Some(device) = self.devices.get_mut(handle) else {
             return true;
         };
         let offset = offset_of!(RAWINPUT, data) + offset_of!(RAWHID, bRawData);
@@ -576,7 +597,7 @@ impl InputSource for RawInputSource {
             ready.ok(hwnd);
             let mut reader = Reader {
                 sink,
-                devices: HashMap::new(),
+                devices: DeviceTable::default(),
                 buf: Vec::with_capacity(64),
                 usages: [0; MAX_USAGES],
             };
@@ -584,7 +605,7 @@ impl InputSource for RawInputSource {
                 pump(|msg| match msg.message {
                     WM_INPUT => reader.on_input(HRAWINPUT(msg.lParam.0 as *mut c_void)),
                     WM_INPUT_DEVICE_CHANGE => match msg.wParam.0 as u32 {
-                        GIDC_ARRIVAL => reader.add_device(msg.lParam.0),
+                        GIDC_ARRIVAL => reader.add_device(msg.lParam.0, true),
                         GIDC_REMOVAL => reader.remove_device(msg.lParam.0),
                         _ => true,
                     },

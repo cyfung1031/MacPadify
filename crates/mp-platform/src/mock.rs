@@ -205,14 +205,21 @@ pub struct TouchpadState {
     /// How many upcoming removes fail.
     #[cfg(feature = "test-support")]
     pub fail_removes: u32,
+    /// The settings SPI holds (every key but the three- and four-finger ones); `None` while SPI is
+    /// unavailable. `values` is then the registry. By default everything is in `values`.
+    #[cfg(feature = "test-support")]
+    pub live: Option<BTreeMap<SystemTouchpadKey, u32>>,
+    /// The next apply writes this many keys, then fails.
+    #[cfg(feature = "test-support")]
+    pub fail_after_keys: Option<usize>,
 }
 
 /// One call on the touchpad mock, for tests that check the order of writes.
 #[cfg(feature = "test-support")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TouchpadCall {
-    /// A read of one key.
-    Read(SystemTouchpadKey),
+    /// A read of these keys.
+    Read(Vec<SystemTouchpadKey>),
     /// An apply that set these keys.
     Apply(Vec<SystemTouchpadKey>),
     /// A remove that restored these keys.
@@ -249,23 +256,55 @@ impl SystemTouchpad for MemorySystemTouchpad {
             live_apply: true,
         })
     }
-    fn read(&self, key: SystemTouchpadKey) -> Result<Option<u32>> {
+    fn read(&self, keys: &[SystemTouchpadKey]) -> Result<BTreeMap<SystemTouchpadKey, Reading>> {
         #[cfg_attr(not(feature = "test-support"), allow(unused_mut))]
         let mut s = self.0.lock().expect("touchpad mock lock");
         #[cfg(feature = "test-support")]
         {
-            s.calls.push(TouchpadCall::Read(key));
+            s.calls.push(TouchpadCall::Read(keys.to_vec()));
             take_failure(&mut s.fail_reads, "read touchpad")?;
         }
-        Ok(s.values.get(&key).copied())
+        Ok(keys
+            .iter()
+            .map(|key| {
+                #[cfg(feature = "test-support")]
+                if let Some(v) = s.live.as_ref().and_then(|l| l.get(key)) {
+                    let reading = Reading {
+                        backend: TouchpadBackend::Live,
+                        value: Some(*v),
+                    };
+                    return (*key, reading);
+                }
+                let reading = Reading {
+                    backend: TouchpadBackend::Registry,
+                    value: s.values.get(key).copied(),
+                };
+                (*key, reading)
+            })
+            .collect())
     }
-    fn apply(&mut self, plan: &SystemPlan) -> Result<Vec<SystemTouchpadKey>> {
+    #[cfg_attr(not(feature = "test-support"), allow(unused_variables))]
+    fn apply(
+        &mut self,
+        backend: TouchpadBackend,
+        plan: &SystemPlan,
+    ) -> Result<Vec<SystemTouchpadKey>> {
         let mut s = self.0.lock().expect("touchpad mock lock");
         #[cfg(feature = "test-support")]
         {
             s.calls
                 .push(TouchpadCall::Apply(plan.0.keys().copied().collect()));
             take_failure(&mut s.fail_applies, "apply touchpad")?;
+            if backend == TouchpadBackend::Live {
+                let live = s.live.as_mut().ok_or(Error::Unsupported("live settings"))?;
+                live.extend(plan.0.iter().map(|(k, v)| (*k, *v)));
+                return Ok(Vec::new());
+            }
+            if let Some(n) = s.fail_after_keys.take() {
+                s.values
+                    .extend(plan.0.iter().take(n).map(|(k, v)| (*k, *v)));
+                return take_failure(&mut 1, "apply touchpad").map(|()| Vec::new());
+            }
         }
         s.values.extend(plan.0.iter().map(|(k, v)| (*k, *v)));
         Ok(Vec::new())
@@ -358,8 +397,8 @@ impl Tray for LogTray {
         log::info!("[mock tray] visible={visible}");
         Ok(())
     }
-    fn set_paused(&mut self, paused: bool) -> Result<()> {
-        log::info!("[mock tray] paused={paused}");
+    fn set_state(&mut self, state: TrayState) -> Result<()> {
+        log::info!("[mock tray] {state:?}");
         Ok(())
     }
     fn set_tooltip(&mut self, text: &str) -> Result<()> {

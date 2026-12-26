@@ -2,6 +2,7 @@
 //! and touches no files, so every rule is covered by the tests below. Each error names the
 //! offending option and says what would have been accepted.
 
+use std::ffi::OsString;
 use std::fmt;
 use std::path::PathBuf;
 
@@ -61,6 +62,26 @@ pub struct Mock {
     pub enabled: bool,
     pub script: Option<PathBuf>,
     pub loop_script: bool,
+}
+
+/// The arguments that start the agent of `run` again after a crash: in the background, counting
+/// the restart. A mock run stays one; without `--mock` it would come back on the real touchpad.
+pub fn restart_args(run: &Run) -> Vec<OsString> {
+    let mut args: Vec<OsString> = vec![
+        "--background".into(),
+        format!("--restarts={}", run.restarts + 1).into(),
+    ];
+    if run.mock.enabled {
+        args.push("--mock".into());
+        if let Some(script) = &run.mock.script {
+            args.push("--script".into());
+            args.push(script.into());
+        }
+        if run.mock.loop_script {
+            args.push("--loop".into());
+        }
+    }
+    args
 }
 
 /// Why a command line was rejected. The message is shown to the user as is.
@@ -405,6 +426,27 @@ mod tests {
             message(&["--apply-elevation"]),
             "--apply-elevation needs a value, as in --apply-elevation=on"
         );
+    }
+
+    /// MP-01: a crashed mock run restarts as the same mock run, a real one as a real one.
+    #[test]
+    fn a_restart_keeps_the_mock_options() {
+        for args in [
+            vec!["--mock"],
+            vec!["--mock", "--script", "my dir/a=b.mprec", "--loop"],
+            vec!["--background", "--restarts=2"],
+        ] {
+            let before = run(&args);
+            let again: Vec<String> = restart_args(&before)
+                .into_iter()
+                .map(|a| a.into_string().unwrap())
+                .collect();
+            let again: Vec<&str> = again.iter().map(String::as_str).collect();
+            let after = run(&again);
+            assert_eq!(after.mock, before.mock, "{args:?}");
+            assert_eq!(after.restarts, before.restarts + 1);
+            assert!(!after.open_settings);
+        }
     }
 
     #[test]
