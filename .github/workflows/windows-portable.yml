@@ -54,6 +54,10 @@ jobs:
       - name: Build release executable
         run: cargo build --release --locked -p macpadify
 
+      - name: Check that no C runtime DLL is needed
+        shell: pwsh
+        run: .github/scripts/check-imports.ps1 target/release/macpadify.exe
+
       - name: Package portable zip
         shell: pwsh
         run: |
@@ -62,7 +66,10 @@ jobs:
           Copy-Item target/release/macpadify.exe $dist
           Copy-Item LICENSE $dist
           $zip = Join-Path $env:GITHUB_WORKSPACE "macpadify-windows-x64-portable.zip"
-          Compress-Archive -Path "$dist/*" -DestinationPath $zip -Force
+          # Deflate, so Explorer opens it; 7-Zip searches longer for matches than Compress-Archive.
+          Remove-Item $zip -ErrorAction SilentlyContinue
+          7z a -tzip -mm=Deflate -mx=9 -mfb=258 -mpass=15 $zip "$dist/*"
+          if ($LASTEXITCODE -ne 0) { throw "7z failed" }
           $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
           "$hash  macpadify-windows-x64-portable.zip" | Out-File -Encoding ascii "$env:GITHUB_WORKSPACE/macpadify-windows-x64-portable.zip.sha256"
           "### Portable build" | Out-File -Append $env:GITHUB_STEP_SUMMARY
