@@ -10,9 +10,10 @@
 //! - `ReleaseAll` is an obligation: it is attempted even when the events before it fail. When it
 //!   fails itself, every held button and key becomes a failed release, so the next batch starts
 //!   with all of them.
-//! - A physical button has one owner. While it is held, a press of the same physical button (a
-//!   click from a second touchpad during a drag) is absorbed together with its release, so it
-//!   cannot let go of the drag. Clicks of other buttons pass.
+//! - A held button has one owner. While a logical or a physical button is held, another press of
+//!   it (a click from a second touchpad during a drag) is absorbed together with its release, so
+//!   it cannot let go of the drag. That holds when the user swaps the buttons during the drag:
+//!   the press keeps the physical button it started with. Clicks of other buttons pass.
 
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
@@ -217,13 +218,18 @@ impl<R: RawInject> Injector<R> {
     fn queue_logical(&mut self, button: Button, down: bool, swapped: &mut Option<bool>) {
         let slot = logical_index(button);
         if down {
-            let swap = *swapped.get_or_insert_with(|| self.raw.buttons_swapped());
-            let b = Physical::from_logical(button, swap);
-            // Held, and not on its way up in this very batch: someone else's press.
-            if self.held.holds(b) && self.batch_up & b.bit() == 0 {
+            // The logical button is down already: its slot remembers what the outer release must
+            // let go of, whatever the buttons are swapped to by now.
+            let free = self.pressed_as[slot].is_none().then(|| {
+                let swap = *swapped.get_or_insert_with(|| self.raw.buttons_swapped());
+                Physical::from_logical(button, swap)
+            });
+            // So is the physical one, and not on its way up in this very batch.
+            let free = free.filter(|b| !self.held.holds(*b) || self.batch_up & b.bit() != 0);
+            let Some(b) = free else {
                 self.absorbed[slot] = self.absorbed[slot].saturating_add(1);
                 return;
-            }
+            };
             self.pressed_as[slot] = Some(b);
             self.queue_button(b, true);
         } else {
@@ -578,7 +584,7 @@ mod tests {
         assert_eq!(fake.take(), [up(Physical::Left)], "the retry released it");
         assert!(!held.holds(Physical::Left));
         assert!(
-            s.send(&[button(Button::Primary, true)]).is_err(),
+            s.send(&[button(Button::Middle, true)]).is_err(),
             "a dying process presses nothing more"
         );
         assert!(fake.take().is_empty());
@@ -606,6 +612,43 @@ mod tests {
                 up(Physical::Left)
             ]
         );
+    }
+
+    /// MP-14: the user swaps the buttons during a drag, then a second touchpad clicks the dragged
+    /// logical button, which now is the other physical one. The drag's release still goes to the
+    /// button the drag pressed, exactly once, also when it has to be sent twice.
+    #[test]
+    fn a_click_after_a_swap_cannot_take_over_the_drags_release() {
+        for (start_swapped, dragged) in [(false, Physical::Left), (true, Physical::Right)] {
+            for clicks in [1, 2] {
+                for failures in [0, 1] {
+                    let (mut s, fake, held) = sink();
+                    fake.0.lock().unwrap().swapped = start_swapped;
+                    s.send(&[button(Button::Primary, true)]).unwrap();
+                    fake.0.lock().unwrap().swapped = !start_swapped;
+                    for _ in 0..clicks {
+                        s.send(&[
+                            button(Button::Primary, true),
+                            button(Button::Primary, false),
+                        ])
+                        .unwrap();
+                    }
+                    assert_eq!(fake.take(), [down(dragged)], "no early release");
+                    assert!(held.holds(dragged));
+
+                    fake.fail(failures);
+                    let sent = s.send(&[button(Button::Primary, false)]);
+                    assert_eq!(sent.is_err(), failures == 1);
+                    s.send(&[]).unwrap();
+                    assert_eq!(fake.take(), [up(dragged)], "released once");
+                    assert_eq!(held.mask.load(Ordering::SeqCst), 0);
+
+                    // The next press follows the new setting.
+                    s.send(&[button(Button::Primary, true)]).unwrap();
+                    assert!(!held.holds(dragged));
+                }
+            }
+        }
     }
 
     #[test]

@@ -66,6 +66,11 @@ impl Paths {
         self.root.join("windows-originals.toml")
     }
 
+    /// The executables this installation has registered to start at sign-in (WINDOWS_INTEGRATION.md §6).
+    pub fn autostart_record(&self) -> PathBuf {
+        self.root.join("autostart.toml")
+    }
+
     /// The log folder.
     pub fn logs(&self) -> PathBuf {
         self.root.join("logs")

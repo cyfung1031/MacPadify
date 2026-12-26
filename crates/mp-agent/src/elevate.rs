@@ -2,30 +2,46 @@
 //!
 //! The helper runs elevated. It stops the agent, switches autostart, saves the setting, starts
 //! the agent again and checks that the new agent really has the wanted rights. The setting is
-//! saved only when autostart was switched, and everything is put back when a step fails, so the
-//! settings window (which shows what the running agent says) never claims a mode that is not real.
+//! saved only when autostart was switched. After a failure:
+//!
+//! - turning the mode on: the setting, the autostart entry and the rights the agent had before are
+//!   put back, whatever they were;
+//! - turning it off: once the change is saved it stays, and a normal start is tried again. The agent
+//!   is never started with administrator rights here, because the user asked to drop them.
+//!
+//! An agent that is started counts only once it answered and its rights were read. When none can be
+//! started, or its rights are not the wanted ones, the error says what the user can do; `main` shows
+//! it.
 //!
 //! With "Launch at login" off there is no logon task: the mode then holds for the agent
 //! started here. A later start by hand is a normal one, and the settings window says so.
 
 use std::time::{Duration, Instant};
 
-use mp_config::SettingsStore;
+use mp_config::{Paths, SettingsStore};
 use mp_ipc::{read_message, write_message, AgentToUi, Watchdog};
 use mp_platform::{AutostartMode, Platform};
 
+use crate::autostart::Registration;
+
 /// How long the new agent may take to start and answer.
 const START_WAIT: Duration = Duration::from_secs(15);
+/// How often a start without administrator rights is tried.
+const NORMAL_STARTS: u32 = 2;
 
 /// What the switch needs from the system.
 pub trait Host {
+    /// Whether the agent that runs now is elevated; `None` when none answers.
+    fn running_elevated(&mut self) -> Option<bool>;
     /// Asks the running agent to quit and takes its role, so the settings file has one writer.
     fn stop_agent(&mut self) -> Result<(), String>;
+    /// How MacPadify starts at sign-in now.
+    fn autostart(&mut self) -> Result<AutostartMode, String>;
     /// Makes `mode` the only way MacPadify starts at sign-in.
     fn set_autostart(&mut self, mode: AutostartMode) -> Result<(), String>;
     /// Gives the role back and starts an agent.
     fn start_agent(&mut self, elevated: bool) -> Result<(), String>;
-    /// Whether the agent that runs now is elevated; an error when none answers in time.
+    /// Whether the agent that was just started is elevated; an error when none answers in time.
     fn agent_is_elevated(&mut self) -> Result<bool, String>;
 }
 
@@ -37,69 +53,127 @@ fn autostart_for(launch_at_login: bool, admin: bool) -> AutostartMode {
     }
 }
 
-/// Switches to `on`. After an error the previous mode is in place and an agent was started again,
-/// unless the running one would not stop (then nothing changed).
+/// Switches to `on`. See the module docs for what is in place after an error.
 pub fn switch(host: &mut impl Host, store: &SettingsStore, on: bool) -> Result<(), String> {
+    let was_elevated = host.running_elevated().unwrap_or(false);
     host.stop_agent()?;
-    let before = store.load_checked().settings.general.work_with_admin_apps;
-    if let Err(e) = configure(host, store, on) {
-        undo(host, store, before);
-        host.start_agent(before)
-            .unwrap_or_else(|e| log::error!("starting the agent again failed: {e}"));
-        return Err(e);
-    }
-    let verified = host
-        .start_agent(on)
-        .and_then(|()| match host.agent_is_elevated()? {
-            now if now == on => Ok(()),
-            _ => Err(format!(
-                "the new agent runs {} administrator rights",
-                if on { "without" } else { "with" }
-            )),
-        });
-    let Err(e) = verified else {
-        return Ok(());
-    };
-    // Turning the mode off is safe to keep; a mode that was asked for but is not real is not.
-    if on {
-        match host.stop_agent() {
-            Ok(()) => {
-                undo(host, store, false);
-                host.start_agent(false)
-                    .unwrap_or_else(|e| log::error!("starting the agent again failed: {e}"));
-            }
-            Err(stop) => log::error!("the new agent did not stop: {stop}"),
-        }
-    }
-    Err(e)
-}
-
-fn undo(host: &mut impl Host, store: &SettingsStore, admin: bool) {
-    if let Err(e) = configure(host, store, admin) {
-        log::error!("putting the previous administrator mode back failed: {e}");
-    }
-}
-
-/// Autostart, then the setting. Settings that could not be read are never written over.
-fn configure(host: &mut impl Host, store: &SettingsStore, admin: bool) -> Result<(), String> {
     let loaded = store.load_checked();
     if !loaded.health.intent_known() {
-        return Err("the settings file could not be used".into());
+        // Settings that could not be read are never written over.
+        let cause = "the settings file could not be used".to_owned();
+        return Err(run_again(host, on && was_elevated, cause));
     }
-    let mut settings = loaded.settings;
-    host.set_autostart(autostart_for(settings.general.launch_at_login, admin))?;
+    let general = &loaded.settings.general;
+    let launch = general.launch_at_login;
+    let before = (
+        general.work_with_admin_apps,
+        // Not always what the settings ask for: a normal agent cannot create the task.
+        host.autostart()
+            .unwrap_or_else(|_| autostart_for(launch, general.work_with_admin_apps)),
+    );
+    let mut cause = match configure(host, store, on, autostart_for(launch, on)) {
+        Ok(()) if on => match start(host, true) {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                // The role was given back to start the agent.
+                host.stop_agent()
+                    .map_err(|stop| format!("{e}, and it does not stop: {stop}"))?;
+                e
+            }
+        },
+        Ok(()) => return start_normal(host),
+        Err(e) => e,
+    };
+    if let Err(e) = configure(host, store, before.0, before.1) {
+        log::error!("putting the previous administrator mode back failed: {e}");
+        cause = format!("{cause}. The previous mode could not be put back: {e}");
+    }
+    Err(run_again(host, on && was_elevated, cause))
+}
+
+/// Starts the agent and checks its rights.
+fn start(host: &mut impl Host, elevated: bool) -> Result<(), String> {
+    host.start_agent(elevated)?;
+    if host.agent_is_elevated()? == elevated {
+        return Ok(());
+    }
+    Err(format!(
+        "MacPadify runs {} administrator rights",
+        if elevated { "without" } else { "still with" }
+    ))
+}
+
+/// Starts the agent without administrator rights, more than once if need be. At most one agent runs
+/// afterwards: each new try first stops what the one before may have started.
+fn start_normal(host: &mut impl Host) -> Result<(), String> {
+    let mut result = start(host, false);
+    for _ in 1..NORMAL_STARTS {
+        let Err(e) = &result else { break };
+        log::warn!("starting the agent without administrator rights: {e}; trying again");
+        host.stop_agent()?;
+        result = start(host, false);
+    }
+    result.map_err(|e| format!("{e}. Quit MacPadify if it runs, then start it again yourself"))
+}
+
+/// After the failure `cause`: brings an agent back, as it was. Returns the message for the user.
+fn run_again(host: &mut impl Host, elevated: bool, cause: String) -> String {
+    if elevated {
+        match start(host, true) {
+            Ok(()) => return cause,
+            Err(e) => log::warn!("starting the agent as it was: {e}"),
+        }
+        if let Err(e) = host.stop_agent() {
+            return format!("{cause}. {e}");
+        }
+    }
+    match start_normal(host) {
+        Ok(()) => cause,
+        Err(e) => format!("{cause}. {e}"),
+    }
+}
+
+/// Autostart, then the setting.
+fn configure(
+    host: &mut impl Host,
+    store: &SettingsStore,
+    admin: bool,
+    autostart: AutostartMode,
+) -> Result<(), String> {
+    host.set_autostart(autostart)?;
+    let mut settings = store.load_checked().settings;
     settings.general.work_with_admin_apps = admin;
     store.save(&settings).map_err(|e| e.to_string())
 }
 
 /// The real system.
-#[derive(Default)]
 pub struct RealHost {
     /// Held while this process has the agent role.
     platform: Option<Platform>,
+    registration: Registration,
+}
+
+impl RealHost {
+    /// The system, for the installation with this data folder.
+    pub fn new(paths: &Paths) -> Self {
+        RealHost {
+            platform: None,
+            registration: Registration::new(paths),
+        }
+    }
+
+    fn platform(&mut self) -> Result<&mut Platform, String> {
+        self.platform
+            .as_mut()
+            .ok_or_else(|| "the agent role is not held".into())
+    }
 }
 
 impl Host for RealHost {
+    fn running_elevated(&mut self) -> Option<bool> {
+        ask_agent().ok()
+    }
+
     fn stop_agent(&mut self) -> Result<(), String> {
         self.platform = crate::take_over();
         match self.platform {
@@ -108,9 +182,22 @@ impl Host for RealHost {
         }
     }
 
+    fn autostart(&mut self) -> Result<AutostartMode, String> {
+        self.platform()?.autostart.mode().map_err(|e| e.to_string())
+    }
+
     fn set_autostart(&mut self, mode: AutostartMode) -> Result<(), String> {
         let platform = self.platform.as_mut().ok_or("the agent role is not held")?;
-        platform.autostart.set_mode(mode).map_err(|e| e.to_string())
+        let autostart = platform.autostart.as_mut();
+        match self.registration.set_mode(autostart, mode, false) {
+            // Someone else's entry that does not keep ours from being right. The agent reports it.
+            Err(mp_platform::Error::AutostartConflict(_))
+                if autostart.mode().is_ok_and(|now| now == mode) =>
+            {
+                Ok(())
+            }
+            result => result.map_err(|e| e.to_string()),
+        }
     }
 
     fn start_agent(&mut self, elevated: bool) -> Result<(), String> {
@@ -155,25 +242,49 @@ mod tests {
     use super::*;
     use crate::system::scratch_paths;
     use mp_config::{LoadHealth, Settings};
+    use std::collections::VecDeque;
 
-    /// Records what happens; `rights` decides what the next started agents get.
+    /// What becomes of one started agent.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Start {
+        /// The process cannot be started.
+        Fails,
+        /// It starts and never answers.
+        Silent,
+        /// It runs with these rights, whatever was asked for.
+        Gets(bool),
+    }
+    use Start::*;
+
+    /// Records what happens. `script` decides about the next starts; after it, agents get the
+    /// rights they were started with.
     #[derive(Default)]
     struct Fake {
+        /// The rights of the running agent.
         running: Option<bool>,
+        silent: bool,
         autostart: Option<AutostartMode>,
         refuse_autostart: Option<AutostartMode>,
-        /// Started agents never get administrator rights.
-        no_rights: bool,
+        script: VecDeque<Start>,
         starts: Vec<bool>,
+        calls: Vec<&'static str>,
     }
 
     impl Host for Fake {
+        fn running_elevated(&mut self) -> Option<bool> {
+            self.running
+        }
         fn stop_agent(&mut self) -> Result<(), String> {
+            self.calls.push("stop");
             self.running = None;
             Ok(())
         }
+        fn autostart(&mut self) -> Result<AutostartMode, String> {
+            self.autostart.ok_or_else(|| "unknown".into())
+        }
         fn set_autostart(&mut self, mode: AutostartMode) -> Result<(), String> {
             assert_eq!(self.running, None, "one writer at a time");
+            self.calls.push("autostart");
             if self.refuse_autostart == Some(mode) {
                 return Err("denied".into());
             }
@@ -182,12 +293,22 @@ mod tests {
         }
         fn start_agent(&mut self, elevated: bool) -> Result<(), String> {
             assert_eq!(self.running, None, "a single agent");
-            self.running = Some(elevated && !self.no_rights);
+            self.calls.push("start");
             self.starts.push(elevated);
+            let start = self.script.pop_front().unwrap_or(Gets(elevated));
+            self.silent = start == Silent;
+            self.running = match start {
+                Fails => return Err("cannot be started".into()),
+                Silent => Some(elevated),
+                Gets(rights) => Some(rights),
+            };
             Ok(())
         }
         fn agent_is_elevated(&mut self) -> Result<bool, String> {
-            self.running.ok_or_else(|| "no agent".into())
+            self.calls.push("verify");
+            self.running
+                .filter(|_| !self.silent)
+                .ok_or_else(|| "no answer".into())
         }
     }
 
@@ -204,6 +325,16 @@ mod tests {
         store.load().0.general.work_with_admin_apps
     }
 
+    /// A host whose agent runs with the rights `admin` and the matching autostart entry.
+    fn host(launch: bool, admin: bool, script: &[Start]) -> Fake {
+        Fake {
+            running: Some(admin),
+            autostart: Some(autostart_for(launch, admin)),
+            script: script.iter().copied().collect(),
+            ..Fake::default()
+        }
+    }
+
     /// MP-08: on and off, with and without launch at login.
     #[test]
     fn the_mode_is_saved_and_the_new_agent_has_the_rights() {
@@ -214,46 +345,92 @@ mod tests {
             (false, false, AutostartMode::Off),
         ] {
             let store = store("elevate", launch, !on);
-            let mut host = Fake {
-                running: Some(!on),
-                ..Fake::default()
-            };
+            let mut host = host(launch, !on, &[]);
             switch(&mut host, &store, on).unwrap();
             assert_eq!(saved(&store), on);
             assert_eq!(host.autostart, Some(autostart));
             assert_eq!((host.running, host.starts), (Some(on), vec![on]));
+            assert_eq!(host.calls, ["stop", "autostart", "start", "verify"]);
+        }
+    }
+
+    /// MP-08: turning the mode off survives one failed start, of any kind, and never starts an
+    /// agent with administrator rights.
+    #[test]
+    fn a_failed_normal_start_is_tried_again() {
+        for launch in [true, false] {
+            for failure in [Fails, Silent, Gets(true)] {
+                let store = store("elevate-off-retry", launch, true);
+                let mut host = host(launch, true, &[failure]);
+                switch(&mut host, &store, false).unwrap();
+                assert!(!saved(&store));
+                assert_eq!(host.autostart, Some(autostart_for(launch, false)));
+                assert_eq!((host.running, host.silent), (Some(false), false));
+                assert_eq!(host.starts, [false, false], "{failure:?}");
+            }
+        }
+    }
+
+    /// MP-08: the mode stays off when no start works; the error says what is wrong and what to do.
+    #[test]
+    fn when_every_normal_start_fails_the_user_is_told() {
+        for (failure, running, words) in [
+            (Fails, None, "cannot be started"),
+            (Gets(true), Some(true), "still with administrator rights"),
+        ] {
+            let store = store("elevate-off-fail", true, true);
+            let mut host = host(true, true, &[failure; 9]);
+            let e = switch(&mut host, &store, false).unwrap_err();
+            assert!(
+                e.contains(words) && e.contains("start it again yourself"),
+                "{e}"
+            );
+            assert!(!saved(&store));
+            assert_eq!(host.running, running, "at most one agent");
+            assert_eq!(host.starts, [false, false], "bounded, and never elevated");
+        }
+    }
+
+    /// MP-08: a failed change to "on" puts back what was there, not what "off" would be: here a
+    /// second try after the mode was saved but never in effect.
+    #[test]
+    fn turning_on_rolls_back_to_the_actual_state() {
+        for failure in [Fails, Silent, Gets(false)] {
+            for (admin, autostart, rights) in [
+                (false, AutostartMode::User, false),
+                (true, AutostartMode::User, false),
+                (true, AutostartMode::Elevated, false),
+                (false, AutostartMode::User, true),
+            ] {
+                let store = store("elevate-rollback", true, admin);
+                let mut host = Fake {
+                    running: Some(rights),
+                    autostart: Some(autostart),
+                    script: [failure].into(),
+                    ..Fake::default()
+                };
+                assert!(switch(&mut host, &store, true).is_err());
+                assert_eq!(saved(&store), admin);
+                assert_eq!(host.autostart, Some(autostart));
+                assert_eq!((host.running, host.silent), (Some(rights), false));
+                assert_eq!(host.starts, [true, rights]);
+            }
         }
     }
 
     #[test]
-    fn a_refused_task_leaves_the_old_mode_and_a_running_agent() {
-        let store = store("elevate-refused", true, false);
-        let mut host = Fake {
-            running: Some(false),
-            refuse_autostart: Some(AutostartMode::Elevated),
-            ..Fake::default()
-        };
-        assert!(switch(&mut host, &store, true).is_err());
-        assert!(!saved(&store));
-        assert_eq!(host.running, Some(false));
-        assert_eq!(host.autostart, Some(AutostartMode::User));
-    }
-
-    #[test]
-    fn an_agent_without_the_rights_rolls_the_mode_back() {
-        let store = store("elevate-norights", true, false);
-        let mut host = Fake {
-            running: Some(false),
-            no_rights: true,
-            ..Fake::default()
-        };
-        assert!(switch(&mut host, &store, true).is_err());
-        assert!(!saved(&store), "the setting tells the truth");
-        assert_eq!(host.autostart, Some(AutostartMode::User));
-        assert_eq!(
-            (host.running, host.starts),
-            (Some(false), vec![true, false])
-        );
+    fn a_refused_entry_leaves_the_old_mode_and_a_running_agent() {
+        for on in [true, false] {
+            let store = store("elevate-refused", true, !on);
+            let mut host = host(true, !on, &[]);
+            host.refuse_autostart = Some(autostart_for(true, on));
+            let e = switch(&mut host, &store, on).unwrap_err();
+            assert_eq!(e, "denied");
+            assert_eq!(saved(&store), !on, "the setting tells the truth");
+            assert_eq!(host.autostart, Some(autostart_for(true, !on)));
+            // Without the rights the user wanted to drop; the window says that they are missing.
+            assert_eq!((host.running, host.starts), (Some(false), vec![false]));
+        }
     }
 
     #[test]

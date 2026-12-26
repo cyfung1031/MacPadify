@@ -368,6 +368,7 @@ mod tests {
                 note: "two fingers, \"quoted\"\nnewline ✓".into(),
                 device: Some(mp_core::DeviceId(7)),
             },
+            UiToAgent::ClaimAutostart,
             UiToAgent::RetrySettings,
             UiToAgent::ResetSettings,
             UiToAgent::OpenLogsFolder,
@@ -403,11 +404,13 @@ mod tests {
                 recording_device: Some("Desk pad".into()),
                 touchpad_unavailable: true,
                 settings_held: true,
+                autostart_conflict: Some("Run entry: C:\\x.exe".into()),
             },
             capabilities: Capabilities {
                 haptics: true,
                 click_force: false,
                 live_system_settings: true,
+                record_device: true,
             },
         };
         vec![
@@ -441,8 +444,8 @@ mod tests {
             },
             AgentToUi::RecordingSaved {
                 path: "C:\\logs\\run.mprec".into(),
-                reports: 12,
-                dropped: 3,
+                reports: Some(12),
+                dropped: Some(3),
                 disconnected: true,
             },
             AgentToUi::Error {
@@ -1005,6 +1008,7 @@ mod tests {
             ("set_paused", "SetPaused"),
             ("set_work_with_admin_apps", "SetWorkWithAdminApps"),
             ("record", "Record"),
+            ("claim_autostart", "ClaimAutostart"),
             ("retry_settings", "RetrySettings"),
             ("reset_settings", "ResetSettings"),
             ("open_logs_folder", "OpenLogsFolder"),
@@ -1060,8 +1064,8 @@ mod tests {
             saved,
             AgentToUi::RecordingSaved {
                 path: "p".into(),
-                reports: 0,
-                dropped: 0,
+                reports: None,
+                dropped: None,
                 disconnected: false,
             }
         );
@@ -1071,6 +1075,19 @@ mod tests {
         });
         let status: AgentStatus = serde_json::from_value(status).unwrap();
         assert!(!status.settings_held && !status.touchpad_unavailable);
+        assert_eq!(status.autostart_conflict, None);
+        let caps = json!({"haptics": true, "click_force": true, "live_system_settings": true});
+        let caps: Capabilities = serde_json::from_value(caps).unwrap();
+        assert!(!caps.record_device, "an older agent cannot pick");
+        // An older window reads plain numbers.
+        let saved = AgentToUi::RecordingSaved {
+            path: "p".into(),
+            reports: Some(0),
+            dropped: Some(3),
+            disconnected: true,
+        };
+        let v = serde_json::to_value(saved).unwrap();
+        assert_eq!((&v["reports"], &v["dropped"]), (&json!(0), &json!(3)));
     }
 
     #[test]

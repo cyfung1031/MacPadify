@@ -330,7 +330,7 @@ impl Autostart for MemoryAutostart {
     fn mode(&self) -> Result<AutostartMode> {
         Ok(self.0)
     }
-    fn set_mode(&mut self, mode: AutostartMode) -> Result<()> {
+    fn set_mode(&mut self, mode: AutostartMode, _: &startup::Ownership) -> Result<()> {
         self.0 = mode;
         Ok(())
     }

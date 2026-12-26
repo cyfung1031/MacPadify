@@ -12,6 +12,16 @@ export component GeneralPane inherits ScrollView {
             key: "general.launch_at_login";
             Toggle { accessible-label: "Launch at login"; checked <=> Bridge.launch-at-login; }
         }
+        if Bridge.autostart-conflict != "": Row {
+            title: "Other entry at sign-in";
+            subtitle: Bridge.autostart-conflict;
+            Button {
+                text: "Replace it";
+                accessible-description: "Let MacPadify replace the other entry";
+                enabled: Bridge.loaded;
+                clicked => { Bridge.claim-autostart(); }
+            }
+        }
         Row {
             title: "Work with administrator apps";
             subtitle: Bridge.admin-pending

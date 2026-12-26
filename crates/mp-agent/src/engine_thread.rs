@@ -16,6 +16,7 @@ use mp_platform::{Displays, ForegroundApp, InputEvent};
 
 use crate::msg::{AgentMsg, EngineCtl};
 use crate::ownership::ContinuousOwner;
+use crate::recorder::RecordTap;
 
 /// Engine deadlines closer than this switch on 1 ms timers (`mp_platform::perf::precise_timers`).
 const PRECISE_TIMER_HORIZON: Micros = Micros(20_000);
@@ -27,6 +28,27 @@ const FOREGROUND_REFRESH: Micros = Micros(250_000);
 
 /// Pause before a deadline that did not clear is looked at again.
 const STUCK_RETRY: Micros = Micros(1_000);
+
+/// How often a notice that found the agent's inbox full is offered again, while no input arrives.
+const NOTICE_RETRY: Micros = Micros(50_000);
+
+/// What the agent has to hear but did not have room for yet. Each kind is kept once, with its
+/// latest content, so this cannot grow.
+#[derive(Default)]
+struct Notices {
+    /// The list of touchpads changed (`EngineThread::infos` holds it).
+    devices: bool,
+    /// A touchpad cannot be read.
+    unavailable: bool,
+    /// The engine panicked, with this message.
+    panicked: Option<String>,
+}
+
+impl Notices {
+    fn any(&self) -> bool {
+        self.devices || self.unavailable || self.panicked.is_some()
+    }
+}
 
 /// What one [`EngineThread::turn`] did.
 #[derive(Debug, PartialEq, Eq)]
@@ -67,15 +89,17 @@ pub struct EngineThread {
     tee_frames: bool,
     tee_gestures: bool,
     /// The recording in progress, if any; reports go to it before any filtering.
-    record: Option<crate::recorder::RecordTap>,
+    record: Option<RecordTap>,
     foreground: Box<dyn ForegroundApp>,
     /// Last foreground app name and when it was looked up; `None` while no app rule exists.
     foreground_name: Option<String>,
     foreground_at: Option<Micros>,
     displays: Box<dyn Displays>,
     output: Sender<CommandBatch>,
-    /// The agent's bounded inbox. The engine never blocks on it (`notify_agent`).
+    /// The agent's bounded inbox. The engine never blocks on it: the visualizer and the gesture
+    /// log are dropped when it is full, everything else waits in `notices`.
     agent: Sender<AgentMsg>,
+    notices: Notices,
     /// Reused per report so the steady state does not allocate (ARCHITECTURE.md §11).
     frames: Vec<Frame>,
     events: Vec<GestureEvent>,
@@ -137,6 +161,7 @@ impl EngineThread {
             displays,
             output,
             agent,
+            notices: Notices::default(),
             frames: Vec::with_capacity(4),
             events: Vec::with_capacity(8),
             ids: Vec::with_capacity(4),
@@ -151,6 +176,7 @@ impl EngineThread {
             // Engine logic panics (including unfilled `todo!`s) must not kill the agent:
             // release buttons, reset, report, keep running (ARCHITECTURE.md §8).
             let step = catch_unwind(AssertUnwindSafe(|| {
+                self.flush_notices();
                 // Control first, once per turn: a backlog of input cannot delay Shutdown.
                 match ctl.try_recv() {
                     Ok(EngineCtl::Shutdown) | Err(TryRecvError::Disconnected) => return None,
@@ -166,7 +192,7 @@ impl EngineThread {
             }));
             let wait = match step {
                 Ok(Some(Turn::Worked)) => continue,
-                Ok(Some(Turn::Wait(wait))) => wait,
+                Ok(Some(Turn::Wait(wait))) => self.wait_for(wait),
                 Ok(None) => break,
                 Err(payload) => {
                     self.recover(payload);
@@ -244,6 +270,15 @@ impl EngineThread {
         Turn::Wait(deadline.map(|d| d.saturating_sub(now)))
     }
 
+    /// How long to sleep: until the next deadline, but not past the next offer of a notice.
+    fn wait_for(&self, deadline: Option<Micros>) -> Option<Micros> {
+        if self.notices.any() {
+            Some(deadline.map_or(NOTICE_RETRY, |d| d.min(NOTICE_RETRY)))
+        } else {
+            deadline
+        }
+    }
+
     fn next_deadline(&self) -> Option<Micros> {
         self.devices
             .values()
@@ -254,8 +289,12 @@ impl EngineThread {
     /// Drops device `id`'s pipeline and releases whatever it held. Its engine is reset, which
     /// emits `Cancel` for an active gesture, and the mapper releases the button on that. If the
     /// device owned continuous output, ownership is cleared and everything is released even when
-    /// no `Cancel` arrived, so a dropped owner never leaves the primary button down.
+    /// no `Cancel` arrived, so a dropped owner never leaves the primary button down. A recording
+    /// of it ends too: what comes back, even at once, is a new session of the device.
     fn teardown_device(&mut self, id: DeviceId) {
+        if let Some(tap) = self.record.take_if(|tap| tap.device() == id) {
+            tap.lost();
+        }
         if let Some(mut p) = self.devices.remove(&id) {
             let mut events = Vec::new();
             p.engine.reset(mp_platform::now(), &mut events);
@@ -285,14 +324,19 @@ impl EngineThread {
                     .insert(info.id, DevicePipeline::new(info.clone(), cfg));
                 self.infos.retain(|d| d.id != info.id);
                 self.infos.push(info);
-                self.notify_agent(AgentMsg::Devices(self.infos.clone()));
+                self.notices.devices = true;
+                self.flush_notices();
             }
             InputEvent::DeviceRemoved(id) => {
                 self.teardown_device(id);
                 self.infos.retain(|d| d.id != id);
-                self.notify_agent(AgentMsg::Devices(self.infos.clone()));
+                self.notices.devices = true;
+                self.flush_notices();
             }
-            InputEvent::DeviceUnavailable(_) => self.notify_agent(AgentMsg::DeviceUnavailable),
+            InputEvent::DeviceUnavailable(_) => {
+                self.notices.unavailable = true;
+                self.flush_notices();
+            }
             InputEvent::Report(report) => {
                 // Recorded as the device sent it, paused or not: the recording is for replay.
                 if let Some(tap) = self.record.as_mut() {
@@ -423,7 +467,16 @@ impl EngineThread {
             }
             EngineCtl::TeeFrames(on) => self.tee_frames = on,
             EngineCtl::TeeGestures(on) => self.tee_gestures = on,
-            EngineCtl::Record(tap) => self.record = tap,
+            EngineCtl::Record(tap) => {
+                self.record = tap;
+                // The agent picked from its list, which can be older than the last unplug.
+                let gone = |tap: &mut RecordTap| self.infos.iter().all(|d| d.id != tap.device());
+                if let Some(tap) = self.record.take_if(gone) {
+                    tap.lost();
+                    self.notices.devices = true;
+                    self.flush_notices();
+                }
+            }
             EngineCtl::Shutdown => unreachable!("handled in run"),
         }
     }
@@ -498,17 +551,24 @@ impl EngineThread {
         }
     }
 
-    /// Sends a message the agent must see (device list, engine panic) without blocking the
-    /// engine thread. The inbox only fills when the agent thread has stopped reading, for
-    /// example while it shuts down and joins this thread; blocking here would deadlock that.
-    fn notify_agent(&self, msg: AgentMsg) {
-        if let Err(TrySendError::Full(msg)) = self.agent.try_send(msg) {
-            let what = match msg {
-                AgentMsg::Devices(_) => "device list",
-                AgentMsg::EnginePanicked(_) => "engine panic notice",
-                _ => "message",
-            };
-            log::warn!("agent inbox full; dropped the {what}");
+    /// Offers the agent what it must see (device list, engine panic), without blocking the engine
+    /// thread: the agent may have stopped reading because it shuts down and joins this thread.
+    /// What finds no room stays in `notices` and is offered again until it does.
+    fn flush_notices(&mut self) {
+        // An agent that is gone counts as told. The devices go before "unavailable", which only
+        // means something while there is none.
+        let told = |msg| !matches!(self.agent.try_send(msg), Err(TrySendError::Full(_)));
+        while self.notices.any() && !self.agent.is_full() {
+            let n = &mut self.notices;
+            if let Some(detail) = n.panicked.take() {
+                if !told(AgentMsg::EnginePanicked(detail.clone())) {
+                    n.panicked = Some(detail);
+                }
+            } else if n.devices {
+                n.devices = !told(AgentMsg::Devices(self.infos.clone()));
+            } else {
+                n.unavailable = !told(AgentMsg::DeviceUnavailable);
+            }
         }
     }
 
@@ -547,7 +607,8 @@ impl EngineThread {
         }
         self.mapper = ActionMapper::new(self.settings.clone());
         self.continuous.clear();
-        self.notify_agent(AgentMsg::EnginePanicked(msg));
+        self.notices.panicked = Some(msg);
+        self.flush_notices();
     }
 }
 
@@ -669,6 +730,26 @@ mod tests {
 
     /// MP-15: reports that waited in the queue while the thread was held up are processed at the
     /// times they arrived. The drag is the same as with a prompt thread, and as in replay.
+    /// MP-26: the agent picked the touchpad from a list that was older than its unplug. The
+    /// recording ends at once, and the agent hears of it.
+    #[test]
+    fn a_recording_of_a_touchpad_that_is_gone_ends_at_once() {
+        let (mut t, _out) = thread(Settings::default());
+        let (agent, inbox) = unbounded();
+        t.agent = agent;
+        let paths = crate::system::scratch_paths("record-gone");
+        let (recorder, tap) =
+            crate::recorder::Recorder::start(&paths.recordings(), &device(2), String::new())
+                .unwrap();
+        t.on_input(InputEvent::DeviceAdded(device(1)));
+        inbox.try_iter().for_each(drop);
+        t.on_ctl(EngineCtl::Record(Some(tap)));
+        assert!(recorder.is_lost());
+        assert!(matches!(inbox.try_recv(), Ok(AgentMsg::Devices(d)) if d.len() == 1));
+        assert!(recorder.finish().unwrap().disconnected);
+        let _ = std::fs::remove_dir_all(&paths.root);
+    }
+
     #[test]
     fn a_late_worker_orders_queued_reports_before_later_deadlines() {
         let mut reports = Vec::new();

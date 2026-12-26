@@ -5,17 +5,18 @@
 //! closed, and the next client is accepted only once a slot is free. On Windows the slots are also
 //! the pipe's instances, so accepting earlier could only fail.
 //!
-//! End of a connection: when the agent lets go of a client, the writer sends what is queued, then
-//! gives the client [`LINGER`] to read it and hang up before the connection is cut. (A Windows
-//! pipe discards unread data when the server disconnects.) A client that is evicted because it does
-//! not read is cut at once through [`Closer`], which also unblocks a write in progress.
+//! End of a connection: when the agent lets go of a client ([`Closer::finish`]), the writer sends
+//! what is queued, and the client gets [`LINGER`], counted from that moment, to read it and hang up.
+//! Then the connection is cut, also under a write in progress. (A Windows pipe discards unread data
+//! when the server disconnects.) A client that is evicted because it does not read is cut at once
+//! ([`Closer::close`]).
 
 use std::io::{self, Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use crossbeam_channel::{bounded, Receiver, Sender};
+use crossbeam_channel::{bounded, Receiver, Sender, TryRecvError};
 use mp_ipc::{
     read_loop, write_message, AgentToUi, FrameDeadline, UiToAgent, Watchdog, FRAME_DEADLINE,
     HANDSHAKE_DEADLINE,
@@ -27,24 +28,54 @@ use crate::msg::{AgentMsg, ClientId};
 
 /// A settings window plus a few one-shot launchers; the next one waits for a free slot.
 const MAX_CLIENTS: usize = 4;
-/// How long a client may take to read the last message and hang up.
-const LINGER: Duration = Duration::from_secs(2);
+/// How long a client may take, from its removal, to read what is queued and hang up.
+pub const LINGER: Duration = Duration::from_secs(2);
 /// Pause after a failed accept, doubled per failure in a row up to the maximum.
 const ACCEPT_BACKOFF: Duration = Duration::from_millis(50);
 const ACCEPT_BACKOFF_MAX: Duration = Duration::from_secs(5);
 
-/// Cuts a client's connection at once, from any thread.
-pub struct Closer(Box<dyn Fn() + Send>);
+/// Ends a client's connection, from any thread and whatever its own threads are doing. Dropping it
+/// cuts the connection too, so none can be forgotten.
+pub struct Closer {
+    cut: Box<dyn Fn() + Send>,
+    /// Disconnected once the client has hung up.
+    hung_up: Receiver<()>,
+}
 
 impl Closer {
-    /// A closer that runs `f`.
-    pub fn new(f: impl Fn() + Send + 'static) -> Self {
-        Closer(Box::new(f))
+    /// A closer that runs `cut`. `hung_up` is disconnected when the client has gone.
+    pub fn new(cut: impl Fn() + Send + 'static, hung_up: Receiver<()>) -> Self {
+        Closer {
+            cut: Box::new(cut),
+            hung_up,
+        }
     }
 
-    /// Ends the connection in both directions.
-    pub fn close(&self) {
-        (self.0)()
+    /// Ends the connection in both directions now.
+    pub fn close(self) {}
+
+    /// Ends the connection once the client has hung up, and after `limit` in any case. Never
+    /// blocks. The caller drops the client's queue, so nothing more is sent.
+    pub fn finish(self, limit: Duration) {
+        if self.hung_up.try_recv() == Err(TryRecvError::Disconnected) {
+            return;
+        }
+        // Without a thread to wait, the closure and this closer in it are dropped: cut at once.
+        let waiting = std::thread::Builder::new()
+            .name("ipc-linger".into())
+            .spawn(move || {
+                let _ = self.hung_up.recv_timeout(limit);
+                drop(self);
+            });
+        if let Err(e) = waiting {
+            log::warn!("cannot wait for an ipc client to hang up: {e}");
+        }
+    }
+}
+
+impl Drop for Closer {
+    fn drop(&mut self) {
+        (self.cut)()
     }
 }
 
@@ -154,18 +185,17 @@ fn start_client(client: ClientId, reader: Handle, agent: &Sender<AgentMsg>) -> i
         shutter.shutdown();
     })?;
     let (tx, rx) = bounded::<AgentToUi>(CLIENT_QUEUE);
-    let closer = Closer::new(move || closer.shutdown());
+    let (connected, hung_up) = bounded::<()>(0);
+    let closer = Closer::new(move || closer.shutdown(), hung_up);
     if agent
         .send(AgentMsg::ClientConnected { client, tx, closer })
         .is_err()
     {
         return Ok(false);
     }
-    let (hung_up, reader_ended) = bounded::<()>(0);
-    std::thread::spawn(move || write_loop(client, writer, &rx, &reader_ended, LINGER));
+    std::thread::spawn(move || write_loop(client, writer, &rx));
     let agent = agent.clone();
     std::thread::spawn(move || {
-        let _hung_up = hung_up;
         let reason = read_loop::<UiToAgent>(
             &mut reader,
             |msg| agent.send(AgentMsg::Ui { client, msg }).is_ok(),
@@ -178,20 +208,16 @@ fn start_client(client: ClientId, reader: Handle, agent: &Sender<AgentMsg>) -> i
         );
         log::debug!("ipc client {client} disconnected: {reason:?}");
         reader.get_mut().shutdown();
+        // First, so the agent sees that nobody is left to wait for.
+        drop(connected);
         let _ = agent.send(AgentMsg::ClientGone { client });
     });
     Ok(true)
 }
 
-/// Sends what the agent queues for a client. Ends when the agent lets go of the client or a write
-/// fails; either way the stream is then shut down, so the reader ends too.
-fn write_loop(
-    client: ClientId,
-    mut writer: Handle,
-    rx: &Receiver<AgentToUi>,
-    reader_ended: &Receiver<()>,
-    linger: Duration,
-) {
+/// Sends what the agent queues for a client. Ends when the agent lets go of the client (its
+/// [`Closer`] then ends the connection) or a write fails, which ends the connection here.
+fn write_loop(client: ClientId, mut writer: Handle, rx: &Receiver<AgentToUi>) {
     for msg in rx {
         if let Err(e) = write_message(&mut writer, &msg) {
             log::debug!("ipc client {client} write ended: {e}");
@@ -199,9 +225,6 @@ fn write_loop(
             return;
         }
     }
-    // Everything is sent; the client may not have read it yet. It hangs up when it has.
-    let _ = reader_ended.recv_timeout(linger);
-    writer.shutdown();
 }
 
 #[cfg(test)]
@@ -222,6 +245,8 @@ mod tests {
         accept_writes: bool,
         written: usize,
         writing: bool,
+        /// What the client sends before it goes quiet.
+        incoming: Vec<u8>,
     }
 
     impl Stalled {
@@ -241,15 +266,17 @@ mod tests {
     }
 
     impl Read for Stalled {
-        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
             let state = self.0 .0.lock().unwrap();
-            drop(
-                self.0
-                     .1
-                    .wait_while(state, |s| !s.closed && !s.hung_up)
-                    .unwrap(),
-            );
-            Ok(0)
+            let mut state = self
+                .0
+                 .1
+                .wait_while(state, |s| !s.closed && !s.hung_up && s.incoming.is_empty())
+                .unwrap();
+            let n = buf.len().min(state.incoming.len());
+            buf[..n].copy_from_slice(&state.incoming[..n]);
+            state.incoming.drain(..n);
+            Ok(n)
         }
     }
 
@@ -266,6 +293,7 @@ mod tests {
                 return Err(io::ErrorKind::BrokenPipe.into());
             }
             state.written += buf.len();
+            self.0 .1.notify_all();
             Ok(buf.len())
         }
         fn flush(&mut self) -> io::Result<()> {
@@ -391,47 +419,72 @@ mod tests {
         let (agent, messages) = bounded(64);
         std::thread::spawn(move || serve(|| listener.accept(), &agent));
         let mut client = connect(&name).unwrap();
-        let (_, tx, _closer) = connected(&messages, SOON).unwrap();
+        let (_, tx, closer) = connected(&messages, SOON).unwrap();
         tx.send(error()).unwrap();
         drop(tx);
+        closer.finish(LINGER);
         std::thread::sleep(Duration::from_millis(500));
         let got = mp_ipc::read_message::<AgentToUi>(&mut client).unwrap();
         assert_eq!(got, Some(error()));
         drop(client);
     }
 
-    /// MP-20: after the last message the connection stays up until the client hangs up, but
-    /// only for a bounded time.
+    /// MP-20: after the last message the connection stays up until the client hangs up.
     #[test]
     fn the_last_message_can_be_read_before_the_connection_is_cut() {
-        for responsive in [true, false] {
-            let stream = Stalled::default();
-            stream.update(|s| s.accept_writes = true);
-            let (free, _slots) = bounded(1);
-            let writer = Handle {
-                stream: Box::new(stream.clone()),
-                slot: Arc::new(Slot(free)),
-            };
-            let (tx, rx) = bounded(4);
-            let (hung_up, reader_ended) = bounded::<()>(0);
-            tx.send(error()).unwrap();
-            drop(tx);
-            let linger = if responsive {
-                Duration::from_secs(60)
-            } else {
-                Duration::from_millis(50)
-            };
-            let start = Instant::now();
-            let t = std::thread::spawn(move || write_loop(1, writer, &rx, &reader_ended, linger));
-            stream.wait("the message is sent", |s| s.written > 0);
-            if responsive {
-                std::thread::sleep(Duration::from_millis(50));
-                assert!(!stream.0 .0.lock().unwrap().closed, "still readable");
-                drop(hung_up);
-            }
-            t.join().unwrap();
-            assert!(stream.0 .0.lock().unwrap().closed);
-            assert!(start.elapsed() < Duration::from_secs(30));
+        let (streams, messages, _) = server();
+        let s = Stalled::default();
+        s.update(|s| s.accept_writes = true);
+        streams.send(s.clone()).unwrap();
+        let (_, tx, closer) = connected(&messages, SOON).unwrap();
+        tx.send(error()).unwrap();
+        drop(tx);
+        closer.finish(Duration::from_secs(60));
+        s.wait("the message is sent", |s| s.written > 0);
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(!s.0 .0.lock().unwrap().closed, "still readable");
+        s.update(|s| s.hung_up = true);
+        s.wait("cut once it was read", |s| s.closed);
+    }
+
+    /// MP-20: a client that said hello stops reading in the middle of a message while its queue has
+    /// room. Removing it ends the write, although nobody cuts the connection by hand, and the next
+    /// client gets the slot; the other clients stay.
+    #[test]
+    fn a_removed_client_stuck_in_a_write_frees_its_slot_in_time() {
+        let limit = Duration::from_millis(300);
+        let (streams, messages, _) = server();
+        let mut clients = Vec::new();
+        for _ in 0..MAX_CLIENTS {
+            let s = Stalled::default();
+            let mut hello = Vec::new();
+            write_message(&mut hello, &crate::launcher_hello()).unwrap();
+            s.update(|s| s.incoming = hello);
+            streams.send(s.clone()).unwrap();
+            clients.push((s, connected(&messages, SOON).unwrap()));
+            assert!(matches!(
+                messages.recv_timeout(SOON),
+                Ok(AgentMsg::Ui {
+                    msg: UiToAgent::Hello { .. },
+                    ..
+                })
+            ));
+        }
+        let (stuck, (_, tx, closer)) = clients.remove(0);
+        tx.send(error()).unwrap();
+        stuck.wait("the writer is stuck in a write", |s| s.writing);
+        tx.send(error()).unwrap();
+
+        streams.send(Stalled::default()).unwrap();
+        let removed = Instant::now();
+        drop(tx);
+        closer.finish(limit);
+        assert!(removed.elapsed() < limit, "the agent does not wait");
+        assert!(connected(&messages, SOON).is_some(), "the slot is reused");
+        let took = removed.elapsed();
+        assert!(took >= limit && took < limit * 5, "{took:?}");
+        for (s, _) in &clients {
+            assert!(!s.0 .0.lock().unwrap().closed, "the others stay");
         }
     }
 }

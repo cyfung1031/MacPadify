@@ -6,7 +6,7 @@
 use std::fs::{File, OpenOptions};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -27,12 +27,25 @@ pub struct RecordTap {
     device: DeviceId,
     tx: Sender<RawReport>,
     dropped: Arc<AtomicU64>,
+    /// See [`RecordTap::lost`].
+    lost: Arc<AtomicBool>,
     /// Time of the first report. The limit is enforced here too, so it holds even while the agent
     /// thread is stuck in a slow system call.
     first: Option<Micros>,
 }
 
 impl RecordTap {
+    /// The touchpad being recorded.
+    pub fn device(&self) -> DeviceId {
+        self.device
+    }
+
+    /// The touchpad went away: the recording ends here. The mark belongs to this recording, so it
+    /// still tells after the same touchpad has come back.
+    pub fn lost(self) {
+        self.lost.store(true, Ordering::SeqCst);
+    }
+
     /// Queues `report` when it comes from the recorded device. Never blocks.
     pub fn offer(&mut self, report: &RawReport) {
         if report.device != self.device {
@@ -57,14 +70,16 @@ pub struct Finished {
     pub reports: u64,
     /// Reports lost because the disk was too slow.
     pub dropped: u64,
+    /// The touchpad went away before the recording was stopped.
+    pub disconnected: bool,
 }
 
 /// A recording in progress; [`Recorder::finish`] waits for the file to be complete.
 pub struct Recorder {
     path: PathBuf,
-    device: DeviceId,
     started: Instant,
     dropped: Arc<AtomicU64>,
+    lost: Arc<AtomicBool>,
     writer: JoinHandle<Result<u64, String>>,
 }
 
@@ -112,11 +127,12 @@ impl Recorder {
             .map_err(|e| e.to_string())?;
         log::info!("recording {} to {}", device.display_name, path.display());
         let dropped = Arc::new(AtomicU64::new(0));
+        let lost = Arc::new(AtomicBool::new(false));
         Ok((
             Recorder {
                 path,
-                device: device.id,
                 dropped: dropped.clone(),
+                lost: lost.clone(),
                 started: Instant::now(),
                 writer,
             },
@@ -124,14 +140,15 @@ impl Recorder {
                 device: device.id,
                 tx,
                 dropped,
+                lost,
                 first: None,
             },
         ))
     }
 
-    /// The touchpad being recorded.
-    pub fn device(&self) -> DeviceId {
-        self.device
+    /// Whether the touchpad went away since the recording started.
+    pub fn is_lost(&self) -> bool {
+        self.lost.load(Ordering::SeqCst)
     }
 
     /// When the recording started.
@@ -158,6 +175,7 @@ impl Recorder {
                     path: self.path,
                     reports,
                     dropped,
+                    disconnected: self.lost.load(Ordering::SeqCst),
                 })
             }
             Ok(Err(e)) => failed(e),
@@ -217,6 +235,7 @@ mod tests {
             device: DeviceId(1),
             tx,
             dropped: dropped.clone(),
+            lost: Arc::default(),
             first: None,
         };
         for t in 0..5 {

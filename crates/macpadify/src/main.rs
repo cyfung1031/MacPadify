@@ -74,6 +74,14 @@ fn main() {
         );
         std::process::exit(1);
     };
+    let done = |result: Result<(), String>| match result {
+        Ok(()) => 0,
+        Err(message) => {
+            log::error!("{message}");
+            notify::fatal(Some(paths.logs()), &message, dialog);
+            1
+        }
+    };
     let code = match run.mode {
         Mode::Agent => mp_agent::run(
             AgentOptions {
@@ -85,12 +93,12 @@ fn main() {
                 open_settings: run.open_settings,
                 wait_for_previous: run.restarts > 0,
             },
-            paths,
+            paths.clone(),
         ),
         Mode::Settings => mp_settings::run(),
-        Mode::RestoreWindows => mp_agent::restore_windows(&paths),
-        Mode::Uninstall => mp_agent::uninstall(&paths),
-        Mode::ApplyElevation(on) => mp_agent::apply_elevation(on, &paths),
+        Mode::RestoreWindows => done(mp_agent::restore_windows(&paths)),
+        Mode::Uninstall => done(mp_agent::uninstall(&paths)),
+        Mode::ApplyElevation(on) => done(mp_agent::apply_elevation(on, &paths)),
     };
     log::logger().flush();
     std::process::exit(code);

@@ -45,6 +45,10 @@ pub enum Error {
     #[error("another program already uses this hotkey")]
     /// The hotkey belongs to another program. Trying again does not help until it lets go.
     HotkeyTaken,
+    /// An entry that starts something else at sign-in has the name MacPadify's would have. It is
+    /// left alone until the user decides ([`startup::Ownership`]).
+    #[error("something else uses MacPadify's name at sign-in ({0})")]
+    AutostartConflict(String),
 }
 
 /// Result of a platform operation.
@@ -253,9 +257,10 @@ pub trait Autostart: Send {
     /// An entry that launches a different executable path reports `Off`, so the agent
     /// re-registers it with the current path (a portable exe that was moved keeps working).
     fn mode(&self) -> Result<AutostartMode>;
-    /// Makes `mode` the only entry and verifies it; changes nothing when it already is. An error
-    /// means an entry may be left behind.
-    fn set_mode(&mut self, mode: AutostartMode) -> Result<()>;
+    /// Makes `mode` the only entry and verifies it; changes nothing when it already is, and no
+    /// entry that is not this installation's by `ownership`. An error means an entry may be left
+    /// behind.
+    fn set_mode(&mut self, mode: AutostartMode, ownership: &startup::Ownership) -> Result<()>;
 }
 
 /// Administrator rights, for working with elevated apps.

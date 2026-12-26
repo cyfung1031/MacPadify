@@ -3,7 +3,8 @@
 //! Content problems never fail startup (ARCHITECTURE.md §7, docs/SETTINGS_SPEC.md §10):
 //! - missing file: defaults, written out;
 //! - not-UTF-8 or invalid TOML or invalid values: the file is moved to `settings.toml.bad`
-//!   (never over an earlier backup), defaults are used, a warning is shown;
+//!   (never over an earlier backup), defaults are written, a warning is shown. When either step
+//!   fails, nothing is lost and defaults only stand in ([`LoadHealth::Damaged`]);
 //! - unreadable (I/O error): the file is left alone, defaults are used, a warning is shown;
 //! - newer `version`: the file is left byte-for-byte, defaults are used, saving is refused so
 //!   the newer file is never overwritten;
@@ -60,6 +61,8 @@ const WARN_RESET: &str = "warn-settings-reset";
 const WARN_UNWRITABLE: &str = "warn-settings-unwritable";
 const WARN_UNREADABLE: &str = "warn-settings-unreadable";
 const WARN_NEWER: &str = "warn-settings-newer";
+const WARN_DAMAGED: &str = "warn-settings-damaged";
+const WARN_MOVED: &str = "warn-settings-moved";
 
 /// Numbered backups tried after `settings.toml.bad` (`.bad.1` … `.bad.MAX_BACKUPS`).
 const MAX_BACKUPS: u32 = 99;
@@ -93,6 +96,9 @@ pub enum LoadHealth {
     Unreadable,
     /// A settings file from a newer MacPadify exists; defaults stand in for it.
     Newer,
+    /// The settings file was damaged and could not be replaced: it is still in place, or it was
+    /// moved aside and no new one could be written. Defaults stand in for it.
+    Damaged,
 }
 
 impl LoadHealth {
@@ -208,7 +214,19 @@ impl SettingsStore {
         let settings = match self.read_disk(migrate) {
             Disk::Missing => {
                 let s = Settings::default();
-                self.write_or_warn(&s, None, &mut warnings);
+                match self.write(&s, None) {
+                    Ok(()) => {}
+                    // Not a first run: an earlier file was moved aside and never replaced.
+                    Err(e) if self.backup_name(0).exists() => {
+                        log::error!("cannot write settings after a reset: {e}");
+                        warnings.push(warning(WARN_MOVED));
+                        health = LoadHealth::Damaged;
+                    }
+                    Err(e) => {
+                        log::error!("cannot write settings: {e}; using them in memory only");
+                        warnings.push(warning(WARN_UNWRITABLE));
+                    }
+                }
                 s
             }
             Disk::Unreadable(e) => {
@@ -227,18 +245,30 @@ impl SettingsStore {
                 Settings::default()
             }
             Disk::Corrupt(reason) => {
-                log::warn!("settings file is unreadable ({reason}); backing up and using defaults");
-                warnings.push(warning(WARN_RESET));
-                match self.back_up() {
+                log::warn!("settings file is damaged ({reason}); backing up and using defaults");
+                let s = Settings::default();
+                // The file is reset only once both steps worked.
+                let note = match self.back_up() {
                     Ok(bad) => {
-                        log::warn!("corrupt settings moved to {}", bad.display());
-                        self.write_or_warn(&Settings::default(), None, &mut warnings);
+                        log::warn!("damaged settings moved to {}", bad.display());
+                        match self.write(&s, None) {
+                            Ok(()) => WARN_RESET,
+                            Err(e) => {
+                                log::error!("cannot write settings after the reset: {e}");
+                                WARN_MOVED
+                            }
+                        }
                     }
-                    Err(e) => log::error!(
-                        "cannot back up corrupt settings ({e}); keeping the file, using defaults"
-                    ),
+                    Err(e) => {
+                        log::error!("cannot back up damaged settings ({e}); keeping the file");
+                        WARN_DAMAGED
+                    }
+                };
+                warnings.push(warning(note));
+                if note != WARN_RESET {
+                    health = LoadHealth::Damaged;
                 }
-                Settings::default()
+                s
             }
             Disk::Valid {
                 settings,
@@ -396,14 +426,8 @@ impl SettingsStore {
     /// free-name check and the rename are separate steps, so two concurrent writers could pick
     /// the same name; that case is out of scope rather than guarded.
     fn back_up(&self) -> io::Result<PathBuf> {
-        let name = self.path.file_name().map_or_else(
-            || "settings.toml".into(),
-            |n| n.to_string_lossy().into_owned(),
-        );
-        let dir = self.path.parent().unwrap_or_else(|| Path::new("."));
-        let target = std::iter::once(format!("{name}.bad"))
-            .chain((1..=MAX_BACKUPS).map(|n| format!("{name}.bad.{n}")))
-            .map(|file| dir.join(file))
+        let target = (0..=MAX_BACKUPS)
+            .map(|n| self.backup_name(n))
             .find(|candidate| !candidate.exists())
             .ok_or_else(|| {
                 io::Error::new(
@@ -413,6 +437,16 @@ impl SettingsStore {
             })?;
         fs::rename(&self.path, &target)?;
         Ok(target)
+    }
+
+    /// `settings.toml.bad` for 0, else `settings.toml.bad.<n>`.
+    fn backup_name(&self, n: u32) -> PathBuf {
+        let mut name = self.path.clone().into_os_string();
+        name.push(".bad");
+        if n > 0 {
+            name.push(format!(".{n}"));
+        }
+        name.into()
     }
 
     fn io_error(&self, source: io::Error) -> StoreError {
@@ -879,9 +913,10 @@ mod tests {
         for n in 1..100 {
             fs::create_dir_all(dir.join(format!("settings.toml.bad.{n}"))).unwrap();
         }
-        let (s, w) = store.load();
-        assert_eq!(s, Settings::default());
-        assert!(has(&w, WARN_RESET));
+        let loaded = store.load_checked();
+        assert_eq!(loaded.settings, Settings::default());
+        assert_eq!(loaded.health, LoadHealth::Damaged);
+        assert!(!has(&loaded.warnings, WARN_RESET), "nothing was reset");
         assert_eq!(
             fs::read_to_string(store.path()).unwrap(),
             "broken = = ",
@@ -905,9 +940,22 @@ mod tests {
             )
             .unwrap();
         }
-        let (s, w) = store.load();
-        assert_eq!(s, Settings::default());
-        assert!(has(&w, WARN_RESET));
+        // MP-10: the file was not reset, so nobody is told that it was, and the defaults count
+        // as a stand-in.
+        for _ in 0..2 {
+            let loaded = store.load_checked();
+            assert_eq!(loaded.settings, Settings::default());
+            assert_eq!(loaded.health, LoadHealth::Damaged);
+            assert!(!loaded.health.intent_known());
+            assert!(has(&loaded.warnings, WARN_DAMAGED) && !has(&loaded.warnings, WARN_RESET));
+        }
+        for n in 1..=MAX_BACKUPS {
+            assert_eq!(
+                fs::read_to_string(store.backup_name(n)).unwrap(),
+                format!("backup {n}")
+            );
+        }
+        assert!(store.reset().is_err(), "starting over needs a backup too");
         assert_eq!(
             fs::read_to_string(store.path().with_file_name("settings.toml.bad.99")).unwrap(),
             "backup 99",
@@ -918,6 +966,44 @@ mod tests {
             "fresh = = bad",
             "with no free name the corrupt file stays where it is"
         );
+
+        // The user frees one name: the next try backs up, resets and says so.
+        fs::remove_file(store.backup_name(7)).unwrap();
+        let loaded = store.load_checked();
+        assert_eq!(loaded.health, LoadHealth::Good);
+        assert!(has(&loaded.warnings, WARN_RESET));
+        assert_eq!(
+            fs::read_to_string(store.backup_name(7)).unwrap(),
+            "fresh = = bad"
+        );
+        assert!(store.load_checked().warnings.is_empty());
+        cleanup(dir);
+    }
+
+    /// MP-10: the damaged file is moved aside, but no new one can be written. That is neither a
+    /// reset nor, on the next start, a first run.
+    #[test]
+    fn a_reset_that_could_not_be_written_is_not_a_first_run() {
+        let (dir, _) = fixture("movedonly");
+        // Room for `.bad` within the 255 characters of a file name, but not for a temp file's
+        // suffix: the backup works and every write fails, on every platform and for every user.
+        let store = SettingsStore::new(dir.join("s".repeat(248)));
+        write_raw(&store, "broken = = ");
+        for start in 0..2 {
+            let loaded = store.load_checked();
+            assert_eq!(loaded.health, LoadHealth::Damaged, "start {start}");
+            assert!(has(&loaded.warnings, WARN_MOVED), "{:?}", loaded.warnings);
+            assert_eq!(loaded.warnings.len(), 1);
+        }
+        assert_eq!(
+            fs::read_to_string(store.backup_name(0)).unwrap(),
+            "broken = = "
+        );
+        // Without a backup it is a first run in a folder that cannot be written.
+        fs::remove_file(store.backup_name(0)).unwrap();
+        let loaded = store.load_checked();
+        assert_eq!(loaded.health, LoadHealth::Good);
+        assert!(has(&loaded.warnings, WARN_UNWRITABLE));
         cleanup(dir);
     }
 

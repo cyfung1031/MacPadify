@@ -320,6 +320,18 @@ pub fn warning_text(message_id: &str) -> &'static str {
         "warn-admin-not-running" => {
             "Not in effect: MacPadify runs without administrator rights. Switch this off and on again."
         }
+        "warn-autostart-conflict" => {
+            "Something else starts at sign-in under MacPadify's name, so MacPadify left it alone."
+        }
+        "warn-admin-still-running" => {
+            "MacPadify still runs with administrator rights. To drop them, quit it from the tray and start it again."
+        }
+        "warn-settings-damaged" => {
+            "The settings file is damaged and could not be backed up, so MacPadify is off and changes nothing in Windows. The file is unchanged. Delete old settings.toml.bad files in the data folder, then try again."
+        }
+        "warn-settings-moved" => {
+            "The settings file was damaged and is kept as settings.toml.bad, but a new one can't be written. MacPadify is off and changes nothing in Windows."
+        }
         "warn-settings-reset" => "Settings file was unreadable and has been reset.",
         "warn-settings-unreadable" => {
             "The settings file can't be read, so MacPadify is off and changes nothing in Windows."

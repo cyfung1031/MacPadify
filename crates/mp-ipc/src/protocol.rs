@@ -89,6 +89,9 @@ pub enum UiToAgent {
         /// `true` to enable the elevated logon task, `false` to remove it.
         enabled: bool,
     },
+    /// Entries at sign-in that something else made under MacPadify's name
+    /// (`AgentStatus::autostart_conflict`): the user confirmed that MacPadify may replace them.
+    ClaimAutostart,
     /// Record raw reports to a `.mprec` file until stopped; agent replies with the path.
     Record {
         /// `true` to start recording, `false` to stop and save.
@@ -96,6 +99,7 @@ pub enum UiToAgent {
         /// Free-text note stored with the recording. Empty when not set.
         note: String,
         /// The touchpad to record. `None` (a peer that predates this field) records the first.
+        /// An agent without [`Capabilities::record_device`] ignores it and records the first.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         device: Option<DeviceId>,
     },
@@ -158,13 +162,14 @@ pub enum AgentToUi {
     RecordingSaved {
         /// Path of the `.mprec` file on the agent's machine.
         path: String,
-        /// Reports in the file.
-        #[serde(default)]
-        reports: u64,
-        /// Reports lost because the disk was too slow.
-        #[serde(default)]
-        dropped: u64,
-        /// The touchpad was disconnected during the recording.
+        /// Reports in the file. `None`: the agent predates the count, which says nothing about
+        /// the file.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reports: Option<u64>,
+        /// Reports lost because the disk was too slow. `None` as for `reports`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dropped: Option<u64>,
+        /// The touchpad was disconnected during the recording. Only certain when `reports` is set.
         #[serde(default)]
         disconnected: bool,
     },
@@ -227,6 +232,10 @@ pub struct AgentStatus {
     /// chooses `ResetSettings`. Edits are refused meanwhile.
     #[serde(default)]
     pub settings_held: bool,
+    /// What an entry at sign-in starts that has MacPadify's name but is not known to be this
+    /// installation's. It is left alone until the user sends `ClaimAutostart`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub autostart_conflict: Option<String>,
 }
 
 /// What the system touchpad interface supports on this machine.
@@ -238,6 +247,10 @@ pub struct Capabilities {
     pub click_force: bool,
     /// SPI_SETTOUCHPADPARAMETERS available (else registry-only, may need sign-out).
     pub live_system_settings: bool,
+    /// The agent records the touchpad named in `Record::device`. Missing from an older agent,
+    /// which always records the first one.
+    #[serde(default)]
+    pub record_device: bool,
 }
 
 /// One row in the gesture log. Text is pre-rendered by the agent from the mapper result.

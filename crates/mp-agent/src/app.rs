@@ -16,8 +16,9 @@ use mp_platform::{
     SuppressPolicy, Suppressor, SystemTouchpad, Tray, TrayCommand, TrayState,
 };
 
+use crate::autostart::Registration;
 use crate::engine_thread::EngineThread;
-use crate::ipc_server::Closer;
+use crate::ipc_server::{Closer, LINGER};
 use crate::msg::{AgentMsg, ClientId, EngineCtl};
 use crate::system::Originals;
 
@@ -79,15 +80,15 @@ fn final_release(output: &mut dyn OutputSink, wait: Duration, step: Duration) ->
 const OUTPUT_QUEUE: usize = 256;
 /// The agent thread's inbox (engine, IPC, tray). Bounded so a stalled agent thread cannot grow
 /// memory without limit: the engine thread drops visualizer frames and gesture-log entries when
-/// it is full and never blocks on it; IPC readers and the tray forwarder wait, which slows their
-/// sources. About 4 s of visualizer frames (at most 60 a second). The channel allocates every
-/// slot up front, so the size is memory the agent always uses.
-const AGENT_QUEUE: usize = 256;
+/// it is full and never blocks on it (what must arrive, it offers again); IPC readers and the tray
+/// forwarder wait, which slows their sources. About 1 s of visualizer frames (at most 60 a
+/// second). The channel allocates every slot up front, so the size is memory the agent always uses.
+const AGENT_QUEUE: usize = 64;
 
 /// How a client's connection ends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Goodbye {
-    /// What is queued is still sent, and the client gets a moment to read it.
+    /// What is queued is still sent, and the client gets [`LINGER`] to read it.
     AfterQueue,
     /// The client does not read: its connection is cut, also under a write in progress.
     Now,
@@ -199,6 +200,10 @@ pub struct App {
     side_backoff: Backoff,
     system_touchpad: Box<dyn SystemTouchpad>,
     autostart: Box<dyn Autostart>,
+    /// Tells this installation's autostart entries from others.
+    registration: Registration,
+    /// The user confirmed that the next change may replace entries of others.
+    claim_autostart: bool,
     elevation: Box<dyn Elevation>,
     suppressor: Box<dyn Suppressor>,
     hotkeys: Box<dyn Hotkeys>,
@@ -323,8 +328,13 @@ impl App {
                 haptics: c.haptics,
                 click_force: c.click_force,
                 live_system_settings: c.live_apply,
+                ..Capabilities::default()
             })
             .unwrap_or_default();
+        let capabilities = Capabilities {
+            record_device: true,
+            ..capabilities
+        };
         let status = AgentStatus {
             paused,
             elevated: elevation.is_elevated(),
@@ -361,6 +371,8 @@ impl App {
             side_backoff: Backoff::default(),
             system_touchpad,
             autostart,
+            registration: Registration::new(recovery),
+            claim_autostart: false,
             elevation,
             suppressor,
             hotkeys,
@@ -563,6 +575,13 @@ impl App {
                     }
                 }
             }
+            UiToAgent::ClaimAutostart => {
+                if self.status.autostart_conflict.is_some() && self.health.intent_known() {
+                    self.claim_autostart = true;
+                    self.applied.autostart = None;
+                    self.apply_and_report();
+                }
+            }
             UiToAgent::SubscribeFrames { enabled } => {
                 if let Some(c) = self.clients.get_mut(&client) {
                     c.frames = enabled;
@@ -591,7 +610,7 @@ impl App {
                 note,
                 device,
             } => self.start_recording(client, note, device),
-            UiToAgent::Record { enabled: false, .. } => self.stop_recording(false),
+            UiToAgent::Record { enabled: false, .. } => self.stop_recording(),
             UiToAgent::OpenLogsFolder => {
                 if let Err(e) = mp_platform::open_folder(&self.logs_dir) {
                     self.send(
@@ -609,7 +628,16 @@ impl App {
                     log::debug!("ipc client {client}: an answer to no awaited Activate ignored");
                 }
             }
-            UiToAgent::Quit => return false,
+            UiToAgent::Quit => {
+                // The helper that asks for this while the administrator mode is changed goes on
+                // from the settings file. Without the last edits in it, this agent stays, the helper
+                // gives up and nothing has changed.
+                if self.admin_switch_until.is_some() && self.flush_save().is_err() {
+                    log::error!("not quitting for the administrator mode: settings are not saved");
+                    return true;
+                }
+                return false;
+            }
         }
         true
     }
@@ -666,11 +694,11 @@ impl App {
     /// place (exactly once per overdue `Activate`).
     fn tick(&mut self, now: Instant) {
         if self.save_due.is_some_and(|due| due <= now) {
-            self.flush_save();
+            let _ = self.flush_save();
         }
         if self.recording.as_ref().is_some_and(|r| r.expired(now)) {
             log::info!("recording reached its time limit");
-            self.stop_recording(false);
+            self.stop_recording();
         }
         if self.retry_due.is_some_and(|due| due <= now) {
             self.apply_and_report();
@@ -800,17 +828,18 @@ impl App {
             self.broadcast_settings(None);
             return;
         } else {
-            // The helper edits the file, so it must hold everything up to now.
-            self.flush_save();
             let arg = if enabled {
                 "--apply-elevation=on"
             } else {
                 "--apply-elevation=off"
             };
-            self.elevation
-                .relaunch_elevated(&[arg])
+            // The helper goes on from the file, so it must hold everything up to now.
+            self.flush_save()
+                .and_then(|()| {
+                    let started = self.elevation.relaunch_elevated(&[arg]);
+                    started.map_err(|e| e.to_string())
+                })
                 .err()
-                .map(|e| e.to_string())
         };
         match refused {
             None => self.admin_switch_until = Some(Instant::now() + ADMIN_SWITCH_WAIT),
@@ -829,13 +858,17 @@ impl App {
     }
 
     /// Save the settings if they are pending. A failed save stays pending and is retried after
-    /// a delay; shutdown makes one more attempt regardless of the delay.
-    fn flush_save(&mut self) {
+    /// a delay; shutdown makes one more attempt regardless of the delay. `Ok` means that the file
+    /// holds the settings in effect.
+    fn flush_save(&mut self) -> Result<(), String> {
         if self.save_due.take().is_none() {
-            return;
+            return Ok(());
         }
         match self.store.save(&self.settings) {
-            Ok(()) => self.save_backoff.reset(),
+            Ok(()) => {
+                self.save_backoff.reset();
+                Ok(())
+            }
             Err(e) => {
                 let delay = self.save_backoff.next_delay();
                 log::error!("saving settings failed (retrying in {delay:?}): {e}");
@@ -847,6 +880,7 @@ impl App {
                         detail: detail.clone(),
                     })
                 });
+                Err(detail)
             }
         }
     }
@@ -909,6 +943,9 @@ impl App {
             if admin_pending {
                 self.effect_warnings
                     .insert("general.work_with_admin_apps", "warn-admin-not-running");
+            } else if self.status.elevated && !g.work_with_admin_apps {
+                self.effect_warnings
+                    .insert("general.work_with_admin_apps", "warn-admin-still-running");
             }
             failed |= !self.apply_windows_plan(want.plan, restore_removed);
             failed |= !self.apply_autostart(want.autostart);
@@ -977,9 +1014,14 @@ impl App {
         }
     }
 
-    /// Returns false when it has to be tried again.
+    /// Returns false when it has to be tried again. An entry of someone else is not: it waits for
+    /// the user, and is looked at again when the mode changes or MacPadify starts.
     fn apply_autostart(&mut self, want: AutostartMode) -> bool {
+        const ROW: &str = "general.launch_at_login";
         if self.applied.autostart == Some(want) {
+            if self.status.autostart_conflict.is_some() {
+                self.effect_warnings.insert(ROW, "warn-autostart-conflict");
+            }
             return true;
         }
         self.applied.autostart = None;
@@ -993,18 +1035,34 @@ impl App {
         } else {
             want
         };
-        match self.autostart.set_mode(reachable) {
-            Ok(()) => {
-                self.applied.autostart = Some(want);
-                true
-            }
+        let claim = std::mem::take(&mut self.claim_autostart);
+        let result = self
+            .registration
+            .set_mode(self.autostart.as_mut(), reachable, claim);
+        let mut conflict = None;
+        let done = match result {
+            Ok(()) => true,
             Err(e) => {
                 log::warn!("autostart: {e}");
-                self.effect_warnings
-                    .insert("general.launch_at_login", "warn-autostart-pending");
-                false
+                let (note, done) = match e {
+                    mp_platform::Error::AutostartConflict(what) => {
+                        conflict = Some(what);
+                        ("warn-autostart-conflict", true)
+                    }
+                    _ => ("warn-autostart-pending", false),
+                };
+                self.effect_warnings.insert(ROW, note);
+                done
             }
+        };
+        if done {
+            self.applied.autostart = Some(want);
         }
+        if self.status.autostart_conflict != conflict {
+            self.status.autostart_conflict = conflict;
+            self.broadcast_status();
+        }
+        done
     }
 
     /// Returns false when it has to be tried again. A hotkey another program owns is not: it is
@@ -1079,8 +1137,11 @@ impl App {
         let Some(c) = self.clients.remove(&client) else {
             return;
         };
-        if how == Goodbye::Now {
-            c.closer.close();
+        // Nothing more is queued: the writer ends once it has sent what is.
+        drop(c.tx);
+        match how {
+            Goodbye::Now => c.closer.close(),
+            Goodbye::AfterQueue => c.closer.finish(LINGER),
         }
         self.activate.on_client_gone(client);
         self.update_tees();
@@ -1190,20 +1251,17 @@ impl App {
         }
     }
 
+    /// The engine marks a recording whose touchpad went away, and always sends a device list after
+    /// that. The list itself does not tell: the touchpad may be back in it already.
     fn stop_recording_of_a_lost_touchpad(&mut self) {
-        let lost = self
-            .recording
-            .as_ref()
-            .is_some_and(|r| self.devices.iter().all(|d| d.id != r.device()));
-        if lost {
+        if self.recording.as_ref().is_some_and(|r| r.is_lost()) {
             log::warn!("the touchpad being recorded was disconnected");
-            self.stop_recording(true);
+            self.stop_recording();
         }
     }
 
-    /// Stops the recording, if any, and tells every window what was saved. `disconnected`: the
-    /// touchpad went away, so the recording is cut short.
-    fn stop_recording(&mut self, disconnected: bool) {
+    /// Stops the recording, if any, and tells every window what was saved.
+    fn stop_recording(&mut self) {
         let Some(recorder) = self.recording.take() else {
             return;
         };
@@ -1216,9 +1274,9 @@ impl App {
         let msg = match result {
             Ok(done) => AgentToUi::RecordingSaved {
                 path: done.path.display().to_string(),
-                reports: done.reports,
-                dropped: done.dropped,
-                disconnected,
+                reports: Some(done.reports),
+                dropped: Some(done.dropped),
+                disconnected: done.disconnected,
             },
             Err(detail) => {
                 log::error!("recording failed: {detail}");
@@ -1234,7 +1292,7 @@ impl App {
     /// Persist, stop input, let the engine and output threads finish (the output thread's final
     /// `release_all` is the stuck-button guard), then restore Windows gestures if configured.
     fn shutdown(mut self) {
-        self.flush_save();
+        let _ = self.flush_save();
         self.input = None;
         let _ = self.engine.send(EngineCtl::Shutdown);
         for t in self.threads.drain(..) {
@@ -1271,6 +1329,7 @@ mod tests {
     use mp_config::SystemTouchpadKey as K;
     use mp_ipc::PROTOCOL_VERSION;
     use mp_platform::mock::{MemorySystemTouchpad, MockOptions};
+    use mp_platform::startup::Ownership;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex;
 
@@ -1380,6 +1439,8 @@ mod tests {
             side_backoff: Backoff::default(),
             system_touchpad: touchpad,
             autostart: p.autostart,
+            registration: Registration::new(paths),
+            claim_autostart: false,
             elevation: p.elevation,
             suppressor: p.suppressor,
             hotkeys: Box::new(hotkeys),
@@ -1580,7 +1641,7 @@ mod tests {
             7,
             Client {
                 tx,
-                closer: Closer::new(|| {}),
+                closer: Closer::new(|| {}, crossbeam_channel::never()),
                 window: true,
                 session: crate::session::Session::default(),
                 frames: false,
@@ -1889,7 +1950,7 @@ mod tests {
             fn mode(&self) -> mp_platform::Result<AutostartMode> {
                 Ok(AutostartMode::Elevated)
             }
-            fn set_mode(&mut self, _: AutostartMode) -> mp_platform::Result<()> {
+            fn set_mode(&mut self, _: AutostartMode, _: &Ownership) -> mp_platform::Result<()> {
                 if self.0 == 0 {
                     return Ok(());
                 }
@@ -1989,21 +2050,35 @@ mod tests {
             let mut app = ui_test_app("closer");
             let closed = Arc::new(AtomicUsize::new(0));
             let counted = closed.clone();
-            let (tx, _rx) = bounded(2);
+            let (tx, rx) = bounded(2);
+            let (connected, hung_up) = bounded(0);
+            let cut = move || {
+                counted.fetch_add(1, Ordering::SeqCst);
+            };
             app.on_msg(AgentMsg::ClientConnected {
                 client: 1,
                 tx,
-                closer: Closer::new(move || {
-                    counted.fetch_add(1, Ordering::SeqCst);
-                }),
+                closer: Closer::new(cut, hung_up),
             });
             hello(&mut app, 1, false);
             if evict {
                 (0..3).for_each(|_| app.broadcast_status());
-            } else {
-                app.on_msg(AgentMsg::ClientGone { client: 1 });
+                assert_eq!(closed.load(Ordering::SeqCst), 1, "at once");
+                continue;
             }
-            assert_eq!(closed.load(Ordering::SeqCst), usize::from(evict));
+            app.remove_client(1, Goodbye::AfterQueue);
+            assert_eq!(rx.iter().count(), 1, "the queue ends, and is read");
+            assert_eq!(
+                closed.load(Ordering::SeqCst),
+                0,
+                "the client may still read"
+            );
+            drop(connected);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while closed.load(Ordering::SeqCst) == 0 {
+                assert!(Instant::now() < deadline, "cut once it has hung up");
+                std::thread::yield_now();
+            }
         }
     }
 
@@ -2119,9 +2194,10 @@ mod tests {
                 button: false,
             });
         }
-        drop(tap);
+        // It is back already when the agent hears of it: the recording is over all the same.
+        tap.lost();
         drain(&rx);
-        app.on_msg(AgentMsg::Devices(vec![a]));
+        app.on_msg(AgentMsg::Devices(vec![a, b.clone()]));
 
         let saved = drain(&rx).into_iter().find_map(|m| match m {
             AgentToUi::RecordingSaved {
@@ -2133,12 +2209,290 @@ mod tests {
             _ => None,
         });
         let (path, reports, disconnected) = saved.expect("the window is told");
-        assert_eq!((reports, disconnected), (3, true));
+        assert_eq!((reports, disconnected), (Some(3), true));
         let file = std::io::BufReader::new(std::fs::File::open(&path).unwrap());
         let read = mp_core::record::read(file).unwrap();
         assert_eq!(read.header.device, b);
         assert!(read.reports.iter().all(|r| r.device == b.id));
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// MP-26 end to end over the real, bounded inbox: it is full when the recorded touchpad goes,
+    /// and nothing happens on the touchpads after that. The recording still ends, once, with the
+    /// right counts, and the device list is current.
+    #[test]
+    fn an_unplug_behind_a_full_inbox_still_ends_the_recording() {
+        use mp_platform::mock::{MockDisplays, MockForeground};
+        use mp_platform::InputEvent;
+        for comes_back in [false, true] {
+            let mut app = ui_test_app("record-full");
+            let (inbox_tx, inbox) = bounded(4);
+            let (input, input_rx) = bounded(64);
+            let (ctl, ctl_rx) = unbounded();
+            let (out, _out_rx) = unbounded();
+            let engine = EngineThread::spawn(
+                app.settings.clone(),
+                false,
+                input_rx,
+                ctl_rx,
+                out,
+                inbox_tx.clone(),
+                Box::new(MockForeground),
+                Box::new(MockDisplays),
+            );
+            app.engine = ctl;
+            let rx = connect(&mut app, 1);
+            hello(&mut app, 1, true);
+            let pad = |id| DeviceInfo {
+                id: DeviceId(id),
+                ..DeviceInfo::mock()
+            };
+            let soon = Duration::from_secs(5);
+            for id in [1, 2] {
+                input.send(InputEvent::DeviceAdded(pad(id))).unwrap();
+                app.on_msg(inbox.recv_timeout(soon).unwrap());
+            }
+            app.on_msg(AgentMsg::Ui {
+                client: 1,
+                msg: UiToAgent::Record {
+                    enabled: true,
+                    note: String::new(),
+                    device: Some(DeviceId(2)),
+                },
+            });
+            assert!(app.status.recording);
+            // The engine takes control messages before input, so the recording has started.
+            let report = |id, t| {
+                InputEvent::Report(mp_core::RawReport {
+                    device: DeviceId(id),
+                    t: mp_core::Micros(t),
+                    scan_time: None,
+                    contact_count: Some(0),
+                    contacts: Default::default(),
+                    button: false,
+                })
+            };
+            while inbox_tx.try_send(AgentMsg::DeviceUnavailable).is_ok() {}
+            for t in 0..6 {
+                input.send(report(1 + t % 2, t)).unwrap();
+            }
+            input.send(InputEvent::DeviceRemoved(DeviceId(2))).unwrap();
+            if comes_back {
+                input.send(InputEvent::DeviceAdded(pad(2))).unwrap();
+                input.send(report(2, 9)).unwrap();
+            }
+            let recorder = app.recording.as_ref().unwrap();
+            let deadline = Instant::now() + soon;
+            while !recorder.is_lost() || !input.is_empty() {
+                assert!(Instant::now() < deadline, "the engine saw the unplug");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert!(inbox.is_full(), "the unplug found no room");
+
+            drain(&rx);
+            while let Ok(msg) = inbox.recv_timeout(Duration::from_millis(300)) {
+                app.on_msg(msg);
+            }
+            let saved: Vec<_> = drain(&rx)
+                .into_iter()
+                .filter_map(|m| match m {
+                    AgentToUi::RecordingSaved {
+                        path,
+                        reports,
+                        dropped,
+                        disconnected,
+                    } => {
+                        let _ = std::fs::remove_file(path);
+                        Some((reports, dropped, disconnected))
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(saved, [(Some(3), Some(0), true)], "told exactly once");
+            assert!(!app.status.recording);
+            let ids: Vec<u64> = app.devices.iter().map(|d| d.id.0).collect();
+            assert_eq!(ids, if comes_back { vec![1, 2] } else { vec![1] });
+            app.engine.send(EngineCtl::Shutdown).unwrap();
+            engine.join().unwrap();
+        }
+    }
+
+    /// MP-10: a damaged settings file that cannot be backed up changes nothing in Windows and
+    /// nothing at sign-in. Once a backup works, everything is applied, once.
+    #[test]
+    fn a_damaged_file_without_a_backup_changes_nothing_until_it_can_be_replaced() {
+        #[derive(Clone, Default)]
+        struct Counting(Arc<Mutex<Vec<AutostartMode>>>);
+        impl Autostart for Counting {
+            fn mode(&self) -> mp_platform::Result<AutostartMode> {
+                Ok(AutostartMode::Off)
+            }
+            fn set_mode(&mut self, m: AutostartMode, _: &Ownership) -> mp_platform::Result<()> {
+                self.0.lock().unwrap().push(m);
+                Ok(())
+            }
+        }
+        let paths = scratch_paths("held-backup");
+        std::fs::create_dir_all(&paths.root).unwrap();
+        std::fs::write(paths.settings(), "broken = = ").unwrap();
+        let slot = |n: u32| match n {
+            0 => paths.root.join("settings.toml.bad"),
+            n => paths.root.join(format!("settings.toml.bad.{n}")),
+        };
+        (0..100).for_each(|n| std::fs::write(slot(n), format!("{n}")).unwrap());
+
+        let mock = MemorySystemTouchpad::default();
+        let state = mock.shared();
+        let mut app = test_app(&paths, Box::new(mock), FlakyHotkeys::default());
+        let autostart = Counting::default();
+        app.autostart = Box::new(autostart.clone());
+        app.adopt(app.store.load_checked());
+        assert_eq!(app.activity(), TrayState::Off);
+        let rx = connect(&mut app, 1);
+        hello(&mut app, 1, true);
+        let retry = |app: &mut App| {
+            app.on_msg(AgentMsg::Ui {
+                client: 1,
+                msg: UiToAgent::RetrySettings,
+            })
+        };
+        retry(&mut app);
+        assert!(app.status.settings_held);
+        assert!(state.lock().unwrap().calls.is_empty(), "no touchpad call");
+        assert!(autostart.0.lock().unwrap().is_empty(), "no autostart call");
+        assert!(!paths.windows_originals().exists());
+        let notes = drain(&rx).into_iter().filter_map(|m| match m {
+            AgentToUi::Welcome { state, .. } => Some(state.warnings),
+            AgentToUi::SettingsApplied { warnings, .. } => Some(warnings),
+            _ => None,
+        });
+        assert!(notes
+            .flatten()
+            .all(|w| w.message_id == "warn-settings-damaged"));
+        let kept = std::fs::read_to_string(paths.settings()).unwrap();
+        assert_eq!(kept, "broken = = ");
+
+        std::fs::remove_file(slot(42)).unwrap();
+        retry(&mut app);
+        assert!(!app.status.settings_held);
+        assert_eq!(std::fs::read_to_string(slot(42)).unwrap(), "broken = = ");
+        assert_eq!(*autostart.0.lock().unwrap(), [AutostartMode::User]);
+        let calls = state.lock().unwrap().calls.len();
+        assert!(calls > 0);
+        retry(&mut app);
+        assert_eq!(state.lock().unwrap().calls.len(), calls, "applied once");
+    }
+
+    /// MP-09: someone else's entry is noted, not retried, and replaced only when the user says so.
+    #[test]
+    fn an_entry_of_someone_else_waits_for_the_user() {
+        #[derive(Clone, Default)]
+        struct Taken(Arc<Mutex<Vec<bool>>>);
+        impl Autostart for Taken {
+            fn mode(&self) -> mp_platform::Result<AutostartMode> {
+                Ok(AutostartMode::Off)
+            }
+            fn set_mode(&mut self, _: AutostartMode, o: &Ownership) -> mp_platform::Result<()> {
+                self.0.lock().unwrap().push(o.claim);
+                if o.claim {
+                    return Ok(());
+                }
+                Err(mp_platform::Error::AutostartConflict("Run entry: X".into()))
+            }
+        }
+        let mut app = ui_test_app("autostart-conflict");
+        let calls = Taken::default();
+        app.autostart = Box::new(calls.clone());
+        let rx = connect(&mut app, 1);
+        hello(&mut app, 1, true);
+        let edit = |app: &mut App, speed: f32| {
+            let mut s = (*app.settings).clone();
+            s.point_click.tracking_speed = speed;
+            app.set_settings(s, None);
+        };
+        edit(&mut app, 0.2);
+        edit(&mut app, 0.3);
+        let row = "general.launch_at_login";
+        assert_eq!(
+            app.effect_warnings.get(row),
+            Some(&"warn-autostart-conflict"),
+            "it stays through other edits"
+        );
+        assert!(app.retry_due.is_none());
+        assert_eq!(*calls.0.lock().unwrap(), [false], "and is asked for once");
+        assert!(drain(&rx).iter().any(|m| matches!(
+            m,
+            AgentToUi::Status { status } if status.autostart_conflict.as_deref() == Some("Run entry: X")
+        )));
+
+        let claim = |app: &mut App| {
+            app.on_msg(AgentMsg::Ui {
+                client: 1,
+                msg: UiToAgent::ClaimAutostart,
+            })
+        };
+        claim(&mut app);
+        assert_eq!(app.effect_warnings.get(row), None);
+        assert_eq!(app.status.autostart_conflict, None);
+        claim(&mut app);
+        assert_eq!(*calls.0.lock().unwrap(), [false, true], "one confirmation");
+    }
+
+    /// MP-08: the helper goes on from the settings file, so it is not started, and this agent does
+    /// not make room for it, while an edit is not saved.
+    #[test]
+    fn the_admin_mode_waits_for_a_failed_save() {
+        let (mut app, rx, fake) = {
+            let mut app = ui_test_app("admin-unsaved");
+            let fake = FakeElevation::default();
+            app.elevation = Box::new(fake.clone());
+            let rx = connect(&mut app, 1);
+            hello(&mut app, 1, true);
+            (app, rx, fake)
+        };
+        let path = app.store.path().to_owned();
+        std::fs::create_dir_all(&path).unwrap(); // Every save fails.
+        let ask = |app: &mut App, msg| app.on_msg(AgentMsg::Ui { client: 1, msg });
+        let on = UiToAgent::SetWorkWithAdminApps { enabled: true };
+        let mut s = (*app.settings).clone();
+        s.point_click.tap_to_click = false;
+        app.set_settings(s.clone(), None);
+        drain(&rx);
+        ask(&mut app, on.clone());
+        assert!(fake.calls.lock().unwrap().is_empty(), "no prompt");
+        assert!(app.admin_switch_until.is_none());
+        assert!(app.save_due.is_some(), "the edit is kept and saved later");
+        assert!(!app.settings.point_click.tap_to_click);
+        assert!(drain(&rx).iter().any(|m| matches!(
+            m,
+            AgentToUi::Error { message_id, .. } if message_id == "err-elevation"
+        )));
+
+        // Saved, so the prompt opens; meanwhile another edit cannot be saved.
+        std::fs::remove_dir(&path).unwrap();
+        ask(&mut app, on);
+        assert_eq!(fake.calls.lock().unwrap().len(), 1);
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        s.point_click.tracking_speed = 0.9;
+        app.set_settings(s, None);
+        assert!(ask(&mut app, UiToAgent::Quit), "it stays");
+        std::fs::remove_dir(&path).unwrap();
+        assert!(!ask(&mut app, UiToAgent::Quit), "now the file has it");
+        let saved = app.store.load().0;
+        assert_eq!(saved.point_click.tracking_speed, 0.9);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn rights_that_were_dropped_only_in_the_settings_are_reported() {
+        let mut app = ui_test_app("admin-still");
+        app.status.elevated = true;
+        app.apply_side_effects();
+        assert_eq!(
+            app.effect_warnings.get("general.work_with_admin_apps"),
+            Some(&"warn-admin-still-running")
+        );
     }
 
     static LAUNCHES: AtomicUsize = AtomicUsize::new(0);
@@ -2167,7 +2521,7 @@ mod tests {
         app.on_msg(AgentMsg::ClientConnected {
             client,
             tx,
-            closer: Closer::new(|| {}),
+            closer: Closer::new(|| {}, crossbeam_channel::never()),
         });
         rx
     }

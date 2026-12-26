@@ -14,7 +14,7 @@ use std::process::Command;
 
 use super::registry;
 use super::token::user_sid;
-use crate::startup::{self, StartupEntries, TaskState};
+use crate::startup::{self, same_path, Entry, Ownership, StartupEntries};
 use crate::{Autostart, AutostartMode, Error, Result};
 
 /// The per-user Run key.
@@ -41,9 +41,13 @@ pub fn command_exe(command: &str) -> Option<&str> {
     }
 }
 
-/// Windows paths compare case-insensitively.
-fn same_path(a: &str, b: &Path) -> bool {
-    a.eq_ignore_ascii_case(&b.to_string_lossy())
+/// The entry whose command starts `target` (`None`: no executable could be told from `command`).
+fn entry_for(target: Option<&str>, command: &str, exe: &Path) -> Entry {
+    match target.filter(|t| !t.is_empty()) {
+        Some(t) if same_path(t, &exe.to_string_lossy()) => Entry::Current,
+        Some(t) => Entry::Other(t.to_owned()),
+        None => Entry::Other(command.to_owned()),
+    }
 }
 
 fn escape_xml(s: &str) -> String {
@@ -76,11 +80,16 @@ pub fn task_xml(sid: &str, exe: &Path) -> String {
     )
 }
 
+/// The text of the first `<tag>` of a task XML.
+fn element<'x>(xml: &'x str, tag: &str) -> Option<&'x str> {
+    let (_, rest) = xml.split_once(&format!("<{tag}>"))?;
+    let (text, _) = rest.split_once(&format!("</{tag}>"))?;
+    Some(text.trim())
+}
+
 /// The `<Command>` of a task XML, unescaped.
 pub fn task_command(xml: &str) -> Option<String> {
-    let start = xml.find("<Command>")? + "<Command>".len();
-    let end = start + xml[start..].find("</Command>")?;
-    let raw = xml[start..end].trim().trim_matches('"');
+    let raw = element(xml, "Command")?.trim_matches('"');
     Some(
         raw.replace("&quot;", "\"")
             .replace("&lt;", "<")
@@ -137,16 +146,28 @@ const NOT_FOUND: [i32; 2] = [0x8007_0002_u32 as i32, 0x8007_0003_u32 as i32];
 
 /// What a finished `schtasks /Query /XML /HRESULT` says about the task. The text of the errors
 /// is localized, so only the exit code tells "no such task" from "not allowed to look".
-fn task_state(code: Option<i32>, stdout: &str, stderr: &str, exe: &Path) -> TaskState {
+///
+/// The task is another user's only when it names a user by a SID that is not `sid`: tasks made here
+/// always do, and a task that names its user in another way is judged by what it starts.
+fn task_state(
+    code: Option<i32>,
+    stdout: &str,
+    stderr: &str,
+    exe: &Path,
+    sid: Option<&str>,
+) -> Entry {
     match code {
         Some(0) => match task_command(stdout) {
-            Some(command) => TaskState::Present {
-                ours: same_path(&command, exe),
+            Some(command) => match (element(stdout, "UserId"), sid) {
+                (Some(user), Some(sid)) if user.starts_with("S-1-") && user != sid => {
+                    Entry::OtherUser(command)
+                }
+                _ => entry_for(Some(&command), &command, exe),
             },
-            None => TaskState::Unknown("the logon task's definition cannot be read".into()),
+            None => Entry::Unknown("the logon task's definition cannot be read".into()),
         },
-        Some(c) if NOT_FOUND.contains(&c) => TaskState::Absent,
-        _ => TaskState::Unknown(format!(
+        Some(c) if NOT_FOUND.contains(&c) => Entry::Absent,
+        _ => Entry::Unknown(format!(
             "the logon task cannot be queried: {}",
             stderr.trim()
         )),
@@ -178,9 +199,19 @@ fn create_task(exe: &Path) -> Result<()> {
     result
 }
 
-/// Starts the logon task now (the elevated agent, without a UAC prompt).
-pub fn run_task() -> Result<()> {
-    schtasks_ok(&["/Run", "/TN", TASK_NAME])
+/// Starts the logon task now (the elevated agent, without a UAC prompt). Only when it starts `exe`:
+/// a task of someone else under this name must not be started with administrator rights.
+fn run_task(exe: &Path) -> Result<()> {
+    let entries = Entries {
+        exe: exe.to_owned(),
+    };
+    match entries.task() {
+        Entry::Current => schtasks_ok(&["/Run", "/TN", TASK_NAME]),
+        other => Err(Error::Os {
+            api: "logon task",
+            detail: format!("not this program's: {other:?}"),
+        }),
+    }
 }
 
 /// Starts the agent after the autostart mode changed: the logon task when `elevated` (falling
@@ -196,7 +227,7 @@ pub fn launch_agent(elevated: bool) -> Result<()> {
         })
     };
     if elevated {
-        match run_task() {
+        match run_task(&exe) {
             Ok(()) => Ok(()),
             Err(e) => {
                 log::warn!("starting the logon task failed ({e}); starting the agent directly");
@@ -230,15 +261,16 @@ struct Entries {
 }
 
 impl StartupEntries for Entries {
-    fn task(&self) -> TaskState {
+    fn task(&self) -> Entry {
         match schtasks(&["/Query", "/TN", TASK_NAME, "/XML", "/HRESULT"]) {
             Ok(out) => task_state(
                 out.status.code(),
                 &decode(&out.stdout),
                 &decode(&out.stderr),
                 &self.exe,
+                user_sid().ok(),
             ),
-            Err(e) => TaskState::Unknown(e.to_string()),
+            Err(e) => Entry::Unknown(e.to_string()),
         }
     }
 
@@ -250,9 +282,12 @@ impl StartupEntries for Entries {
         schtasks_ok(&["/Delete", "/TN", TASK_NAME, "/F"])
     }
 
-    fn run_value(&self) -> Result<Option<bool>> {
-        Ok(registry::read_string(RUN_KEY, RUN_VALUE)?
-            .map(|run| command_exe(&run).is_some_and(|p| same_path(p, &self.exe))))
+    fn run_value(&self) -> Entry {
+        match registry::read_string(RUN_KEY, RUN_VALUE) {
+            Ok(Some(run)) => entry_for(command_exe(&run), &run, &self.exe),
+            Ok(None) => Entry::Absent,
+            Err(e) => Entry::Unknown(e.to_string()),
+        }
     }
 
     fn write_run(&mut self) -> Result<()> {
@@ -271,12 +306,13 @@ impl Autostart for WindowsAutostart {
         })
     }
 
-    fn set_mode(&mut self, mode: AutostartMode) -> Result<()> {
+    fn set_mode(&mut self, mode: AutostartMode, ownership: &Ownership) -> Result<()> {
         startup::set_mode(
             &mut Entries {
                 exe: current_exe()?,
             },
             mode,
+            ownership,
         )
     }
 }
@@ -293,9 +329,15 @@ mod tests {
             cmd,
             r#""C:\Users\A B\MacPadify\macpadify.exe" --background"#
         );
-        assert!(same_path(command_exe(&cmd).unwrap(), exe));
+        assert_eq!(entry_for(command_exe(&cmd), &cmd, exe), Entry::Current);
         assert_eq!(command_exe(r"C:\x.exe --background"), Some(r"C:\x.exe"));
-        assert!(same_path(r"c:\USERS\a b\macpadify\MACPADIFY.EXE", exe));
+        let other_case = r"c:\USERS\a b\macpadify\MACPADIFY.EXE";
+        assert_eq!(entry_for(Some(other_case), "", exe), Entry::Current);
+        // The same file name elsewhere, or no executable at all, is someone else's.
+        for command in [r"D:\macpadify.exe", "\"\" -x"] {
+            let entry = entry_for(command_exe(command), command, exe);
+            assert_eq!(entry, Entry::Other(command.into()));
+        }
     }
 
     #[test]
@@ -316,12 +358,18 @@ mod tests {
     fn only_the_not_found_codes_mean_there_is_no_task() {
         let exe = Path::new(r"C:\a.exe");
         let xml = task_xml("S-1-5-21-1", exe);
-        let ours = TaskState::Present { ours: true };
-        assert_eq!(task_state(Some(0), &xml, "", exe), ours);
-        let moved = task_state(Some(0), &xml, "", Path::new(r"D:\a.exe"));
-        assert_eq!(moved, TaskState::Present { ours: false });
+        let sid = Some("S-1-5-21-1");
+        for sid in [sid, None] {
+            assert_eq!(task_state(Some(0), &xml, "", exe, sid), Entry::Current);
+        }
+        let moved = task_state(Some(0), &xml, "", Path::new(r"D:\a.exe"), sid);
+        assert_eq!(moved, Entry::Other(r"C:\a.exe".into()));
+        let theirs = task_state(Some(0), &xml, "", exe, Some("S-1-5-21-2"));
+        assert_eq!(theirs, Entry::OtherUser(r"C:\a.exe".into()));
+        let named = xml.replace("S-1-5-21-1", r"PC\me");
+        assert_eq!(task_state(Some(0), &named, "", exe, sid), Entry::Current);
         for code in NOT_FOUND {
-            assert_eq!(task_state(Some(code), "", "", exe), TaskState::Absent);
+            assert_eq!(task_state(Some(code), "", "", exe, sid), Entry::Absent);
         }
         for (code, out) in [
             (Some(0x8007_0005_u32 as i32), ""),
@@ -329,8 +377,8 @@ mod tests {
             (None, ""),
             (Some(0), "<Task/>"),
         ] {
-            let state = task_state(code, out, "denied", exe);
-            assert!(matches!(state, TaskState::Unknown(_)), "{code:?}");
+            let state = task_state(code, out, "denied", exe, sid);
+            assert!(matches!(state, Entry::Unknown(_)), "{code:?}");
         }
     }
 

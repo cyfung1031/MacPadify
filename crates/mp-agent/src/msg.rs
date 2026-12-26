@@ -30,6 +30,8 @@ pub enum AgentMsg {
         msg: UiToAgent,
     },
     Tray(TrayCommand),
+    /// The touchpads connected now. Several changes may arrive as one, so what happened to a
+    /// recording in between is told by the recording itself (`Recorder::is_lost`).
     Devices(Vec<DeviceInfo>),
     /// A possible touchpad is connected but cannot be read (it is retried).
     DeviceUnavailable,

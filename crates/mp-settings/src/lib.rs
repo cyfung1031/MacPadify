@@ -48,6 +48,8 @@ struct State {
     to_agent: Option<Sender<Outgoing>>,
     warnings: Vec<Warning>,
     devices: Vec<mp_core::DeviceInfo>,
+    /// The agent records the touchpad it is told to (`Capabilities::record_device`).
+    record_device: bool,
     /// Bound once to the Bridge and updated in place (no new model per frame).
     live_contacts: Rc<VecModel<LiveContact>>,
     gesture_log: Rc<VecModel<LogRow>>,
@@ -195,6 +197,7 @@ fn run_window() -> Result<(), slint::PlatformError> {
             }
         });
     }
+    bridge.on_claim_autostart(|| send(UiToAgent::ClaimAutostart));
     bridge.on_retry_settings(|| send(UiToAgent::RetrySettings));
     bridge.on_reset_settings(|| send(UiToAgent::ResetSettings));
     bridge.on_open_logs(|| send(UiToAgent::OpenLogsFolder));
@@ -202,14 +205,14 @@ fn run_window() -> Result<(), slint::PlatformError> {
         let weak = ui.as_weak();
         bridge.on_record(move |on| {
             let Some(ui) = weak.upgrade() else { return };
+            let b = ui.global::<Bridge<'_>>();
             STATE.with(|s| {
                 let st = s.borrow();
-                let picked = picked_device(&ui.global::<Bridge<'_>>(), &st);
-                st.send(UiToAgent::Record {
-                    enabled: on,
-                    note: String::new(),
-                    device: picked.map(|d| d.id),
-                });
+                let picked = picked_device(&b, &st).map(|d| d.id);
+                match record_request(on, picked, &st.devices, st.record_device) {
+                    Ok(msg) => st.send(msg),
+                    Err(why) => b.set_status_text(why.into()),
+                }
             });
         });
     }
@@ -323,6 +326,7 @@ fn on_incoming(ui: &AppWindow, st: &mut State, incoming: Incoming) {
                 st.settings = state.settings;
                 st.warnings = state.warnings;
                 st.devices = state.devices;
+                st.record_device = state.capabilities.record_device;
                 st.loaded_on = st.connection;
                 st.gate.welcomed();
                 b.set_admin_pending(false);
@@ -438,22 +442,49 @@ fn banner_text(warnings: &[Warning]) -> String {
     notes.join(" ")
 }
 
-/// What to say about a finished recording: where it is, and whether something is missing.
-fn recording_text(path: &str, reports: u64, dropped: u64, disconnected: bool) -> String {
-    if reports == 0 {
-        return format!("The recording is empty: no touchpad input arrived ({path})");
+/// The request to start or stop recording. An older agent always records its first touchpad, so
+/// picking another one is refused instead of recording the wrong one.
+fn record_request(
+    on: bool,
+    picked: Option<mp_core::DeviceId>,
+    devices: &[mp_core::DeviceInfo],
+    can_pick: bool,
+) -> Result<UiToAgent, &'static str> {
+    if on && !can_pick && picked != devices.first().map(|d| d.id) {
+        return Err(
+            "The MacPadify that runs is older and records only the first touchpad. Restart MacPadify",
+        );
     }
+    Ok(UiToAgent::Record {
+        enabled: on,
+        note: String::new(),
+        device: picked,
+    })
+}
+
+/// What to say about a finished recording: where it is, and whether something is missing. An older
+/// agent sends no counts (`None`); that says nothing about the file.
+fn recording_text(
+    path: &str,
+    reports: Option<u64>,
+    dropped: Option<u64>,
+    disconnected: bool,
+) -> String {
     let mut problems = Vec::new();
     if disconnected {
         problems.push("the touchpad was disconnected".to_owned());
     }
-    if dropped > 0 {
-        problems.push(format!("{dropped} reports were lost"));
+    if let Some(n @ 1..) = dropped {
+        problems.push(format!("{n} reports were lost"));
     }
-    if problems.is_empty() {
-        format!("Recording saved: {path} ({reports} reports)")
-    } else {
-        format!("Incomplete recording: {}. {path}", problems.join(" and "))
+    match (reports, problems.join(" and ")) {
+        (Some(0), why) if why.is_empty() => {
+            format!("The recording is empty: no touchpad input arrived ({path})")
+        }
+        (Some(0), why) => format!("The recording is empty: {why} ({path})"),
+        (_, why) if !why.is_empty() => format!("Incomplete recording: {why}. {path}"),
+        (Some(n), _) => format!("Recording saved: {path} ({n} reports)"),
+        (None, _) => format!("Recording saved: {path} (number of reports unknown)"),
     }
 }
 
@@ -510,6 +541,7 @@ fn apply_status(b: &Bridge<'_>, st: &State, s: &mp_ipc::AgentStatus) {
     b.set_paused(s.paused);
     b.set_touchpad_present(s.touchpad_present);
     b.set_elevated(s.elevated);
+    b.set_autostart_conflict(s.autostart_conflict.clone().unwrap_or_default().into());
     b.set_recording(s.recording);
     b.set_recording_device(s.recording_device.clone().unwrap_or_default().into());
     b.set_status_text(status_text(s, st.settings.general.enabled).into());
@@ -725,6 +757,8 @@ mod tests {
             "warn-settings-unreadable",
             "warn-settings-reset",
             "warn-settings-unwritable",
+            "warn-settings-damaged",
+            "warn-settings-moved",
         ] {
             assert!(!banner_text(&[note("general", id)]).is_empty(), "{id}");
         }
@@ -733,13 +767,36 @@ mod tests {
     #[test]
     fn a_recording_that_misses_something_says_so() {
         assert_eq!(
-            recording_text("f", 12, 0, false),
+            recording_text("f", Some(12), Some(0), false),
             "Recording saved: f (12 reports)"
         );
-        assert!(recording_text("f", 0, 0, false).contains("empty"));
-        let text = recording_text("f", 12, 3, true);
+        let empty = |dropped, gone| recording_text("f", Some(0), Some(dropped), gone);
+        assert!(empty(0, false).contains("empty: no touchpad input"));
+        let text = recording_text("f", Some(12), Some(3), true);
         assert!(text.contains("Incomplete") && text.contains("disconnected"));
         assert!(text.contains("3 reports were lost"), "{text}");
+        // MP-26: an empty file does not hide why, and a missing count is not an empty file.
+        assert!(empty(3, false).contains("empty: 3 reports were lost"));
+        assert!(empty(0, true).contains("empty: the touchpad was disconnected"));
+        let old = recording_text("f", None, None, false);
+        assert!(old.contains("saved") && old.contains("unknown"), "{old}");
+    }
+
+    /// MP-26: a touchpad is picked only by an agent that says it can.
+    #[test]
+    fn an_older_agent_is_not_asked_for_another_touchpad() {
+        let pads = [7, 8].map(|id| mp_core::DeviceInfo {
+            id: mp_core::DeviceId(id),
+            ..mp_core::DeviceInfo::mock()
+        });
+        let ask = |on, i: usize, can| record_request(on, Some(pads[i].id), &pads, can);
+        assert!(ask(true, 1, false).is_err());
+        assert!(ask(true, 0, false).is_ok(), "the first is what it records");
+        assert!(ask(false, 1, false).is_ok(), "stopping always works");
+        assert!(matches!(
+            ask(true, 1, true),
+            Ok(UiToAgent::Record { device: Some(id), .. }) if id == pads[1].id
+        ));
     }
 
     #[test]

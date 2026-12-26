@@ -5,6 +5,7 @@
 
 mod activate;
 mod app;
+mod autostart;
 mod elevate;
 mod engine_thread;
 mod ipc_server;
@@ -20,6 +21,8 @@ use mp_config::{LogLevel, Paths, SecondaryClick, Settings};
 use mp_ipc::{write_message, UiToAgent};
 use mp_platform::mock::MockOptions;
 use mp_platform::{AutostartMode, InstanceRole, SuppressPolicy};
+
+use autostart::Registration;
 
 /// How `run` starts the agent.
 pub struct AgentOptions {
@@ -112,52 +115,57 @@ fn claim(
     }
 }
 
-/// `macpadify --restore-windows`: stop a running agent, put Windows touchpad settings back.
-pub fn restore_windows(paths: &Paths) -> i32 {
-    let Some(mut platform) = take_over() else {
-        return 1;
-    };
+/// Why a maintenance command could not take the agent role. The log has the details.
+const NOT_STOPPED: &str = "the running MacPadify could not be stopped; quit it and try again";
+
+/// `macpadify --restore-windows`: stop a running agent, put Windows touchpad settings back. An
+/// error is the text for the user, also for the functions below.
+pub fn restore_windows(paths: &Paths) -> Result<(), String> {
+    let mut platform = take_over().ok_or(NOT_STOPPED)?;
     let mut originals = system::Originals::load(&recovery_paths(paths, ALWAYS_MOCK));
-    match originals.restore(platform.system_touchpad.as_mut()) {
-        Ok(()) => 0,
-        Err(e) => {
-            report_restore_failure(&e, originals.restore_retry_hint());
-            1
-        }
-    }
+    let restored = originals.restore(platform.system_touchpad.as_mut());
+    restored.map_err(|e| restore_failure_message(&e, originals.restore_retry_hint()))
 }
 
 /// `macpadify --uninstall`: the portable app's uninstaller. Removes autostart and the elevated
 /// logon task and restores Windows settings; the user then deletes the exe (and data folder).
-pub fn uninstall(paths: &Paths) -> i32 {
-    let Some(mut platform) = take_over() else {
-        return 1;
-    };
+pub fn uninstall(paths: &Paths) -> Result<(), String> {
+    let mut platform = take_over().ok_or(NOT_STOPPED)?;
     // Autostart goes even when the restore fails, so the agent does not re-apply its settings
     // at the next sign-in. A kept originals file stays for `--restore-windows`.
-    let mut originals = system::Originals::load(&recovery_paths(paths, ALWAYS_MOCK));
+    let recovery = recovery_paths(paths, ALWAYS_MOCK);
+    let mut originals = system::Originals::load(&recovery);
     let restored = originals.restore(platform.system_touchpad.as_mut());
-    let hint = originals.restore_retry_hint();
-    let autostart = platform.autostart.set_mode(AutostartMode::Off);
-    if let Err(e) = &autostart {
-        log::error!("removing autostart failed: {e}");
-    }
-    match (restored, autostart) {
-        (Ok(()), Ok(())) => 0,
-        (restored, _) => {
-            if let Err(e) = restored {
-                report_restore_failure(&e, hint);
-            }
-            1
-        }
+    let autostart = Registration::new(&recovery).set_mode(
+        platform.autostart.as_mut(),
+        AutostartMode::Off,
+        false,
+    );
+    let problems: Vec<String> = [
+        restored
+            .err()
+            .map(|e| restore_failure_message(&e, originals.restore_retry_hint())),
+        autostart.err().map(|e| autostart_failure_message(&e)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems.join("\n\n"))
     }
 }
 
-/// Logs and prints (the GUI-subsystem exe has no console, so the log is the lasting record).
-fn report_restore_failure(e: &mp_platform::Error, hint: Option<&str>) {
-    let message = restore_failure_message(e, hint);
-    log::error!("{message}");
-    eprintln!("{message}");
+/// The text for an uninstall that left an entry at sign-in.
+fn autostart_failure_message(e: &mp_platform::Error) -> String {
+    match e {
+        mp_platform::Error::AutostartConflict(what) => format!(
+            "An entry at sign-in was left alone, because it does not start this MacPadify ({what}). \
+             If nothing needs it, remove it yourself"
+        ),
+        e => format!("MacPadify could not remove its entry at sign-in: {e}"),
+    }
 }
 
 /// The text for a failed restore. `hint` says what happens to the originals file when it is
@@ -172,16 +180,12 @@ fn restore_failure_message(e: &mp_platform::Error, hint: Option<&str>) -> String
 }
 
 /// `macpadify --apply-elevation=on|off`, started elevated through UAC by the agent. Restarts the
-/// agent in the other mode (`elevate.rs`). Exit code 0 on success.
-pub fn apply_elevation(on: bool, paths: &Paths) -> i32 {
+/// agent in the other mode (`elevate.rs`).
+pub fn apply_elevation(on: bool, paths: &Paths) -> Result<(), String> {
     let store = mp_config::SettingsStore::new(paths.settings());
-    match elevate::switch(&mut elevate::RealHost::default(), &store, on) {
-        Ok(()) => 0,
-        Err(e) => {
-            log::error!("switching the administrator mode failed: {e}");
-            1
-        }
-    }
+    let mut host = elevate::RealHost::new(&recovery_paths(paths, ALWAYS_MOCK));
+    elevate::switch(&mut host, &store, on)
+        .map_err(|e| format!("Changing \u{201c}Work with administrator apps\u{201d} failed: {e}."))
 }
 
 /// Ask a running agent to quit and wait until this process can claim the agent role.
@@ -321,6 +325,13 @@ mod tests {
         assert!(!recovery.windows_originals().exists());
         let after = std::fs::read_to_string(paths.windows_originals()).unwrap();
         assert_eq!(after, real, "byte for byte");
+    }
+
+    #[test]
+    fn an_entry_that_uninstall_leaves_is_named() {
+        let e = mp_platform::Error::AutostartConflict(r"Run entry: D:\x.exe".into());
+        let message = autostart_failure_message(&e);
+        assert!(message.contains(r"D:\x.exe") && message.contains("remove it yourself"));
     }
 
     #[test]
