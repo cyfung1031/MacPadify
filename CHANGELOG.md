@@ -35,8 +35,28 @@ Windows input, output, the settings window and system integration are not implem
 - Settings load cannot fail. Unreadable or invalid content falls back to defaults (#11).
 - Protocol: the IPC wire shape is kept stable, and unknown app-rule fields are preserved.
 
+- A three-finger tap stays with Windows until Look up or `tap_three` has an action that does something.
+- Pause and resume do nothing while MacPadify is off in the settings.
+- `macpadify-replay run` applies per-touchpad settings and prints its assumptions; unknown, repeated or
+  incomplete options are errors.
+- Smaller and lighter: about 15 % less private memory in the idle agent, no allocation on timer ticks, no
+  rewrite of unchanged settings, a smaller settings window and tighter zips.
+
 ### Fixed
 
+- Engineering audit of 27 Dec 2026 (MP-01 to MP-30):
+  - recovery: mock runs cannot touch the saved Windows originals, empty or unknown files count as damaged,
+    each original is restored where it was read, and a half-failed change is always reconciled;
+  - input: the master switch outranks resume, a failed release of buttons stays owed, a second touchpad
+    cannot release a drag, and late processing no longer splits a touch;
+  - Windows: administrator mode really restarts the agent and is verified, autostart changes are read
+    back, a failed touchpad query is retried, a taken hotkey keeps the old one, and the slowest tracking
+    speed is valid;
+  - settings files that cannot be used change nothing until the user decides;
+  - IPC: Try it ends with its window, no busy accept loop, final errors are readable, evicted clients
+    are cut off, and stale edits never cross a reconnect;
+  - recording: the picked touchpad, a real time limit, no hang on write errors, honest results;
+  - the 32-bit package links the C runtime statically, and every package is checked for it.
 - Engine semantics (#12):
   - a thumb is latched when three fingers land above it, and promoted only on joint motion;
   - resting thumbs are not counted as fingers;

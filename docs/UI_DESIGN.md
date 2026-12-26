@@ -87,7 +87,8 @@ max jump, smoothing.
 **General**: Enabled, Launch at login, Work with administrator apps (shows UAC shield),
 Manage Windows gestures, Restore on exit, Tray icon, Language, Pause shortcut, Devices list
 (rename, enable, per-device speed), App rules list (add process, disable / override actions),
-Diagnostics: open logs folder, record a gesture (writes `.mprec`), version.
+Diagnostics: open logs folder, record a gesture (writes `.mprec` from the touchpad picked at the top;
+the result says when it is empty or incomplete), version.
 
 ## 4. Components
 
@@ -117,7 +118,9 @@ with a draggable card, a scrollable text, a selectable paragraph and a "zoomable
 `GestureLog`. In sandbox mode the agent still performs real actions *except* system-level
 ones (Task View, Show Desktop, desktops, Start, Notification Center), which are shown in
 the log as "would run: Task View" so the window does not lose focus. Toggle "Perform system
-actions" to run them for real.
+actions" to run them for real; it is off again the next time. The sheet belongs to the window's
+connection: when that ends (closed, crashed, evicted), the agent performs everything normally again,
+and when the agent goes away the sheet closes.
 
 ## 6. Gesture previews
 
@@ -166,7 +169,16 @@ The UI never computes conflicts itself; it renders `warnings` returned by the ag
   open; the link is cleared the moment the agent connection drops, before the window hears
   `Disconnected`. The window records the connection number at `Welcome`, and sends an edit only
   while the live link still equals that number. So an edit built from settings loaded on a dropped
-  connection is never sent on a replacement connection before that connection's own `Welcome`.
+  connection is never sent on a replacement connection before that connection's own `Welcome`. Every
+  message is also queued with that number, and the IPC thread drops it right before writing if the
+  connection is another one by then, however long the window took.
+- **Settings file not usable** (`AgentStatus.settings_held`): the panes show defaults, disabled, and a
+  banner above them says why, with "Try again" (`RetrySettings`) and "Start over" (`ResetSettings`).
+- **Settings not in effect.** The agent adds notes about Windows to the warnings of the rows: touchpad
+  settings or autostart not (fully) changed yet, a hotkey that is taken, administrator mode without
+  the rights. They disappear when it works.
+- **Administrator mode** is not an edit: the switch sends `SetWorkWithAdminApps` and stays disabled
+  until the agent answers. The new agent's `Welcome`, or the old one's refusal, sets it.
 - **Reconnect.** Messages queued while the agent was away are discarded, not re-sent (`ipc_client.rs`).
   After a reconnect the window shows the agent's `Welcome` state; it never replays old edits.
 - **Frozen window** (UI thread hung, connection alive). A window whose UI thread hangs keeps its

@@ -199,7 +199,7 @@ drops the oldest event in release builds, with an error logged.
 | Recognizer | File | Fingers | Emits | Default prio |
 |---|---|---|---|---|
 | `Pointer` | `pointer.rs` | 1 | `PointerMove{dx_mm,dy_mm}` (only when pointer_engine=macpadify) | 10 |
-| `Tap` | `tap.rs` | 3, 4; 2 for double tap | `Tap{3}` (look up), `Tap{4}`, `DoubleTap{2}` (smart zoom). One- and two-finger taps emit nothing: tap to click and right click belong to Windows | 40 |
+| `Tap` | `tap.rs` | 3, 4; 2 for double tap | `Tap{3}` (look up, or `tap_three`; only when its action does something), `Tap{4}`, `DoubleTap{2}` (smart zoom). One- and two-finger taps emit nothing: tap to click and right click belong to Windows | 40 |
 | `Click` | `click.rs` | any + button | `SecondaryClick`, `MiddleClick` (3-finger click) | 90 |
 | `Scroll` | `scroll.rs` | 2 | `Scroll{dx,dy}` + `Momentum`, `PageSwipe{dir}` | 50 |
 | `Pinch` | `pinch.rs` | 2 | `Pinch{scale}` (only if scroll_engine=macpadify; else OS) | 55 |

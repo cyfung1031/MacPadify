@@ -14,7 +14,7 @@ design in `docs/` is the contract: code that changes a contract must change the 
   ```
 - **Windows targets** for the cross-check (macOS and Linux):
   ```bash
-  rustup target add x86_64-pc-windows-msvc aarch64-pc-windows-msvc
+  rustup target add x86_64-pc-windows-msvc aarch64-pc-windows-msvc i686-pc-windows-msvc
   ```
 
 macOS and Linux can build and test the pure crates and the mock platform. Windows-only code

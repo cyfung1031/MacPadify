@@ -11,7 +11,8 @@ Touchpad. Thank you: what you report decides what the first real release can pro
   pointer and scroll engines come later; their choices in Settings are shown as unavailable.
 - Not recognized yet, and marked "later version" in Settings: Launchpad and Show Desktop
   (thumb pinch), rotate, the three-finger click, force click for look up, and the bottom-left
-  right-click corner. If you pick the bottom-left corner, Windows' two-finger tap still
+  right-click corner, drag lock and strict palm rejection. A three-finger tap stays with Windows
+  until you give **Look up** or **Three-finger tap** an action. If you pick the bottom-left corner, Windows' two-finger tap still
   right-clicks.
 - While it runs, MacPadify turns off the Windows gestures that would clash with it (for example
   Windows' own three-finger swipes) and puts them back when you quit.
@@ -80,7 +81,9 @@ started and after some use.
 - [ ] Focus an elevated window (Task Manager) during a drag, lift your fingers, then click
       elsewhere: no button is stuck.
 - [ ] Sign out and back in with **Launch at login** on: MacPadify starts by itself.
-- [ ] **Work with administrator apps** on: dragging works in Task Manager after a restart.
+- [ ] **Work with administrator apps** on: MacPadify restarts after one prompt, and dragging works in
+      Task Manager. Off again: it does not. Cancel the prompt: the switch goes back.
+- [ ] With two touchpads: click with the second one during a drag on the first; the drag holds.
 
 ## What to report
 
