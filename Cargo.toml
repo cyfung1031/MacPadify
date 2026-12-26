@@ -83,3 +83,12 @@ opt-level = 3
 # Drawing (the renderer above) and text layout keep their level.
 [profile.release.package.mp-settings]
 opt-level = "z"
+# So is reading and writing the settings file: once at start and once per saved edit.
+[profile.release.package.mp-config]
+opt-level = "z"
+[profile.release.package.toml]
+opt-level = "z"
+[profile.release.package.toml_parser]
+opt-level = "z"
+[profile.release.package.toml_writer]
+opt-level = "z"
