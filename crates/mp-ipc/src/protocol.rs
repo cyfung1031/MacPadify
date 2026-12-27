@@ -89,9 +89,14 @@ pub enum UiToAgent {
         /// `true` to enable the elevated logon task, `false` to remove it.
         enabled: bool,
     },
-    /// Entries at sign-in that something else made under MacPadify's name
-    /// (`AgentStatus::autostart_conflict`): the user confirmed that MacPadify may replace them.
-    ClaimAutostart,
+    /// The user approved the change shown in [`AgentStatus::startup_conflict`]: that change of that
+    /// entry, and nothing else.
+    ClaimAutostart {
+        /// [`StartupConflict::id`] of what the user saw. The agent ignores an id that is not the
+        /// current one.
+        #[serde(default)]
+        id: u64,
+    },
     /// Record raw reports to a `.mprec` file until stopped; agent replies with the path.
     Record {
         /// `true` to start recording, `false` to stop and save.
@@ -232,10 +237,33 @@ pub struct AgentStatus {
     /// chooses `ResetSettings`. Edits are refused meanwhile.
     #[serde(default)]
     pub settings_held: bool,
-    /// What an entry at sign-in starts that has MacPadify's name but is not known to be this
-    /// installation's. It is left alone until the user sends `ClaimAutostart`.
+    /// An entry at sign-in that has MacPadify's name but is not known to be this installation's. It
+    /// is left alone until the user sends `ClaimAutostart`. When there are two, the second one
+    /// follows after the first is resolved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub autostart_conflict: Option<String>,
+    pub startup_conflict: Option<StartupConflict>,
+}
+
+/// An entry at sign-in that is in the way, and what MacPadify would do with it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartupConflict {
+    /// Names this entry, as it was read, together with `action`. Starts at 1.
+    pub id: u64,
+    /// The place of the entry and its command, for the user.
+    pub entry: String,
+    /// What approval means. `None`: another Windows user's entry, which cannot be approved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<StartupAction>,
+}
+
+/// What MacPadify does with a foreign entry once the user approves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StartupAction {
+    /// MacPadify's own entry takes its place.
+    Replace,
+    /// It is removed.
+    Remove,
 }
 
 /// What the system touchpad interface supports on this machine.

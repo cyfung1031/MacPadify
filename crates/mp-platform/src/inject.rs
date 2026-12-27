@@ -211,7 +211,7 @@ impl<R: RawInject> Injector<R> {
                     self.queue_key(s.vk.0, s.down);
                 }
             }
-            OutputCommand::Launch { .. } | OutputCommand::ReleaseAll => {}
+            OutputCommand::Launch(_) | OutputCommand::ReleaseAll => {}
         }
     }
 
@@ -348,8 +348,11 @@ impl<R: RawInject> OutputSink for Injector<R> {
         self.queue_owed();
         for cmd in cmds {
             match cmd {
-                OutputCommand::Launch { path, args } => {
-                    note(self.flush().and_then(|()| self.raw.launch(path, args)));
+                OutputCommand::Launch(l) => {
+                    note(
+                        self.flush()
+                            .and_then(|()| self.raw.launch(&l.path, &l.args)),
+                    );
                 }
                 OutputCommand::ReleaseAll => {
                     // Attempted whatever happened to the events before it.

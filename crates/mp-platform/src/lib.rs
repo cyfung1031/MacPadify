@@ -48,7 +48,7 @@ pub enum Error {
     /// An entry that starts something else at sign-in has the name MacPadify's would have. It is
     /// left alone until the user decides ([`startup::Ownership`]).
     #[error("something else uses MacPadify's name at sign-in ({0})")]
-    AutostartConflict(String),
+    AutostartConflict(Box<startup::Conflict>),
 }
 
 /// Result of a platform operation.

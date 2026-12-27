@@ -368,7 +368,7 @@ mod tests {
                 note: "two fingers, \"quoted\"\nnewline ✓".into(),
                 device: Some(mp_core::DeviceId(7)),
             },
-            UiToAgent::ClaimAutostart,
+            UiToAgent::ClaimAutostart { id: 3 },
             UiToAgent::RetrySettings,
             UiToAgent::ResetSettings,
             UiToAgent::OpenLogsFolder,
@@ -404,7 +404,11 @@ mod tests {
                 recording_device: Some("Desk pad".into()),
                 touchpad_unavailable: true,
                 settings_held: true,
-                autostart_conflict: Some("Run entry: C:\\x.exe".into()),
+                startup_conflict: Some(StartupConflict {
+                    id: 3,
+                    entry: "Run entry: C:\\x.exe".into(),
+                    action: Some(StartupAction::Remove),
+                }),
             },
             capabilities: Capabilities {
                 haptics: true,
@@ -1075,7 +1079,7 @@ mod tests {
         });
         let status: AgentStatus = serde_json::from_value(status).unwrap();
         assert!(!status.settings_held && !status.touchpad_unavailable);
-        assert_eq!(status.autostart_conflict, None);
+        assert_eq!(status.startup_conflict, None);
         let caps = json!({"haptics": true, "click_force": true, "live_system_settings": true});
         let caps: Capabilities = serde_json::from_value(caps).unwrap();
         assert!(!caps.record_device, "an older agent cannot pick");

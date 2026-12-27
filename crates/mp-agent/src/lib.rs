@@ -139,7 +139,7 @@ pub fn uninstall(paths: &Paths) -> Result<(), String> {
     let autostart = Registration::new(&recovery).set_mode(
         platform.autostart.as_mut(),
         AutostartMode::Off,
-        false,
+        None,
     );
     let problems: Vec<String> = [
         restored
@@ -329,7 +329,17 @@ mod tests {
 
     #[test]
     fn an_entry_that_uninstall_leaves_is_named() {
-        let e = mp_platform::Error::AutostartConflict(r"Run entry: D:\x.exe".into());
+        let path = r"D:\x.exe".to_owned();
+        let e = mp_platform::Error::AutostartConflict(Box::new(mp_platform::startup::Conflict {
+            slot: mp_platform::startup::Slot::Run,
+            entry: mp_platform::startup::Foreign {
+                exe: path.clone(),
+                command: path.clone(),
+                definition: path,
+            },
+            other_user: false,
+            mode: AutostartMode::Off,
+        }));
         let message = autostart_failure_message(&e);
         assert!(message.contains(r"D:\x.exe") && message.contains("remove it yourself"));
     }

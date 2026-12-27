@@ -2,10 +2,15 @@
 //!
 //! The helper runs elevated. It stops the agent, switches autostart, saves the setting, starts
 //! the agent again and checks that the new agent really has the wanted rights. The setting is
-//! saved only when autostart was switched. After a failure:
+//! saved only when autostart was switched.
 //!
-//! - turning the mode on: the setting, the autostart entry and the rights the agent had before are
-//!   put back, whatever they were;
+//! Before the first change the helper notes how MacPadify starts now. When that cannot be read,
+//! nothing is changed: the agent is started again and the user is told. What the settings ask for is
+//! no substitute, because the two can differ. After a later failure:
+//!
+//! - turning the mode on: the setting, the autostart entry and the rights the agent had are put back
+//!   as they were noted. An agent whose rights could not be read comes back without administrator
+//!   rights, and the error says so;
 //! - turning it off: once the change is saved it stays, and a normal start is tried again. The agent
 //!   is never started with administrator rights here, because the user asked to drop them.
 //!
@@ -55,22 +60,26 @@ fn autostart_for(launch_at_login: bool, admin: bool) -> AutostartMode {
 
 /// Switches to `on`. See the module docs for what is in place after an error.
 pub fn switch(host: &mut impl Host, store: &SettingsStore, on: bool) -> Result<(), String> {
-    let was_elevated = host.running_elevated().unwrap_or(false);
+    let rights = host.running_elevated();
     host.stop_agent()?;
     let loaded = store.load_checked();
     if !loaded.health.intent_known() {
         // Settings that could not be read are never written over.
         let cause = "the settings file could not be used".to_owned();
-        return Err(run_again(host, on && was_elevated, cause));
+        return Err(run_again(host, on, rights, cause));
     }
     let general = &loaded.settings.general;
     let launch = general.launch_at_login;
-    let before = (
-        general.work_with_admin_apps,
-        // Not always what the settings ask for: a normal agent cannot create the task.
-        host.autostart()
-            .unwrap_or_else(|_| autostart_for(launch, general.work_with_admin_apps)),
-    );
+    let before = match host.autostart() {
+        Ok(mode) => (general.work_with_admin_apps, mode),
+        Err(e) => {
+            let cause = format!(
+                "nothing was changed, because Windows did not say how MacPadify starts at sign-in \
+                 ({e})"
+            );
+            return Err(run_again(host, on, rights, cause));
+        }
+    };
     let mut cause = match configure(host, store, on, autostart_for(launch, on)) {
         Ok(()) if on => match start(host, true) {
             Ok(()) => return Ok(()),
@@ -88,7 +97,7 @@ pub fn switch(host: &mut impl Host, store: &SettingsStore, on: bool) -> Result<(
         log::error!("putting the previous administrator mode back failed: {e}");
         cause = format!("{cause}. The previous mode could not be put back: {e}");
     }
-    Err(run_again(host, on && was_elevated, cause))
+    Err(run_again(host, on, rights, cause))
 }
 
 /// Starts the agent and checks its rights.
@@ -116,9 +125,16 @@ fn start_normal(host: &mut impl Host) -> Result<(), String> {
     result.map_err(|e| format!("{e}. Quit MacPadify if it runs, then start it again yourself"))
 }
 
-/// After the failure `cause`: brings an agent back, as it was. Returns the message for the user.
-fn run_again(host: &mut impl Host, elevated: bool, cause: String) -> String {
-    if elevated {
+/// After the failure `cause`: brings an agent back with the `rights` it had, but never with
+/// administrator rights when the user asked to drop them (`on` is false). Returns the message for the
+/// user.
+fn run_again(host: &mut impl Host, on: bool, rights: Option<bool>, mut cause: String) -> String {
+    if on && rights.is_none() {
+        cause.push_str(
+            ". The rights MacPadify had are not known, so it starts without administrator rights",
+        );
+    }
+    if on && rights == Some(true) {
         match start(host, true) {
             Ok(()) => return cause,
             Err(e) => log::warn!("starting the agent as it was: {e}"),
@@ -189,7 +205,7 @@ impl Host for RealHost {
     fn set_autostart(&mut self, mode: AutostartMode) -> Result<(), String> {
         let platform = self.platform.as_mut().ok_or("the agent role is not held")?;
         let autostart = platform.autostart.as_mut();
-        match self.registration.set_mode(autostart, mode, false) {
+        match self.registration.set_mode(autostart, mode, None) {
             // Someone else's entry that does not keep ours from being right. The agent reports it.
             Err(mp_platform::Error::AutostartConflict(_))
                 if autostart.mode().is_ok_and(|now| now == mode) =>
@@ -263,7 +279,10 @@ mod tests {
         /// The rights of the running agent.
         running: Option<bool>,
         silent: bool,
+        /// `None`: it cannot be read.
         autostart: Option<AutostartMode>,
+        /// How many more reads fail.
+        unreadable: u32,
         refuse_autostart: Option<AutostartMode>,
         script: VecDeque<Start>,
         starts: Vec<bool>,
@@ -280,7 +299,11 @@ mod tests {
             Ok(())
         }
         fn autostart(&mut self) -> Result<AutostartMode, String> {
-            self.autostart.ok_or_else(|| "unknown".into())
+            if self.unreadable > 0 {
+                self.unreadable -= 1;
+                return Err("busy".into());
+            }
+            self.autostart.ok_or_else(|| "busy".into())
         }
         fn set_autostart(&mut self, mode: AutostartMode) -> Result<(), String> {
             assert_eq!(self.running, None, "one writer at a time");
@@ -416,6 +439,54 @@ mod tests {
                 assert_eq!(host.starts, [true, rights]);
             }
         }
+    }
+
+    /// MP-08: how MacPadify starts cannot be read, for good or once. The saved preference says
+    /// something else than what is there, so it must not stand in: nothing is changed, and the agent
+    /// comes back.
+    #[test]
+    fn an_unknown_startup_mode_is_not_an_undo_snapshot() {
+        for on in [true, false] {
+            for actual in [None, Some(AutostartMode::Off)] {
+                let store = store("unknown-startup", true, !on);
+                let before = std::fs::read(store.path()).unwrap();
+                let mut h = host(true, !on, &[]);
+                h.autostart = actual;
+                h.unreadable = 1;
+                let e = switch(&mut h, &store, on).unwrap_err();
+                assert!(
+                    e.contains("nothing was changed") && e.contains("busy"),
+                    "{e}"
+                );
+                assert_eq!(h.autostart, actual);
+                assert!(!h.calls.contains(&"autostart"), "no write");
+                assert_eq!(std::fs::read(store.path()).unwrap(), before);
+                assert_eq!(
+                    (h.running, h.starts.as_slice()),
+                    (Some(false), &[false][..])
+                );
+
+                // Asked again, with an answer and a failed launch: back to what was really there.
+                if let (true, Some(actual)) = (on, actual) {
+                    h.script = [Fails].into();
+                    h.starts = Vec::new();
+                    assert!(switch(&mut h, &store, on).is_err());
+                    assert_eq!(h.autostart, Some(actual), "not what the setting implies");
+                    assert_eq!(h.starts, [true, false]);
+                }
+            }
+        }
+    }
+
+    /// MP-08: rights that could not be read are not claimed to be restored.
+    #[test]
+    fn unknown_rights_come_back_as_a_normal_start_and_are_mentioned() {
+        let store = store("unknown-rights", true, false);
+        let mut h = host(true, false, &[Fails]);
+        h.running = None;
+        let e = switch(&mut h, &store, true).unwrap_err();
+        assert!(e.contains("rights MacPadify had are not known"), "{e}");
+        assert_eq!((h.running, h.starts), (Some(false), vec![true, false]));
     }
 
     #[test]

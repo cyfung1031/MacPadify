@@ -10,7 +10,11 @@ use mp_config::{
     normalize, KeyChord, LoadHealth, Loaded, Paths, Settings, SettingsStore, SystemPlan, Warning,
 };
 use mp_core::{CommandBatch, DeviceId, DeviceInfo};
-use mp_ipc::{AgentState, AgentStatus, AgentToUi, Capabilities, UiToAgent, PROTOCOL_VERSION};
+use mp_ipc::{
+    AgentState, AgentStatus, AgentToUi, Capabilities, StartupAction, StartupConflict, UiToAgent,
+    PROTOCOL_VERSION,
+};
+use mp_platform::startup::Conflict;
 use mp_platform::{
     Autostart, AutostartMode, Elevation, Hotkeys, OutputSink, Platform, SingleInstance,
     SuppressPolicy, Suppressor, SystemTouchpad, Tray, TrayCommand, TrayState,
@@ -202,8 +206,11 @@ pub struct App {
     autostart: Box<dyn Autostart>,
     /// Tells this installation's autostart entries from others.
     registration: Registration,
-    /// The user confirmed that the next change may replace entries of others.
-    claim_autostart: bool,
+    /// The entry at sign-in the window shows (`status.startup_conflict`), and the last id given.
+    startup_conflict: Option<Conflict>,
+    startup_conflict_id: u64,
+    /// What the user approved, for the next change only.
+    approved_startup: Option<Conflict>,
     elevation: Box<dyn Elevation>,
     suppressor: Box<dyn Suppressor>,
     hotkeys: Box<dyn Hotkeys>,
@@ -372,7 +379,9 @@ impl App {
             system_touchpad,
             autostart,
             registration: Registration::new(recovery),
-            claim_autostart: false,
+            startup_conflict: None,
+            startup_conflict_id: 0,
+            approved_startup: None,
             elevation,
             suppressor,
             hotkeys,
@@ -575,9 +584,10 @@ impl App {
                     }
                 }
             }
-            UiToAgent::ClaimAutostart => {
-                if self.status.autostart_conflict.is_some() && self.health.intent_known() {
-                    self.claim_autostart = true;
+            UiToAgent::ClaimAutostart { id } => {
+                let shown = self.status.startup_conflict.as_ref();
+                if shown.is_some_and(|c| c.id == id) && self.health.intent_known() {
+                    self.approved_startup = self.startup_conflict.clone();
                     self.applied.autostart = None;
                     self.apply_and_report();
                 }
@@ -1019,7 +1029,7 @@ impl App {
     fn apply_autostart(&mut self, want: AutostartMode) -> bool {
         const ROW: &str = "general.launch_at_login";
         if self.applied.autostart == Some(want) {
-            if self.status.autostart_conflict.is_some() {
+            if self.startup_conflict.is_some() {
                 self.effect_warnings.insert(ROW, "warn-autostart-conflict");
             }
             return true;
@@ -1035,10 +1045,10 @@ impl App {
         } else {
             want
         };
-        let claim = std::mem::take(&mut self.claim_autostart);
+        let approved = self.approved_startup.take();
         let result = self
             .registration
-            .set_mode(self.autostart.as_mut(), reachable, claim);
+            .set_mode(self.autostart.as_mut(), reachable, approved);
         let mut conflict = None;
         let done = match result {
             Ok(()) => true,
@@ -1046,7 +1056,7 @@ impl App {
                 log::warn!("autostart: {e}");
                 let (note, done) = match e {
                     mp_platform::Error::AutostartConflict(what) => {
-                        conflict = Some(what);
+                        conflict = Some(*what);
                         ("warn-autostart-conflict", true)
                     }
                     _ => ("warn-autostart-pending", false),
@@ -1058,11 +1068,29 @@ impl App {
         if done {
             self.applied.autostart = Some(want);
         }
-        if self.status.autostart_conflict != conflict {
-            self.status.autostart_conflict = conflict;
-            self.broadcast_status();
+        if self.startup_conflict != conflict {
+            self.show_startup_conflict(conflict);
         }
         done
+    }
+
+    /// A new id for every change, so that an answer to an earlier question is not taken for one to
+    /// this.
+    fn show_startup_conflict(&mut self, conflict: Option<Conflict>) {
+        self.status.startup_conflict = conflict.as_ref().map(|c| {
+            self.startup_conflict_id += 1;
+            StartupConflict {
+                id: self.startup_conflict_id,
+                entry: c.to_string(),
+                action: match (c.other_user, c.removes()) {
+                    (true, _) => None,
+                    (_, true) => Some(StartupAction::Remove),
+                    (_, false) => Some(StartupAction::Replace),
+                },
+            }
+        });
+        self.startup_conflict = conflict;
+        self.broadcast_status();
     }
 
     /// Returns false when it has to be tried again. A hotkey another program owns is not: it is
@@ -1329,7 +1357,7 @@ mod tests {
     use mp_config::SystemTouchpadKey as K;
     use mp_ipc::PROTOCOL_VERSION;
     use mp_platform::mock::{MemorySystemTouchpad, MockOptions};
-    use mp_platform::startup::Ownership;
+    use mp_platform::startup::{self, Entry, Ownership, StartupEntries};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex;
 
@@ -1440,7 +1468,9 @@ mod tests {
             system_touchpad: touchpad,
             autostart: p.autostart,
             registration: Registration::new(paths),
-            claim_autostart: false,
+            startup_conflict: None,
+            startup_conflict_id: 0,
+            approved_startup: None,
             elevation: p.elevation,
             suppressor: p.suppressor,
             hotkeys: Box::new(hotkeys),
@@ -2383,59 +2413,149 @@ mod tests {
         assert_eq!(state.lock().unwrap().calls.len(), calls, "applied once");
     }
 
-    /// MP-09: someone else's entry is noted, not retried, and replaced only when the user says so.
-    #[test]
-    fn an_entry_of_someone_else_waits_for_the_user() {
-        #[derive(Clone, Default)]
-        struct Taken(Arc<Mutex<Vec<bool>>>);
-        impl Autostart for Taken {
-            fn mode(&self) -> mp_platform::Result<AutostartMode> {
-                Ok(AutostartMode::Off)
-            }
-            fn set_mode(&mut self, _: AutostartMode, o: &Ownership) -> mp_platform::Result<()> {
-                self.0.lock().unwrap().push(o.claim);
-                if o.claim {
-                    return Ok(());
-                }
-                Err(mp_platform::Error::AutostartConflict("Run entry: X".into()))
-            }
+    /// Two entries at sign-in, changed by the real rules of `mp_platform::startup`.
+    #[derive(Clone)]
+    struct TwoEntries(Arc<Mutex<Entries>>);
+    struct Entries {
+        run: Entry,
+        task: Entry,
+        asked: u32,
+    }
+
+    impl StartupEntries for Entries {
+        fn task(&self) -> Entry {
+            self.task.clone()
         }
-        let mut app = ui_test_app("autostart-conflict");
-        let calls = Taken::default();
-        app.autostart = Box::new(calls.clone());
-        let rx = connect(&mut app, 1);
+        fn create_task(&mut self) -> mp_platform::Result<()> {
+            self.task = Entry::Current;
+            Ok(())
+        }
+        fn delete_task(&mut self) -> mp_platform::Result<()> {
+            self.task = Entry::Absent;
+            Ok(())
+        }
+        fn run_value(&self) -> Entry {
+            self.run.clone()
+        }
+        fn write_run(&mut self) -> mp_platform::Result<()> {
+            self.run = Entry::Current;
+            Ok(())
+        }
+        fn delete_run(&mut self) -> mp_platform::Result<()> {
+            self.run = Entry::Absent;
+            Ok(())
+        }
+    }
+
+    impl Autostart for TwoEntries {
+        fn mode(&self) -> mp_platform::Result<AutostartMode> {
+            startup::mode(&*self.0.lock().unwrap())
+        }
+        fn set_mode(&mut self, mode: AutostartMode, o: &Ownership) -> mp_platform::Result<()> {
+            let mut e = self.0.lock().unwrap();
+            e.asked += 1;
+            startup::set_mode(&mut *e, mode, o)
+        }
+    }
+
+    fn other_entry(command: &str) -> Entry {
+        Entry::Other(startup::Foreign {
+            exe: command.into(),
+            command: command.into(),
+            definition: command.into(),
+        })
+    }
+
+    fn app_with_entries(name: &str, run: &str, task: &str) -> (App, TwoEntries) {
+        let mut app = ui_test_app(name);
+        let entries = TwoEntries(Arc::new(Mutex::new(Entries {
+            run: other_entry(run),
+            task: other_entry(task),
+            asked: 0,
+        })));
+        app.autostart = Box::new(entries.clone());
+        connect(&mut app, 1);
         hello(&mut app, 1, true);
-        let edit = |app: &mut App, speed: f32| {
-            let mut s = (*app.settings).clone();
-            s.point_click.tracking_speed = speed;
-            app.set_settings(s, None);
-        };
-        edit(&mut app, 0.2);
-        edit(&mut app, 0.3);
+        app.apply_side_effects();
+        (app, entries)
+    }
+
+    fn claim(app: &mut App, id: u64) {
+        app.on_msg(AgentMsg::Ui {
+            client: 1,
+            msg: UiToAgent::ClaimAutostart { id },
+        });
+    }
+
+    /// MP-09: someone else's entries are shown one at a time, not retried, and each is changed only
+    /// when the user approves that one.
+    #[test]
+    fn entries_of_someone_else_wait_for_the_user_one_by_one() {
+        let (mut app, entries) = app_with_entries("startup-two", "run.exe -a", "task.exe -b");
         let row = "general.launch_at_login";
+        let shown = |app: &App| app.status.startup_conflict.clone().unwrap();
+        let first = shown(&app);
+        assert_eq!(first.entry, "Run entry: run.exe -a");
+        assert_eq!(first.action, Some(StartupAction::Replace));
         assert_eq!(
             app.effect_warnings.get(row),
-            Some(&"warn-autostart-conflict"),
-            "it stays through other edits"
+            Some(&"warn-autostart-conflict")
         );
         assert!(app.retry_due.is_none());
-        assert_eq!(*calls.0.lock().unwrap(), [false], "and is asked for once");
-        assert!(drain(&rx).iter().any(|m| matches!(
-            m,
-            AgentToUi::Status { status } if status.autostart_conflict.as_deref() == Some("Run entry: X")
-        )));
+        let asked = entries.0.lock().unwrap().asked;
+        let mut s = (*app.settings).clone();
+        s.point_click.tracking_speed = 0.3;
+        app.set_settings(s, None);
+        assert_eq!(entries.0.lock().unwrap().asked, asked, "asked for once");
+        assert_eq!(shown(&app), first, "it stays through other edits");
+        assert!(app.effect_warnings.contains_key(row));
+        for wrong in [0, first.id + 1] {
+            claim(&mut app, wrong);
+            assert_eq!(entries.0.lock().unwrap().asked, asked, "id {wrong}");
+        }
 
-        let claim = |app: &mut App| {
-            app.on_msg(AgentMsg::Ui {
-                client: 1,
-                msg: UiToAgent::ClaimAutostart,
-            })
-        };
-        claim(&mut app);
-        assert_eq!(app.effect_warnings.get(row), None);
-        assert_eq!(app.status.autostart_conflict, None);
-        claim(&mut app);
-        assert_eq!(*calls.0.lock().unwrap(), [false, true], "one confirmation");
+        claim(&mut app, first.id);
+        assert_eq!(entries.0.lock().unwrap().run, Entry::Current);
+        assert_eq!(entries.0.lock().unwrap().task, other_entry("task.exe -b"));
+        let second = shown(&app);
+        assert_eq!(second.entry, "logon task: task.exe -b");
+        assert_eq!(second.action, Some(StartupAction::Remove));
+        // A double click: the second one still means the first entry.
+        claim(&mut app, first.id);
+        assert_eq!(entries.0.lock().unwrap().task, other_entry("task.exe -b"));
+
+        claim(&mut app, second.id);
+        assert_eq!(entries.0.lock().unwrap().task, Entry::Absent);
+        assert_eq!(app.status.startup_conflict, None);
+        assert!(!app.effect_warnings.contains_key(row));
+    }
+
+    /// MP-09: the entry, or what is to happen with it, is not what the user saw any more.
+    #[test]
+    fn a_stale_approval_changes_nothing() {
+        let (mut app, entries) = app_with_entries("startup-stale", "a.exe", "t.exe");
+        let seen = app.status.startup_conflict.clone().unwrap();
+        // Showing it is not approval, also when the same change is tried once more.
+        app.applied.autostart = None;
+        app.apply_side_effects();
+        assert_eq!(app.status.startup_conflict, Some(seen.clone()));
+        entries.0.lock().unwrap().run = other_entry("b.exe");
+        claim(&mut app, seen.id);
+        assert_eq!(entries.0.lock().unwrap().run, other_entry("b.exe"));
+        let new = app.status.startup_conflict.clone().unwrap();
+        assert!(new.id != seen.id && new.entry.contains("b.exe"));
+
+        // "Launch at login" goes off: the same entry would be removed, which is another question.
+        let mut s = (*app.settings).clone();
+        s.general.launch_at_login = false;
+        app.set_settings(s, None);
+        let off = app.status.startup_conflict.clone().unwrap();
+        assert_eq!(off.action, Some(StartupAction::Remove));
+        claim(&mut app, new.id);
+        assert_eq!(entries.0.lock().unwrap().run, other_entry("b.exe"));
+        claim(&mut app, off.id);
+        assert_eq!(entries.0.lock().unwrap().run, Entry::Absent);
+        assert_eq!(entries.0.lock().unwrap().task, other_entry("t.exe"));
     }
 
     /// MP-08: the helper goes on from the settings file, so it is not started, and this agent does

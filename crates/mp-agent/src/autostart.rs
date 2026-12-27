@@ -7,7 +7,7 @@
 use std::path::PathBuf;
 
 use mp_config::{atomic_write, Paths};
-use mp_platform::startup::{same_path, Ownership};
+use mp_platform::startup::{same_path, Conflict, Ownership};
 use mp_platform::{Autostart, AutostartMode};
 use toml::{Table, Value};
 
@@ -43,13 +43,13 @@ impl Registration {
         }
     }
 
-    /// `Autostart::set_mode`, for this installation's entries only unless `claim` says that the user
-    /// confirmed to replace others.
+    /// `Autostart::set_mode`, for this installation's entries only, and for the one entry of
+    /// someone else that the user approved to change.
     pub fn set_mode(
         &self,
         autostart: &mut dyn Autostart,
         mode: AutostartMode,
-        claim: bool,
+        approved: Option<Conflict>,
     ) -> mp_platform::Result<()> {
         let previous = self.load();
         let wanted: Vec<String> = match (mode, &self.exe) {
@@ -64,7 +64,7 @@ impl Registration {
         if !new.is_empty() {
             self.save(previous.iter().chain(new).cloned().collect());
         }
-        let ownership = Ownership { previous, claim };
+        let ownership = Ownership { previous, approved };
         autostart.set_mode(mode, &ownership)?;
         // Every earlier entry is verified to be gone.
         if ownership.previous != wanted {
@@ -112,6 +112,7 @@ impl Registration {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mp_platform::startup::{Foreign, Slot};
     use mp_platform::Error;
 
     /// Records the ownership it is asked with, and fails the next call when told to.
@@ -132,9 +133,22 @@ mod tests {
             let text = std::fs::read_to_string(&self.record).unwrap_or_default();
             self.on_disk.push(parse(&text).unwrap_or_default());
             if self.conflict {
-                return Err(Error::AutostartConflict("x".into()));
+                return Err(Error::AutostartConflict(Box::new(conflict())));
             }
             Ok(())
+        }
+    }
+
+    fn conflict() -> Conflict {
+        Conflict {
+            slot: Slot::Run,
+            entry: Foreign {
+                exe: "x".into(),
+                command: "x".into(),
+                definition: "x".into(),
+            },
+            other_user: false,
+            mode: AutostartMode::User,
         }
     }
 
@@ -151,7 +165,7 @@ mod tests {
             ..Fake::default()
         };
         at("A")
-            .set_mode(&mut fake, AutostartMode::User, false)
+            .set_mode(&mut fake, AutostartMode::User, None)
             .unwrap();
         assert_eq!(fake.asked[0], Ownership::default(), "nothing is known yet");
         assert_eq!(fake.on_disk[0], ["A"], "recorded before it is registered");
@@ -159,19 +173,19 @@ mod tests {
         // Moved to B, and the first try fails: both places may have an entry.
         fake.conflict = true;
         assert!(at("B")
-            .set_mode(&mut fake, AutostartMode::Elevated, false)
+            .set_mode(&mut fake, AutostartMode::Elevated, None)
             .is_err());
         assert_eq!(fake.asked[1].previous, ["A"]);
         assert_eq!(at("B").load(), ["A", "B"]);
         fake.conflict = false;
         at("B")
-            .set_mode(&mut fake, AutostartMode::User, true)
+            .set_mode(&mut fake, AutostartMode::User, Some(conflict()))
             .unwrap();
-        assert!(fake.asked[2].claim);
+        assert_eq!(fake.asked[2].approved, Some(conflict()));
         assert_eq!(at("B").load(), ["B"], "A's entry is gone for certain");
 
         at("b")
-            .set_mode(&mut fake, AutostartMode::Off, false)
+            .set_mode(&mut fake, AutostartMode::Off, None)
             .unwrap();
         assert!(!paths.autostart_record().exists());
     }

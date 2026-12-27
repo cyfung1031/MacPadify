@@ -50,8 +50,10 @@ export global Bridge {
     in property <string> banner;
     // The settings file exists but could not be used: nothing can be edited, only retried or reset.
     in property <bool> held;
-    // What another entry named MacPadify starts at sign-in; empty when there is none.
-    in property <string> autostart-conflict;
+    // An entry at sign-in that is not MacPadify's but has its name; empty when there is none.
+    in property <string> startup-conflict;
+    // What the button does with it; empty when it cannot be approved.
+    in property <string> startup-conflict-action;
     // "Work with administrator apps" was switched and the agent has not answered yet.
     in property <bool> admin-pending;
     in property <[string]> devices;
@@ -181,7 +183,7 @@ export global Bridge {
     // ── callbacks into Rust ──
     callback edited();                          // any settings property changed
     callback set-admin-mode(bool);              // restarts the agent; not part of an edit
-    callback claim-autostart();
+    callback approve-startup-change();
     callback retry-settings();
     callback reset-settings();
     callback set-binding(string, int);          // key, action index

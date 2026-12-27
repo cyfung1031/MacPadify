@@ -13,8 +13,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use super::registry;
-use super::token::user_sid;
-use crate::startup::{self, same_path, Entry, Ownership, StartupEntries};
+use super::token::{account_sid, user_sid};
+use crate::startup::{self, same_path, Entry, Foreign, Ownership, StartupEntries};
 use crate::{Autostart, AutostartMode, Error, Result};
 
 /// The per-user Run key.
@@ -41,13 +41,17 @@ pub fn command_exe(command: &str) -> Option<&str> {
     }
 }
 
-/// The entry whose command starts `target` (`None`: no executable could be told from `command`).
-fn entry_for(target: Option<&str>, command: &str, exe: &Path) -> Entry {
-    match target.filter(|t| !t.is_empty()) {
-        Some(t) if same_path(t, &exe.to_string_lossy()) => Entry::Current,
-        Some(t) => Entry::Other(t.to_owned()),
-        None => Entry::Other(command.to_owned()),
+/// The `Run` entry with the value `command`.
+fn run_entry(command: &str, exe: &Path) -> Entry {
+    let target = command_exe(command).filter(|t| !t.is_empty());
+    if target.is_some_and(|t| same_path(t, &exe.to_string_lossy())) {
+        return Entry::Current;
     }
+    Entry::Other(Foreign {
+        exe: target.unwrap_or(command).to_owned(),
+        command: command.to_owned(),
+        definition: command.to_owned(),
+    })
 }
 
 fn escape_xml(s: &str) -> String {
@@ -87,15 +91,71 @@ fn element<'x>(xml: &'x str, tag: &str) -> Option<&'x str> {
     Some(text.trim())
 }
 
+fn unescape_xml(s: &str) -> String {
+    s.replace("&quot;", "\"")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
+}
+
 /// The `<Command>` of a task XML, unescaped.
 pub fn task_command(xml: &str) -> Option<String> {
-    let raw = element(xml, "Command")?.trim_matches('"');
-    Some(
-        raw.replace("&quot;", "\"")
-            .replace("&lt;", "<")
-            .replace("&gt;", ">")
-            .replace("&amp;", "&"),
-    )
+    Some(unescape_xml(element(xml, "Command")?.trim_matches('"')))
+}
+
+/// The logon task with the definition `xml`. `sid` is this user, and `lookup` finds the SID of an
+/// account name. Whose task it is counts before what it starts: when this user, or the user the
+/// task runs as, cannot be told, the task is unknown.
+fn task_entry(
+    xml: &str,
+    exe: &Path,
+    sid: Result<&str>,
+    lookup: impl Fn(&str) -> Result<String>,
+) -> Entry {
+    let unknown = |why: &str| Entry::Unknown(format!("the logon task's {why}"));
+    // Windows may give an account as a SID or by name.
+    let user_in = |part: &str| {
+        let user = unescape_xml(element(element(xml, part)?, "UserId")?);
+        Some(if user.starts_with("S-1-") {
+            Ok(user)
+        } else {
+            lookup(&user)
+        })
+    };
+    let Some(command) = task_command(xml) else {
+        return unknown("definition cannot be read");
+    };
+    let me = match sid {
+        Ok(sid) => sid,
+        Err(e) => return unknown(&format!("owner cannot be compared with this user: {e}")),
+    };
+    let owner = match user_in("Principals") {
+        Some(Ok(owner)) => owner,
+        Some(Err(e)) => return unknown(&format!("user cannot be found: {e}")),
+        None => return unknown("definition names no user"),
+    };
+    let arguments = element(xml, "Arguments").map(unescape_xml);
+    let foreign = Foreign {
+        exe: command.clone(),
+        command: match arguments {
+            Some(a) if !a.is_empty() => format!("{command} {a}"),
+            _ => command,
+        },
+        definition: xml.to_owned(),
+    };
+    if !owner.eq_ignore_ascii_case(me) {
+        return Entry::OtherUser(foreign);
+    }
+    if !same_path(&foreign.exe, &exe.to_string_lossy()) {
+        return Entry::Other(foreign);
+    }
+    // MacPadify's own task starts at the sign-in of the user it runs as. One that was changed to
+    // start at another time is not the right entry any more.
+    match user_in("LogonTrigger") {
+        Some(Ok(user)) if user.eq_ignore_ascii_case(me) => Entry::Current,
+        Some(Err(e)) => unknown(&format!("trigger cannot be read: {e}")),
+        _ => Entry::Other(foreign),
+    }
 }
 
 /// `schtasks` output: UTF-16LE when it starts with a BOM or has NULs, else UTF-8 (lossy).
@@ -146,26 +206,14 @@ const NOT_FOUND: [i32; 2] = [0x8007_0002_u32 as i32, 0x8007_0003_u32 as i32];
 
 /// What a finished `schtasks /Query /XML /HRESULT` says about the task. The text of the errors
 /// is localized, so only the exit code tells "no such task" from "not allowed to look".
-///
-/// The task is another user's only when it names a user by a SID that is not `sid`: tasks made here
-/// always do, and a task that names its user in another way is judged by what it starts.
 fn task_state(
     code: Option<i32>,
     stdout: &str,
     stderr: &str,
-    exe: &Path,
-    sid: Option<&str>,
+    parse: impl Fn(&str) -> Entry,
 ) -> Entry {
     match code {
-        Some(0) => match task_command(stdout) {
-            Some(command) => match (element(stdout, "UserId"), sid) {
-                (Some(user), Some(sid)) if user.starts_with("S-1-") && user != sid => {
-                    Entry::OtherUser(command)
-                }
-                _ => entry_for(Some(&command), &command, exe),
-            },
-            None => Entry::Unknown("the logon task's definition cannot be read".into()),
-        },
+        Some(0) => parse(stdout),
         Some(c) if NOT_FOUND.contains(&c) => Entry::Absent,
         _ => Entry::Unknown(format!(
             "the logon task cannot be queried: {}",
@@ -267,8 +315,7 @@ impl StartupEntries for Entries {
                 out.status.code(),
                 &decode(&out.stdout),
                 &decode(&out.stderr),
-                &self.exe,
-                user_sid().ok(),
+                |xml| task_entry(xml, &self.exe, user_sid(), account_sid),
             ),
             Err(e) => Entry::Unknown(e.to_string()),
         }
@@ -284,7 +331,7 @@ impl StartupEntries for Entries {
 
     fn run_value(&self) -> Entry {
         match registry::read_string(RUN_KEY, RUN_VALUE) {
-            Ok(Some(run)) => entry_for(command_exe(&run), &run, &self.exe),
+            Ok(Some(run)) => run_entry(&run, &self.exe),
             Ok(None) => Entry::Absent,
             Err(e) => Entry::Unknown(e.to_string()),
         }
@@ -329,14 +376,19 @@ mod tests {
             cmd,
             r#""C:\Users\A B\MacPadify\macpadify.exe" --background"#
         );
-        assert_eq!(entry_for(command_exe(&cmd), &cmd, exe), Entry::Current);
+        assert_eq!(run_entry(&cmd, exe), Entry::Current);
         assert_eq!(command_exe(r"C:\x.exe --background"), Some(r"C:\x.exe"));
         let other_case = r"c:\USERS\a b\macpadify\MACPADIFY.EXE";
-        assert_eq!(entry_for(Some(other_case), "", exe), Entry::Current);
+        assert_eq!(run_entry(&format!("\"{other_case}\""), exe), Entry::Current);
         // The same file name elsewhere, or no executable at all, is someone else's.
-        for command in [r"D:\macpadify.exe", "\"\" -x"] {
-            let entry = entry_for(command_exe(command), command, exe);
-            assert_eq!(entry, Entry::Other(command.into()));
+        for (command, exe_in_it) in [
+            (r"D:\macpadify.exe -a", r"D:\macpadify.exe"),
+            ("\"\" -x", "\"\" -x"),
+        ] {
+            let Entry::Other(f) = run_entry(command, exe) else {
+                panic!("{command}");
+            };
+            assert_eq!((f.exe.as_str(), f.command.as_str()), (exe_in_it, command));
         }
     }
 
@@ -356,30 +408,94 @@ mod tests {
     /// MP-09: an error is never read as "no task".
     #[test]
     fn only_the_not_found_codes_mean_there_is_no_task() {
-        let exe = Path::new(r"C:\a.exe");
-        let xml = task_xml("S-1-5-21-1", exe);
-        let sid = Some("S-1-5-21-1");
-        for sid in [sid, None] {
-            assert_eq!(task_state(Some(0), &xml, "", exe, sid), Entry::Current);
-        }
-        let moved = task_state(Some(0), &xml, "", Path::new(r"D:\a.exe"), sid);
-        assert_eq!(moved, Entry::Other(r"C:\a.exe".into()));
-        let theirs = task_state(Some(0), &xml, "", exe, Some("S-1-5-21-2"));
-        assert_eq!(theirs, Entry::OtherUser(r"C:\a.exe".into()));
-        let named = xml.replace("S-1-5-21-1", r"PC\me");
-        assert_eq!(task_state(Some(0), &named, "", exe, sid), Entry::Current);
+        let parse = |_: &str| Entry::Current;
+        assert_eq!(task_state(Some(0), "", "", parse), Entry::Current);
         for code in NOT_FOUND {
-            assert_eq!(task_state(Some(code), "", "", exe, sid), Entry::Absent);
+            assert_eq!(task_state(Some(code), "", "", parse), Entry::Absent);
         }
-        for (code, out) in [
-            (Some(0x8007_0005_u32 as i32), ""),
-            (Some(1), ""),
-            (None, ""),
-            (Some(0), "<Task/>"),
-        ] {
-            let state = task_state(code, out, "denied", exe, sid);
+        for code in [Some(0x8007_0005_u32 as i32), Some(1), None] {
+            let state = task_state(code, "", "denied", parse);
             assert!(matches!(state, Entry::Unknown(_)), "{code:?}");
         }
+    }
+
+    const ME: &str = "S-1-5-21-1";
+
+    /// `task_entry` for the user [`ME`], who is also known as `PC\me`. `PC\you` is someone else.
+    fn entry(xml: &str, exe: &str) -> Entry {
+        task_entry(xml, Path::new(exe), Ok(ME), |name| match name {
+            r"PC\me" => Ok(ME.into()),
+            r"PC\you" => Ok("S-1-5-21-2".into()),
+            _ => Err(no_sid()),
+        })
+    }
+
+    fn no_sid() -> Error {
+        Error::Os {
+            api: "sid",
+            detail: "not found".into(),
+        }
+    }
+
+    #[test]
+    fn the_task_belongs_to_the_user_it_runs_as() {
+        let exe = r"C:\a.exe";
+        let xml = task_xml(ME, Path::new(exe));
+        assert_eq!(entry(&xml, exe), Entry::Current);
+        assert_eq!(entry(&xml.replace(ME, r"PC\me"), exe), Entry::Current);
+        let Entry::Other(moved) = entry(&xml, r"D:\a.exe") else {
+            panic!("another executable");
+        };
+        assert_eq!(moved.exe, exe);
+        assert_eq!(moved.command, r"C:\a.exe --background");
+        assert_eq!(moved.definition, xml, "any change of the task shows");
+
+        for user in ["S-1-5-21-2", r"PC\you"] {
+            let theirs = entry(&xml.replace(ME, user), exe);
+            assert!(matches!(theirs, Entry::OtherUser(_)), "{user}");
+        }
+    }
+
+    /// MP-09: without both users nobody can say whose task it is, whatever it starts.
+    #[test]
+    fn a_missing_identity_keeps_the_ownership_unknown() {
+        let exe = Path::new(r"C:\Tools\macpadify.exe");
+        for owner in [ME, "S-1-5-21-2"] {
+            let xml = task_xml(owner, exe);
+            let got = task_entry(&xml, exe, Err(no_sid()), account_sid);
+            assert!(matches!(got, Entry::Unknown(_)), "{owner}");
+        }
+        let xml = task_xml(ME, exe);
+        let exe = r"C:\Tools\macpadify.exe";
+        let gone = xml.replace(ME, r"PC\gone");
+        let nobody = xml.replace(&format!("<UserId>{ME}</UserId>"), "");
+        for xml in [&gone, &nobody, "<Task/>", ""] {
+            assert!(matches!(entry(xml, exe), Entry::Unknown(_)), "{xml}");
+        }
+    }
+
+    /// The task runs as this user and starts this executable, but not at this user's sign-in.
+    #[test]
+    fn a_task_with_another_trigger_is_not_macpadifys_own() {
+        let exe = r"C:\a.exe";
+        let xml = task_xml(ME, Path::new(exe));
+        let trigger = format!("<UserId>{ME}</UserId></LogonTrigger>");
+        for (other, unknown) in [
+            ("<UserId>S-1-5-21-2</UserId></LogonTrigger>", false),
+            ("</LogonTrigger>", false),
+            (r"<UserId>PC\gone</UserId></LogonTrigger>", true),
+        ] {
+            let got = entry(&xml.replace(&trigger, other), exe);
+            assert_eq!(matches!(got, Entry::Unknown(_)), unknown, "{other}");
+            assert_eq!(matches!(got, Entry::Other(_)), !unknown, "{other}");
+        }
+    }
+
+    #[test]
+    fn this_users_name_resolves_to_this_users_sid() {
+        let name = std::env::var("USERNAME").unwrap();
+        assert_eq!(account_sid(&name).unwrap(), user_sid().unwrap());
+        assert!(account_sid(r"no such\account").is_err());
     }
 
     #[test]

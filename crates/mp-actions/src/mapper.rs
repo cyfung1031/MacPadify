@@ -6,7 +6,7 @@ use mp_config::{
     Action, AppRule, DeviceOverrides, DragStyle, FingerChoice, MouseButton, MouseClickKind,
     PageSwipe, Settings,
 };
-use mp_core::{Button, CommandBatch, Direction, Micros, OutputCommand, Vec2};
+use mp_core::{Button, CommandBatch, Direction, LaunchCommand, Micros, OutputCommand, Vec2};
 use mp_engine::{GestureEvent, GestureKind, Phase, RotateDir};
 
 use crate::keys;
@@ -515,10 +515,10 @@ pub fn action_commands(action: &Action) -> CommandBatch {
             }
             out
         }
-        Action::Launch { path, args } => one(OutputCommand::Launch {
+        Action::Launch { path, args } => one(OutputCommand::Launch(Box::new(LaunchCommand {
             path: path.clone(),
             args: args.clone(),
-        }),
+        }))),
     }
 }
 

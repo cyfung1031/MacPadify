@@ -12,11 +12,12 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use crossbeam_channel::Sender;
 use edit_gate::{EditGate, Reply};
 use mp_config::{Settings, Warning};
-use mp_ipc::{AgentToUi, UiToAgent};
+use mp_ipc::{AgentToUi, StartupAction, UiToAgent};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use ipc_client::{Incoming, Outgoing};
@@ -48,6 +49,8 @@ struct State {
     to_agent: Option<Sender<Outgoing>>,
     warnings: Vec<Warning>,
     devices: Vec<mp_core::DeviceInfo>,
+    /// The change at sign-in that General offers (`StartupConflict::id`), and since when.
+    startup_conflict: Option<(u64, Instant)>,
     /// The agent records the touchpad it is told to (`Capabilities::record_device`).
     record_device: bool,
     /// Bound once to the Bridge and updated in place (no new model per frame).
@@ -197,7 +200,14 @@ fn run_window() -> Result<(), slint::PlatformError> {
             }
         });
     }
-    bridge.on_claim_autostart(|| send(UiToAgent::ClaimAutostart));
+    bridge.on_approve_startup_change(|| {
+        STATE.with(|s| {
+            let st = s.borrow();
+            if let Some(id) = approval(st.startup_conflict, Instant::now()) {
+                st.send(UiToAgent::ClaimAutostart { id });
+            }
+        });
+    });
     bridge.on_retry_settings(|| send(UiToAgent::RetrySettings));
     bridge.on_reset_settings(|| send(UiToAgent::ResetSettings));
     bridge.on_open_logs(|| send(UiToAgent::OpenLogsFolder));
@@ -325,7 +335,7 @@ fn on_incoming(ui: &AppWindow, st: &mut State, incoming: Incoming) {
             AgentToUi::Welcome { state, .. } => {
                 st.settings = state.settings;
                 st.warnings = state.warnings;
-                st.devices = state.devices;
+                set_devices(&b, st, state.devices);
                 st.record_device = state.capabilities.record_device;
                 st.loaded_on = st.connection;
                 st.gate.welcomed();
@@ -351,7 +361,7 @@ fn on_incoming(ui: &AppWindow, st: &mut State, incoming: Incoming) {
             }
             AgentToUi::Status { status } => apply_status(&b, st, &status),
             AgentToUi::Devices { devices } => {
-                st.devices = devices;
+                set_devices(&b, st, devices);
                 refresh_devices(&b, st);
             }
             AgentToUi::Frame { frame } => {
@@ -511,6 +521,33 @@ fn picked_device<'s>(b: &Bridge<'_>, st: &'s State) -> Option<&'s mp_core::Devic
     st.devices.get(i)
 }
 
+/// The change a click on the button of `shown` approves. The next entry appears in the place of the
+/// one just approved, so the second half of a double click must not approve that one unread.
+fn approval(shown: Option<(u64, Instant)>, now: Instant) -> Option<u64> {
+    const READABLE: Duration = Duration::from_millis(700);
+    let (id, since) = shown?;
+    (now.duration_since(since) >= READABLE).then_some(id)
+}
+
+/// Takes over a new list and keeps the picked touchpad picked, wherever it is in that list.
+fn set_devices(b: &Bridge<'_>, st: &mut State, devices: Vec<mp_core::DeviceInfo>) {
+    let index = kept_pick(picked_device(b, st), &devices);
+    st.devices = devices;
+    b.set_device_index(index as i32);
+}
+
+/// The place of `picked` in a new list: the same connected touchpad, else one of the same kind (after
+/// the agent restarted or the touchpad was plugged in again), else the first.
+fn kept_pick(picked: Option<&mp_core::DeviceInfo>, devices: &[mp_core::DeviceInfo]) -> usize {
+    let Some(p) = picked else { return 0 };
+    let same_kind = |d: &mp_core::DeviceInfo| d.key == p.key;
+    devices
+        .iter()
+        .position(|d| d.id == p.id && same_kind(d))
+        .or_else(|| devices.iter().position(same_kind))
+        .unwrap_or(0)
+}
+
 fn refresh_devices(b: &Bridge<'_>, st: &State) {
     let names: Vec<SharedString> = st
         .devices
@@ -525,23 +562,32 @@ fn refresh_devices(b: &Bridge<'_>, st: &State) {
         })
         .collect();
     b.set_devices(ModelRc::new(VecModel::from(names)));
-    // A touchpad removed may leave the pick past the end: fall back to the first one.
-    let picked = usize::try_from(b.get_device_index()).ok();
-    if picked.is_none_or(|i| i >= st.devices.len()) {
-        b.set_device_index(0);
-    }
     let overrides = picked_device(b, st).and_then(|d| st.settings.devices.get(&d.key));
     vm::write_device(b, &vm::DeviceView::of(overrides, &st.settings.dragging));
 }
 
-fn apply_status(b: &Bridge<'_>, st: &State, s: &mp_ipc::AgentStatus) {
+fn apply_status(b: &Bridge<'_>, st: &mut State, s: &mp_ipc::AgentStatus) {
     b.set_held(s.settings_held);
     // Stand-in settings are shown but cannot be edited.
     b.set_loaded(st.gate.loaded() && !s.settings_held);
     b.set_paused(s.paused);
     b.set_touchpad_present(s.touchpad_present);
     b.set_elevated(s.elevated);
-    b.set_autostart_conflict(s.autostart_conflict.clone().unwrap_or_default().into());
+    let conflict = s.startup_conflict.as_ref();
+    let shown = st.startup_conflict;
+    st.startup_conflict = conflict.map(|c| match shown {
+        Some((id, since)) if id == c.id => (id, since),
+        _ => (c.id, Instant::now()),
+    });
+    b.set_startup_conflict(conflict.map_or("", |c| &c.entry).into());
+    b.set_startup_conflict_action(
+        match conflict.and_then(|c| c.action) {
+            Some(StartupAction::Replace) => "Replace it",
+            Some(StartupAction::Remove) => "Remove it",
+            None => "",
+        }
+        .into(),
+    );
     b.set_recording(s.recording);
     b.set_recording_device(s.recording_device.clone().unwrap_or_default().into());
     b.set_status_text(status_text(s, st.settings.general.enabled).into());
@@ -780,6 +826,41 @@ mod tests {
         assert!(empty(0, true).contains("empty: the touchpad was disconnected"));
         let old = recording_text("f", None, None, false);
         assert!(old.contains("saved") && old.contains("unknown"), "{old}");
+    }
+
+    /// MP-09: only what has been on screen long enough to be read can be approved.
+    #[test]
+    fn a_double_click_does_not_approve_the_next_entry() {
+        let t = Instant::now();
+        let after = |ms| t + Duration::from_millis(ms);
+        assert_eq!(approval(Some((2, t)), after(500)), None);
+        assert_eq!(approval(Some((2, t)), after(700)), Some(2));
+        assert_eq!(approval(None, after(700)), None);
+    }
+
+    /// MP-26: the list changes while a touchpad is picked. Its place moves, the pick does not.
+    #[test]
+    fn the_picked_touchpad_stays_picked_when_the_list_changes() {
+        let pad = |id, key: &str| mp_core::DeviceInfo {
+            id: mp_core::DeviceId(id),
+            key: mp_core::DeviceKey(key.into()),
+            ..mp_core::DeviceInfo::mock()
+        };
+        let (a, b, c) = (pad(1, "a"), pad(2, "b"), pad(3, "c"));
+        let kept = |list: &[&mp_core::DeviceInfo]| {
+            let list: Vec<_> = list.iter().map(|d| (*d).clone()).collect();
+            kept_pick(Some(&b), &list)
+        };
+        assert_eq!(kept(&[&a, &b, &c]), 1);
+        assert_eq!(kept(&[&b, &c]), 0, "an earlier one is unplugged");
+        assert_eq!(kept(&[&c, &a, &b]), 2, "another order");
+        assert_eq!(kept(&[&a, &c]), 0, "it is gone: the first one");
+        assert_eq!(kept(&[]), 0);
+        // A twin of the same kind does not take its place while it is there.
+        assert_eq!(kept(&[&pad(9, "b"), &b]), 1);
+        // The agent restarted and numbers them anew.
+        assert_eq!(kept(&[&pad(2, "a"), &pad(1, "b")]), 1);
+        assert_eq!(kept_pick(None, &[a, b.clone()]), 0);
     }
 
     /// MP-26: a touchpad is picked only by an agent that says it can.

@@ -728,8 +728,6 @@ mod tests {
         panic!("the backlog does not end");
     }
 
-    /// MP-15: reports that waited in the queue while the thread was held up are processed at the
-    /// times they arrived. The drag is the same as with a prompt thread, and as in replay.
     /// MP-26: the agent picked the touchpad from a list that was older than its unplug. The
     /// recording ends at once, and the agent hears of it.
     #[test]
@@ -750,6 +748,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&paths.root);
     }
 
+    /// MP-15: reports that waited in the queue while the thread was held up are processed at the
+    /// times they arrived. The drag is the same as with a prompt thread, and as in replay.
     #[test]
     fn a_late_worker_orders_queued_reports_before_later_deadlines() {
         let mut reports = Vec::new();
