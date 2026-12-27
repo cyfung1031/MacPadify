@@ -92,3 +92,14 @@ opt-level = "z"
 opt-level = "z"
 [profile.release.package.toml_writer]
 opt-level = "z"
+# And the window's input, clipboard and screen reader glue, which waits for the user.
+[profile.release.package.accesskit_consumer]
+opt-level = "z"
+[profile.release.package.accesskit_windows]
+opt-level = "z"
+[profile.release.package.accesskit_winit]
+opt-level = "z"
+[profile.release.package.arboard]
+opt-level = "z"
+[profile.release.package.winit]
+opt-level = "z"
