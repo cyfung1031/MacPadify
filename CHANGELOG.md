@@ -60,16 +60,19 @@ Windows input, output, the settings window and system integration are not implem
 - Review of those fixes (PR #66):
   - swapping the mouse buttons during a drag, then clicking on a second touchpad, no longer leaves the
     dragged button held;
-  - a failed change of the administrator mode always brings an agent back, returns to the actual previous
-    state and says what went wrong; it does not start while an edit is unsaved;
-  - an entry at sign-in is replaced or removed only when it is this installation's own, or the user says so.
-    After moving a copy registered by an earlier build, choose "Replace it" once;
+  - a failed change of the administrator mode returns to the actual previous state, tries to start MacPadify
+    again, and says what went wrong and what is left to do. Nothing is changed while an edit is unsaved or
+    when Windows does not say how MacPadify starts now;
+  - an entry at sign-in is replaced or removed only when it is this installation's own, or the user approves
+    that change of that entry; a second entry is asked about separately. A logon task whose user cannot be
+    told is left alone. After moving a copy registered by an earlier build, choose "Replace it" once;
   - a settings window that stops reading is cut off within 2 s of its removal, also in the middle of a
     message;
   - a damaged settings file that cannot be backed up or replaced keeps MacPadify off, instead of running on
     defaults;
   - unplugging the recorded touchpad always ends the recording, also when MacPadify is busy or the touchpad
-    is back at once, and an empty recording says why.
+    is back at once, and an empty recording says why;
+  - the touchpad picked in the window stays picked when another one is plugged in or out.
 - Engine semantics (#12):
   - a thumb is latched when three fingers land above it, and promoted only on joint motion;
   - resting thumbs are not counted as fingers;

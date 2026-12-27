@@ -89,6 +89,8 @@ started and after some use.
 - [ ] With two touchpads: click with the second one during a drag on the first; the drag holds. Again, but
       switch the primary mouse button in Windows' settings during the drag: after the drag no button is stuck.
 - [ ] Move the MacPadify folder and start it there: **Launch at login** still works, from the new place.
+- [ ] With two other entries under MacPadify's name (a `Run` value and a `\MacPadify\Logon` task):
+      General asks about each one separately, and one answer changes only that one.
 - [ ] Unplug the touchpad while recording a gesture: the status line says that it was disconnected.
 
 ## What to report

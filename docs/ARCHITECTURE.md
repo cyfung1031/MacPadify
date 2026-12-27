@@ -505,5 +505,6 @@ latency, channel depth or binary size (review PERF-02).
 
 Hot crates (`mp-core`, `mp-engine`, `mp-actions`, Slint's software renderer) are built at
 `opt-level=3` inside the size-optimised profile; the settings window (`mp-settings`, mostly generated
-glue that runs once or per click) and the settings file code (`mp-config`, `toml`) at `opt-level="z"`. `panic = "unwind"` stays, because recovering
+glue that runs once or per click), the settings file code (`mp-config`, `toml`) and the window's input,
+clipboard and screen reader glue (`winit`, `arboard`, `accesskit_*`) at `opt-level="z"`. `panic = "unwind"` stays, because recovering
 from an engine panic is worth the small size cost.

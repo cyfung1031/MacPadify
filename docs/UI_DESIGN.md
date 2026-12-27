@@ -177,8 +177,11 @@ The UI never computes conflicts itself; it renders `warnings` returned by the ag
 - **Settings not in effect.** The agent adds notes about Windows to the warnings of the rows: touchpad
   settings or autostart not (fully) changed yet, a hotkey that is taken, administrator mode without
   the rights, or rights without the mode. They disappear when it works.
-- **Other entry at sign-in** (`AgentStatus.autostart_conflict`): General shows what the entry starts, with
-  "Replace it" (`ClaimAutostart`). Nothing is replaced before that.
+- **Other entry at sign-in** (`AgentStatus.startup_conflict`): General shows one entry, its place and its whole
+  command, with the button "Replace it" or "Remove it". The click (`ClaimAutostart`) approves that change of
+  that entry only; a second entry follows as a question of its own. Another Windows user's entry has no button.
+- **Picked touchpad.** The pick follows the touchpad, not its place in the list: it stays when others come and
+  go, and moves to one of the same kind, else to the first, when it is gone itself.
 - **Recording.** The window names the touchpad to record only to an agent that can pick
   (`Capabilities.record_device`). With an older agent, which always records its first touchpad, it refuses to
   record another one. A window that predates the field gets the first touchpad. `RecordingSaved` without

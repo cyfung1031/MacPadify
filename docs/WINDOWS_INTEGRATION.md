@@ -140,9 +140,18 @@ The engine recognizes a tap or custom swipe exactly when the plan takes it
   |---|---|
   | this executable | it is MacPadify's own: kept, or removed when it is not wanted |
   | an executable that this installation registered before (`autostart.toml` in the data folder) | a portable app that was moved: repaired at startup, or removed |
-  | anything else, whatever the file name | left alone and reported (`Error::AutostartConflict`). General shows what it starts, and "Replace it" (`ClaimAutostart`) lets MacPadify take the name over |
-  | something for another Windows user (the task names another SID; the task name is machine-wide) | left alone, and no conflict unless this user wants the task too. "Replace it" does not take it |
-  | unknown: the query failed or its answer makes no sense | never changed; reported and queried again |
+  | anything else, whatever the file name | left alone and reported (`Error::AutostartConflict`). General shows its command, and "Replace it" or "Remove it" approves that change (below) |
+  | something for another Windows user (the task names another SID; the task name is machine-wide) | left alone, and no conflict unless this user wants the task too. It cannot be approved |
+  | unknown: the query failed, its answer makes no sense, or this user or the task's user cannot be told | never changed; reported and queried again |
+
+  A task is this user's when its principal is (a SID, or a name that resolves to it). MacPadify's own also
+  starts at this user's sign-in; one with another trigger counts as "anything else".
+
+  An approval (`ClaimAutostart { id }`) covers one change of one entry: the place, the whole definition as it
+  was read, and the wanted mode (`startup::Conflict`). Each entry is read again right before it is changed;
+  if anything differs, nothing is changed and the new state is shown under a new id. Of two entries the
+  second is shown once the first is resolved, and a click counts only when the entry has been shown for
+  0.7 s, so a double click cannot approve it.
 
   A copy that was registered by a build without `autostart.toml` and then moved needs "Replace it" once.
   `macpadify --uninstall` removes MacPadify's own entries; when it leaves another one it says so and exits 1.
@@ -157,8 +166,11 @@ The engine recognizes a tap or custom swipe exactly when the plan takes it
   The helper (`mp-agent/src/elevate.rs`) goes on from the settings file, so the prompt opens only once
   the last edit is saved, and an agent that cannot save a later one does not quit for the helper. The helper
   notes the setting, the autostart entry and the rights of the running agent, stops it, switches autostart,
-  saves the setting, starts the new agent and asks it whether it has the wanted rights. After a failure:
-  - turning **on**: setting, entry and rights go back to what was noted, not to an assumed "off";
+  saves the setting, starts the new agent and asks it whether it has the wanted rights. If Windows does not say how
+  MacPadify starts now, nothing is changed: an agent is started again and the message says why. The setting is
+  not taken for the answer, because the two can differ. After a later failure:
+  - turning **on**: setting, entry and rights go back to what was noted. Rights that could not be read are
+    not guessed: the agent comes back without administrator rights and the message says so;
   - turning **off**: a saved change stays, and a normal start is tried a second time. The helper never
     starts an elevated agent after the user asked to drop the rights. If the change could not be saved, the
     setting stays on, a normal agent runs, and the row says that the mode is not in effect;
