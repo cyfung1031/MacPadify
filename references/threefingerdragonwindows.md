@@ -151,3 +151,31 @@ Stored as JSON in the app's local data folder, migrated step by step from older 
 | `ThreeFingerDragElevator/` + `StartupAction` | UAC relaunch handoff | `macpadify.exe --apply-elevation=on|off` |
 | `settings/SettingsData.cs` | JSON settings and migration | `crates/mp-config` (TOML, typed schema, validation) |
 | `settings/*.xaml` | WinUI settings pages | `crates/mp-settings` (Slint, macOS-style panes) |
+
+## 9. Reported issues and where MacPadify stands
+
+Tracker read on 2026-12-29 (103 issues, 13 open). Paraphrased; commits c20a107, d2a1306, 219e7fc and
+fbbfff7 were read for behaviour only. "Tested" means synthetic tests: **nothing here has run on a
+real touchpad yet**.
+
+| Issues | Problem | MacPadify |
+|---|---|---|
+| #101, #103 | One finger should hold or finish the drag | `continue_with_one_finger`, on by default, no speed gate. Tested |
+| #1, #33, #68, #77, #85, #108 | Cursor jumps, mostly horizontal, at the start or after a lift; some pads multiply X by 8 | Sudden-step hold and × 8 correction in the tracker. Tested |
+| #102 | Cursor thrown to (0, 0) | New contact at the corner ignored; an existing one is a sudden step. Tested |
+| #39 | Shaking when close fingers merge or swap ids | Sudden-step hold, per finger. Tested |
+| #86 | Ctrl+C right after a selection ignored | A key press ends the release delay. Tested with a mock keyboard |
+| #19, #73, #106 | Palm or thumb plus two fingers starts a drag | Confidence and size, resting thumb, scroll-first and side-grip rules. Tested |
+| #59 | Item dropped when fingers lift unevenly | Leftover fingers get 100 ms, or hold the drag. Tested |
+| #61, #112 | Batched reports parsed with the wrong length | Each report is parsed at its own `dwSizeHid`; no invented contacts. Needs Windows |
+| #63, #66, #47, #52, #53, #55, #57 | One contact per report; mode detection flips | No mode: Contact Count and Scan Time per frame. Tested |
+| #13, #113 | Swapped mouse buttons give a right-click | Logical buttons, resolved at press, same button released |
+| #46, #83 | Two touchpads need different speeds | Millimetre units and per-device speed |
+| #22, #79, #93 | Nothing happens over elevated windows | "Work with administrator apps"; a Windows limit otherwise |
+| #84, #87, #94 | Crashes in the settings window | Settings run in a separate process; the drag survives |
+| #3, #48, #88, #119 | .NET or package missing, does not start | One static exe for x64, arm64 and x86 |
+| #43 | Exits after sleep | Session and power events reset the engine. Needs Windows |
+| #28, #40, #56, #81 | Pad is not a Precision Touchpad | Same limit: a precision driver is needed |
+| #76 | Old Synaptics pad delivers no reports | Same limit if Windows sends no Raw Input. **Open** |
+| #62, #78, #105 | Middle-button or four-finger drag | Drag button can be middle; four-finger drag is **not implemented** |
+| #69 | Second finger taps while the first points | Windows' own tap; not affected by either app |

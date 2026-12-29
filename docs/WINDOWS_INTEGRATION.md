@@ -49,6 +49,15 @@ confirmed on real hardware before relying on them (written on macOS without a Wi
 - The rules for held buttons and keys are portable (`crate::inject`) and tested everywhere;
   `windows/sendinput.rs` only builds `INPUT`s.
 
+### Key presses during the release delay (`windows/keys.rs`) — `KeyWatch`
+
+Apps ignore Ctrl+C while a mouse button is held, so a key press ends a drag's release delay.
+`GetAsyncKeyState` is read every 10 ms, only during that delay, and compared with a snapshot taken
+when it began. No keyboard hook or keyboard Raw Input is installed, and which key it was is never
+logged: only one up/down bit per key stays in memory. A Ctrl that was down before the delay does not
+end it, so Ctrl+drag still copies; the button is then released with the C, which the app may miss. Tab, Shift, Alt, Escape and the Windows keys do not count: they are used to reach a
+drop target.
+
 ## 3. Suppressor (`windows/hook.rs`) — `WH_MOUSE_LL`
 
 Only installed when a policy needs it (pointer_engine=macpadify, scroll_engine=macpadify,

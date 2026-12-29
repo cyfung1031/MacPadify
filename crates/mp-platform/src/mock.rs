@@ -37,6 +37,7 @@ pub fn platform(options: &MockOptions) -> Platform {
         elevation: Box::new(MockElevation),
         foreground: Box::new(MockForeground),
         displays: Box::new(MockDisplays),
+        keys: Box::new(MockKeyWatch::default()),
         hotkeys: Box::new(MockHotkeys),
         instance: Box::new(MockInstance),
         tray_factory: Box::new(|_tx| Ok(Box::new(LogTray) as Box<dyn Tray>)),
@@ -363,6 +364,19 @@ pub struct MockDisplays;
 impl Displays for MockDisplays {
     fn dpi_at_cursor(&self) -> f32 {
         96.0
+    }
+}
+
+/// Reports a key press once each time the shared flag is set.
+#[derive(Default)]
+pub struct MockKeyWatch(pub Arc<AtomicBool>);
+
+impl KeyWatch for MockKeyWatch {
+    fn start(&mut self) {
+        self.0.store(false, Ordering::Relaxed);
+    }
+    fn pressed(&mut self) -> bool {
+        self.0.swap(false, Ordering::Relaxed)
     }
 }
 

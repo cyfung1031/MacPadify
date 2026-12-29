@@ -73,6 +73,14 @@ pub trait Recognizer: Send {
     fn cancel(&mut self, _now: Micros) -> EventBuf {
         EventBuf::new()
     }
+    /// The gesture is over for the user, but its button is still held in case the fingers return.
+    fn in_release_delay(&self) -> bool {
+        false
+    }
+    /// Ends that delay now. Emits the gesture's `End`, or nothing outside a release delay.
+    fn end_release_delay(&mut self, _now: Micros) -> EventBuf {
+        EventBuf::new()
+    }
 }
 
 /// Construct only the recognizers `cfg` enables, in `RecognizerId` order.

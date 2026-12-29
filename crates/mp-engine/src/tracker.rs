@@ -49,6 +49,32 @@ const PINCH_THUMB_MIN_COUNT: u8 = 3;
 /// clearly before it changes the count. A judgement call to tune on hardware.
 const PINCH_MIN_TRAVEL_MM: f32 = 2.0;
 
+/// A one-report step longer than this, from a contact that was not already moving that fast, is
+/// held for one report before it counts (`accept`). Per 10 ms of report gap: a longer gap allows
+/// a longer step. A finger starting from rest needs about 25 m/s² to trip it, so ordinary motion
+/// never waits. A judgement call to tune on hardware.
+const SUDDEN_STEP_MM: f32 = 2.5;
+/// The report gap `SUDDEN_STEP_MM` is stated for, ms.
+const SUDDEN_STEP_DT_MS: f32 = 10.0;
+/// A step is sudden only when it is also this many times faster than the contact's last step.
+const SUDDEN_RATIO: f32 = 4.0;
+/// A held step was real motion when the contact goes on in the same direction at this fraction of
+/// its speed or more. A finger cannot stop dead within one report; a wrong position can.
+const HELD_CONTINUES: f32 = 1.0 / 3.0;
+/// Shortest report gap used for the step speeds above, ms, so two reports delivered back to back
+/// do not read as an enormous speed.
+const STEP_MIN_DT_MS: f32 = 4.0;
+/// A moving contact that repeats its position for less than this, ms, has not stopped: the pad
+/// reports faster than it scans.
+const REPEAT_MAX_MS: f32 = 30.0;
+/// Some touchpads report the horizontal motion of every finger multiplied by exactly this for a
+/// few reports (ThreeFingerDragOnWindows issues #68, #77, #108).
+const X_BURST_FACTOR: i64 = 8;
+/// A burst is at least this many times longer than the previous horizontal step.
+const X_BURST_RATIO: i64 = 4;
+/// Horizontal steps shorter than this are never treated as a burst, mm.
+const X_BURST_MIN_MM: f32 = 1.0;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 /// What a contact is judged to be.
 pub enum ContactClass {
@@ -198,6 +224,83 @@ struct Slot {
     /// Time since `vel_anchor`, ms. Reports too close together to sample accumulate here until
     /// `VELOCITY_MIN_DT_MS` is reached.
     vel_elapsed_ms: f32,
+    /// Position as last reported, before any correction.
+    raw: Vec2,
+    /// Reported position minus tracked position: the sum of the jumps this contact made that
+    /// were not motion.
+    offset: Vec2,
+    /// Speed of the last accepted step, mm/ms.
+    step_speed: f32,
+    /// A sudden step waiting for the next report to show whether it was motion.
+    held: Option<HeldStep>,
+    /// Time covered by the latest reports that only repeated the position before them, ms.
+    repeat_ms: f32,
+}
+
+/// A sudden step not yet accepted (see `accept`).
+#[derive(Debug, Clone, Copy)]
+struct HeldStep {
+    /// Where the contact was reported, in tracked coordinates.
+    to: Vec2,
+    /// Report gap of the step, ms (at least `STEP_MIN_DT_MS`).
+    dt_ms: f32,
+}
+
+/// Recognizes the reports in which a touchpad multiplies the horizontal motion of every finger
+/// by `X_BURST_FACTOR`. Works in device units, where the factor is exact.
+#[derive(Debug, Clone, Copy, Default)]
+struct XBurst {
+    /// Longest horizontal step of the previous report, device units; `None` with no history.
+    last: Option<i64>,
+    /// The device has reported a step that is not a multiple of the factor. One that only ever
+    /// reports multiples has a coarse sensor, and is left alone.
+    fine: bool,
+}
+
+impl XBurst {
+    /// True when this frame's horizontal motion is multiplied. Judges contacts that were also
+    /// on the pad in the previous frame.
+    fn detect(&mut self, slots: &[Slot], frame: &Frame, unit_mm: f32) -> bool {
+        if !unit_mm.is_finite() || unit_mm <= 0.0 {
+            return false;
+        }
+        let (mut moving, mut longest, mut multiples) = (0u32, 0i64, true);
+        for c in &frame.contacts {
+            let (Some(p), Some(s)) = (
+                sane_pos(c.pos),
+                slots.iter().find(|s| s.c.id == c.id && s.was_touching),
+            ) else {
+                continue;
+            };
+            let units = (p.x - s.raw.x) / unit_mm;
+            let whole = units.round();
+            if whole == 0.0 {
+                continue;
+            }
+            let n = whole as i64;
+            moving += 1;
+            longest = longest.max(n.abs());
+            if (units - whole).abs() > 0.1 || n % X_BURST_FACTOR != 0 {
+                multiples = false;
+                self.fine = true;
+            }
+        }
+        if moving == 0 && self.last.is_some() {
+            // A repeated report, or a rest: the last real step stays the one to compare with.
+            return false;
+        }
+        let burst = multiples
+            && self.fine
+            && moving >= 2
+            && longest as f32 * unit_mm >= X_BURST_MIN_MM
+            && self.last.is_some_and(|l| longest > X_BURST_RATIO * l);
+        self.last = Some(if burst {
+            longest / X_BURST_FACTOR
+        } else {
+            longest
+        });
+        burst
+    }
 }
 
 /// Folds frames into per-contact state. Scratch space is reserved in `new`, so `update`
@@ -205,6 +308,7 @@ struct Slot {
 pub struct ContactTracker {
     slots: Vec<Slot>,
     last_t: Option<Micros>,
+    x_burst: XBurst,
     snapshot: TouchState,
 }
 
@@ -222,6 +326,7 @@ impl ContactTracker {
         ContactTracker {
             slots: Vec::with_capacity(2 * MAX_CONTACTS),
             last_t: None,
+            x_burst: XBurst::default(),
             snapshot: TouchState {
                 contacts: Vec::with_capacity(2 * MAX_CONTACTS),
                 ..TouchState::default()
@@ -248,6 +353,8 @@ impl ContactTracker {
     ///   moving against the others, is never promoted.
     /// - A contact that is reported with `Phase::Up`, or that vanishes without one, lifts. It
     ///   stays in `contacts` (flagged `lifted`) for one frame.
+    /// - A jump that is not motion (a wrong position, a contact id that changes finger) moves
+    ///   nothing: see `accept` and `XBurst`.
     /// - Duplicate ids within a frame: the first wins. Non-finite or out-of-range positions hold
     ///   the previous position; a new contact with such a position is dropped.
     pub fn update(&mut self, frame: &Frame, cfg: &EngineConfig) -> &TouchState {
@@ -263,6 +370,10 @@ impl ContactTracker {
 
         // Contacts that lifted last frame leave now.
         self.slots.retain(|s| !s.c.lifted);
+        if self.slots.is_empty() {
+            self.x_burst.last = None;
+        }
+        let x_burst = self.x_burst.detect(&self.slots, frame, cfg.x_unit_mm);
         for s in &mut self.slots {
             s.seen = false;
         }
@@ -290,7 +401,23 @@ impl ContactTracker {
                     s.seen = true;
                     s.c.class = class;
                     let reanchor = !palm && !s.was_touching;
-                    let p = pos.unwrap_or(s.c.pos);
+                    let raw = pos.unwrap_or(s.raw);
+                    if reanchor {
+                        s.offset = Vec2::ZERO;
+                        s.held = None;
+                        s.step_speed = 0.0;
+                        s.repeat_ms = 0.0;
+                    } else if x_burst {
+                        let extra = 1.0 - 1.0 / X_BURST_FACTOR as f32;
+                        s.offset.x += (raw.x - s.raw.x) * extra;
+                    }
+                    let repeated = raw == s.raw;
+                    s.raw = raw;
+                    let p = if reanchor {
+                        raw
+                    } else {
+                        accept(s, dt_ms, lifting, repeated)
+                    };
                     fold(s, reanchor, p, t, dt_ms);
                     if reanchor {
                         s.thumb = Thumbness::Open;
@@ -326,6 +453,11 @@ impl ContactTracker {
                         thumb: Thumbness::Open,
                         vel_anchor: p,
                         vel_elapsed_ms: 0.0,
+                        raw: p,
+                        offset: Vec2::ZERO,
+                        step_speed: 0.0,
+                        held: None,
+                        repeat_ms: 0.0,
                     });
                 }
             }
@@ -426,6 +558,7 @@ impl ContactTracker {
     pub fn reset(&mut self) {
         self.slots.clear();
         self.last_t = None;
+        self.x_burst.last = None;
         let mut contacts = std::mem::take(&mut self.snapshot.contacts);
         contacts.clear();
         self.snapshot = TouchState {
@@ -443,6 +576,81 @@ fn is_touching(c: &TrackedContact) -> bool {
 /// A touching contact that counts toward finger totals: touching and not a thumb.
 fn is_finger(c: &TrackedContact) -> bool {
     is_touching(c) && c.class == ContactClass::Finger
+}
+
+/// The tracked position for the contact's newest reported one (`Slot::raw`).
+///
+/// Touchpads now and then report a finger where it is not: at the corner of the pad for one
+/// report, at the point between two close fingers, or at a neighbour's position when ids are
+/// swapped. A sudden step (`SUDDEN_STEP_MM`, `SUDDEN_RATIO`) is therefore not applied at once. The
+/// contact stays put for one report, and the next one tells:
+/// - it goes on the same way: the step was a fast start, and both steps are applied now;
+/// - it came back: the step never happened, and the contact resumes from there;
+/// - it stays there: the contact was relocated without moving. The jump goes into `offset`, so
+///   every recognizer sees continuous motion. A contact that is still landing just starts there.
+///
+/// A motion that starts and stops within a report or two looks like a relocation and is lost.
+///
+/// A pad that reports faster than it scans sends a position several times. Such a repeat
+/// (`repeated`) from a moving contact says nothing for `REPEAT_MAX_MS`: its time is added to the
+/// next report's gap instead.
+///
+/// A lift never confirms a held step.
+fn accept(s: &mut Slot, dt_ms: f32, lifting: bool, repeated: bool) -> Vec2 {
+    let here = s.c.pos;
+    let moving = s.held.is_some() || s.step_speed > 0.0;
+    if repeated && moving && !lifting && s.repeat_ms + dt_ms < REPEAT_MAX_MS {
+        s.repeat_ms += dt_ms;
+        return here;
+    }
+    let dt = (dt_ms + s.repeat_ms).max(STEP_MIN_DT_MS);
+    s.repeat_ms = 0.0;
+    let mut target = s.raw - s.offset;
+    if let Some(held) = s.held.take() {
+        let jump = held.to - here;
+        let len = jump.length();
+        let next = target - held.to;
+        let back = dot(jump, next) < 0.0 && (target - here).length() <= 0.5 * len;
+        let goes_on = dot(jump, next) / len / dt >= HELD_CONTINUES * len / held.dt_ms;
+        if goes_on && !lifting {
+            s.step_speed = next.length() / dt;
+            return target;
+        }
+        if back {
+            // The other fingers carried the hand's motion while this one was away. Catching up in
+            // one double step would add to it, so it resumes without a delta.
+            s.c.pos = target;
+            s.step_speed = (target - here).length() / (dt + held.dt_ms);
+            return target;
+        } else {
+            // It may have been a short flick after all, so this touch is no tap.
+            s.c.total_travel_mm += len;
+            if !s.c.settled && !lifting {
+                s.offset = Vec2::ZERO;
+                s.step_speed = 0.0;
+                s.c.pos = s.raw;
+                s.c.start_pos = s.raw;
+                s.thumb_anchor = s.raw;
+                s.vel_anchor = s.raw;
+                return s.raw;
+            }
+            s.offset += jump;
+            target = target - jump;
+        }
+    }
+    let step = target - here;
+    let sudden = SUDDEN_STEP_MM * (dt / SUDDEN_STEP_DT_MS).max(1.0);
+    if step.length() > sudden.max(SUDDEN_RATIO * s.step_speed * dt) {
+        if !lifting {
+            s.held = Some(HeldStep {
+                to: target,
+                dt_ms: dt,
+            });
+        }
+        return here;
+    }
+    s.step_speed = step.length() / dt;
+    target
 }
 
 /// Folds one observation into a contact. `reanchor` starts a new lifetime at `pos`.
@@ -470,7 +678,8 @@ fn fold(s: &mut Slot, reanchor: bool, pos: Vec2, t: Micros, dt_ms: f32) {
     c.total_travel_mm += delta.length();
     // A zero or backwards step adds no time, so velocity is unchanged until time accrues.
     s.vel_elapsed_ms += dt_ms;
-    if s.vel_elapsed_ms >= VELOCITY_MIN_DT_MS {
+    // While a step is held its time accrues, and the sample waits for the verdict.
+    if s.vel_elapsed_ms >= VELOCITY_MIN_DT_MS && s.held.is_none() {
         let instant = (pos - s.vel_anchor).scale(1.0 / s.vel_elapsed_ms);
         c.velocity = instant.scale(VELOCITY_ALPHA) + c.velocity.scale(1.0 - VELOCITY_ALPHA);
         s.vel_anchor = pos;
@@ -2413,5 +2622,207 @@ mod tests {
             !s.ids_changed,
             "a palm lifting does not change the finger set"
         );
+    }
+
+    // --- Jumps that are not motion (`accept`, `XBurst`) ---
+
+    /// Runs three settled fingers through per-frame positions given as offsets from their start,
+    /// and returns the sum of the longest deltas, which is what a drag moves the cursor by.
+    fn drag_path(offsets: &[[(f32, f32); 3]]) -> (Vec2, Vec<Vec2>) {
+        let c = cfg();
+        let mut tr = ContactTracker::new();
+        let base = [(30.0, 30.0), (45.0, 28.0), (60.0, 30.0)];
+        let at = |o: &[(f32, f32); 3]| -> Vec<Contact> {
+            (0..3)
+                .map(|i| mv(i as u32, base[i].0 + o[i].0, base[i].1 + o[i].1))
+                .collect()
+        };
+        let mut t = 0;
+        for _ in 0..8 {
+            tr.update(&frame(t, &at(&[(0.0, 0.0); 3])), &c);
+            t += 8;
+        }
+        let mut sum = Vec2::ZERO;
+        let mut steps = Vec::new();
+        for o in offsets {
+            let d = tr.update(&frame(t, &at(o)), &c).longest_settled_delta();
+            sum += d;
+            steps.push(d);
+            t += 8;
+        }
+        (sum, steps)
+    }
+
+    fn all(x: f32) -> [(f32, f32); 3] {
+        [(x, 0.0); 3]
+    }
+
+    #[test]
+    fn one_report_at_the_pad_corner_moves_nothing() {
+        // Issue #102: the middle finger is at (0, 0) for one report.
+        let mut path: Vec<_> = (1..=10).map(|i| all(0.3 * i as f32)).collect();
+        path[4][1] = (-45.0, -28.0);
+        let (sum, steps) = drag_path(&path);
+        approx_v(sum, Vec2::new(3.0, 0.0));
+        assert!(steps.iter().all(|d| d.length() < 0.7), "{steps:?}");
+    }
+
+    #[test]
+    fn relocated_fingers_carry_on_without_the_jump() {
+        // Issues #77, #108: the whole hand is suddenly 12 mm further and stays there.
+        let mut path: Vec<_> = (1..=20).map(|i| all(0.3 * i as f32)).collect();
+        for o in &mut path[8..] {
+            for f in o.iter_mut() {
+                f.0 += 12.0;
+            }
+        }
+        let (sum, steps) = drag_path(&path);
+        assert!((sum.x - 6.0).abs() < 0.4, "{sum:?}");
+        assert!(steps.iter().all(|d| d.length() < 0.7), "{steps:?}");
+    }
+
+    #[test]
+    fn swapped_ids_do_not_shake_the_cursor() {
+        // Issue #39: two contacts keep exchanging positions, 15 mm apart.
+        let path: Vec<_> = (1..=20)
+            .map(|i| {
+                let x = 0.3 * i as f32;
+                if i % 2 == 0 {
+                    [(x + 15.0, -2.0), (x - 15.0, 2.0), (x, 0.0)]
+                } else {
+                    all(x)
+                }
+            })
+            .collect();
+        let (sum, steps) = drag_path(&path);
+        approx_v(sum, Vec2::new(6.0, 0.0));
+        assert!(steps.iter().all(|d| d.length() < 0.4), "{steps:?}");
+    }
+
+    #[test]
+    fn a_fast_flick_loses_no_motion() {
+        // From rest to 1 m/s within one report, held, and back: every millimetre arrives.
+        let mut x = 0.0;
+        let path: Vec<_> = [3.0, 8.0, 8.0, 8.0, 5.0, 2.0, 0.5, 0.0]
+            .iter()
+            .map(|d| {
+                x += d;
+                all(x)
+            })
+            .collect();
+        let (sum, steps) = drag_path(&path);
+        approx_v(sum, Vec2::new(34.5, 0.0));
+        approx(steps[0].x, 0.0);
+        approx(steps[1].x, 11.0);
+    }
+
+    #[test]
+    fn horizontal_motion_multiplied_by_eight_is_divided_back() {
+        // Issues #68, #77, #108. Mock pad: 0.1 mm per unit. Steps of 3 units, then three reports
+        // of 24, then 3 again.
+        let mut x = 0.0;
+        let path: Vec<_> = [3, 3, 3, 24, 24, 24, 3, 3]
+            .iter()
+            .map(|u| {
+                x += 0.1 * *u as f32;
+                all(x)
+            })
+            .collect();
+        let (sum, steps) = drag_path(&path);
+        assert!((sum.x - 2.4).abs() < 0.01, "{sum:?}");
+        assert!(steps.iter().all(|d| (d.x - 0.3).abs() < 0.01), "{steps:?}");
+    }
+
+    #[test]
+    fn a_coarse_sensor_is_not_mistaken_for_multiplied_motion() {
+        // Every step is a multiple of eight units, so nothing says it is an error.
+        let mut x = 0.0;
+        let path: Vec<_> = [8, 8, 40, 48, 48]
+            .iter()
+            .map(|u| {
+                x += 0.1 * *u as f32;
+                all(x)
+            })
+            .collect();
+        approx_v(drag_path(&path).0, Vec2::new(15.2, 0.0));
+    }
+
+    #[test]
+    fn a_landing_contact_starts_where_it_is_finally_reported() {
+        let c = cfg();
+        let mut tr = ContactTracker::new();
+        tr.update(&frame(0, &[down(1, 10.0, 10.0)]), &c);
+        tr.update(&frame(8, &[mv(1, 50.0, 30.0)]), &c);
+        let s = tr.update(&frame(16, &[mv(1, 50.1, 30.0)]), &c);
+        let f = find(s, 1);
+        approx_v(f.pos, Vec2::new(50.1, 30.0));
+        approx_v(f.start_pos, f.pos);
+        assert!(f.total_travel_mm > 40.0, "not a tap");
+    }
+
+    #[test]
+    fn a_pad_that_repeats_every_position_loses_no_motion() {
+        // 1 to 6 mm per sensor scan, each reported two or three times, 8 ms apart.
+        for times in [2, 3] {
+            for step in [1.0, 2.4, 2.6, 4.0, 6.0] {
+                let path: Vec<_> = (0..8 * times)
+                    .map(|i| all(step * (i / times + 1) as f32))
+                    .collect();
+                let (sum, _) = drag_path(&path);
+                let whole = 8.0 * step;
+                assert!((sum.x - whole).abs() < 0.01, "{times} x {step}: {sum:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_repeat_does_not_make_the_next_step_look_multiplied() {
+        // Mock pad: 0.1 mm per unit. The 16 follows a 13, not the repeated position's 0.
+        let mut x = 0.0;
+        let path: Vec<_> = [3, 7, 11, 13, 16, 13, 11, 7, 3]
+            .iter()
+            .flat_map(|u| {
+                x += 0.1 * *u as f32;
+                [all(x); 2]
+            })
+            .collect();
+        approx_v(drag_path(&path).0, Vec2::new(8.4, 0.0));
+    }
+
+    #[test]
+    fn a_wrong_position_sent_twice_moves_nothing() {
+        let mut path: Vec<_> = (0..24).map(|i| all(0.6 * (i / 2 + 1) as f32)).collect();
+        path[10][1] = (-45.0, -28.0);
+        path[11][1] = (-45.0, -28.0);
+        let (sum, steps) = drag_path(&path);
+        assert!((sum.x - 7.2).abs() < 0.7, "{sum:?}");
+        assert!(steps.iter().all(|d| d.length() < 1.3), "{steps:?}");
+    }
+
+    #[test]
+    fn a_flick_that_stops_dead_is_no_tap_however_long_it_rests() {
+        let c = cfg();
+        for rest in 1..=8 {
+            let mut tr = ContactTracker::new();
+            tr.update(&frame(0, &[down(1, 40.0, 30.0)]), &c);
+            for i in 0..rest {
+                tr.update(&frame(8 + 8 * i, &[mv(1, 44.0, 30.0)]), &c);
+            }
+            let s = tr.update(&frame(8 + 8 * rest, &[up(1, 44.0, 30.0)]), &c);
+            let travel = find(s, 1).total_travel_mm;
+            assert!(travel > 3.9, "{rest}: {travel}");
+        }
+    }
+
+    #[test]
+    fn a_jump_on_the_lift_report_is_not_motion() {
+        let c = cfg();
+        let mut tr = ContactTracker::new();
+        for t in 0..8 {
+            tr.update(&frame(t * 8, &[mv(1, 40.0, 30.0)]), &c);
+        }
+        let s = tr.update(&frame(64, &[up(1, 0.0, 0.0)]), &c);
+        approx_v(find(s, 1).pos, Vec2::new(40.0, 30.0));
+        approx(find(s, 1).total_travel_mm, 0.0);
     }
 }

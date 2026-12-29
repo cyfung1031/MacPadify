@@ -85,12 +85,12 @@ Columns
 |---|---|---|---|
 | `dragging.style` | off \| three_finger \| double_tap \| double_tap_lock | three_finger | macOS "Dragging style": Without Drag Lock / With Drag Lock / Three Finger Drag. `double_tap*` maps to OS `tapAndDragEnabled`. The lock is not built yet (`DRAG_LOCK_READY`): `double_tap_lock` behaves like `double_tap` and is labelled "(later version)". |
 | `dragging.button` | primary \| secondary \| middle | primary | Logical button (respects swapped buttons). `left`/`right` are also read. On the IPC wire (JSON) the button keeps its `MouseButton` spelling and `pause_hotkey = "none"` is `null`: the file spellings are disk-only (`mp_config::disk`). |
-| `dragging.release_delay_ms` | 0‥2000 | 500 | Grace period to lift and re-place fingers without dropping (reference: `ReleaseDelay`). 0 = drop immediately. |
+| `dragging.release_delay_ms` | 0‥2000 | 500 | Grace period to lift and re-place fingers without dropping (reference: `ReleaseDelay`). 0 = drop immediately. Ends early on a key press or when one or two fingers point or scroll. |
 | `dragging.cursor_speed` | 0.0‥1.0 | 0.5 | Drag motion gain. |
 | `dragging.cursor_acceleration` | 0.0‥1.0 | 0.5 | Uses the reference's sigmoid curve (see `GESTURE_ENGINE.md` §6). |
 | `dragging.start_distance_mm` | 0.5‥10 | 2.0 | Movement before the drag button goes down (reference `StartThreshold`, now mm). Must be reached within any rolling 1 s span, so creep slower than this distance per second never starts a drag (`GESTURE_ENGINE.md` §4.1, `ARM_WINDOW`). |
 | `dragging.continue_with_two_fingers` | bool | true | Keep dragging if one of the three fingers lifts (reference behaviour). |
-| `dragging.continue_with_one_finger` | bool | false | Keep the button held when only one finger stays down (reference issue #103). Under the Windows pointer engine Windows moves the pointer for that finger, so the drag only holds the button; under the MacPadify pointer engine the drag moves it. |
+| `dragging.continue_with_one_finger` | bool | true | Keep the button held for as long as at least one finger stays down (reference issues #101, #103): it anchors the item while the others reposition. Includes two fingers, whatever `continue_with_two_fingers` says. Under the Windows pointer engine Windows moves the pointer for that finger, so the drag only holds the button; under the MacPadify pointer engine the drag moves it. |
 | `dragging.move_cursor_only` | bool | false | Three-finger motion moves the pointer and presses no button (reference "drag without click"). |
 | `dragging.max_jump_mm` | 0 (off)‥30 | 0 | Discard per-frame jumps above this (reference `MaxFingerMoveDistance`). |
 | `dragging.smoothing_frames` | 1‥10 | 1 | Averaging window (reference `CursorAveraging`). |
