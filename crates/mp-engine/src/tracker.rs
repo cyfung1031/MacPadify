@@ -623,6 +623,8 @@ fn accept(s: &mut Slot, dt_ms: f32, lifting: bool, repeated: bool) -> Vec2 {
             s.step_speed = (target - here).length() / (dt + held.dt_ms);
             return target;
         } else {
+            // It may have been a short flick after all, so this touch is no tap.
+            s.c.total_travel_mm += len;
             if !s.c.settled && !lifting {
                 s.offset = Vec2::ZERO;
                 s.step_speed = 0.0;
@@ -630,8 +632,6 @@ fn accept(s: &mut Slot, dt_ms: f32, lifting: bool, repeated: bool) -> Vec2 {
                 s.c.start_pos = s.raw;
                 s.thumb_anchor = s.raw;
                 s.vel_anchor = s.raw;
-                // It may have been a short flick after all, so this touch is no tap.
-                s.c.total_travel_mm += len;
                 return s.raw;
             }
             s.offset += jump;
@@ -2797,6 +2797,21 @@ mod tests {
         let (sum, steps) = drag_path(&path);
         assert!((sum.x - 7.2).abs() < 0.7, "{sum:?}");
         assert!(steps.iter().all(|d| d.length() < 1.3), "{steps:?}");
+    }
+
+    #[test]
+    fn a_flick_that_stops_dead_is_no_tap_however_long_it_rests() {
+        let c = cfg();
+        for rest in 1..=8 {
+            let mut tr = ContactTracker::new();
+            tr.update(&frame(0, &[down(1, 40.0, 30.0)]), &c);
+            for i in 0..rest {
+                tr.update(&frame(8 + 8 * i, &[mv(1, 44.0, 30.0)]), &c);
+            }
+            let s = tr.update(&frame(8 + 8 * rest, &[up(1, 44.0, 30.0)]), &c);
+            let travel = find(s, 1).total_travel_mm;
+            assert!(travel > 3.9, "{rest}: {travel}");
+        }
     }
 
     #[test]

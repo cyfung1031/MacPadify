@@ -167,7 +167,7 @@ Jumps that are not motion (`tracker.rs` `accept`, `XBurst`; reference issues #1,
   report. If the contact goes on the same way at a third of that speed or more, it was a fast
   start and all of it is applied. If the contact came back, nothing happened. If it stays there,
   it was relocated: the jump goes into the contact's `offset` and recognizers see no motion. While
-  landing, it simply starts at the new place, and the touch is no tap. Only a sudden step waits, for
+  landing, it simply starts at the new place. Either way the touch is no tap. Only a sudden step waits, for
   one report. The price: a motion that starts and stops within a report or two (a few millimetres,
   at slow report rates) looks like a relocation and is lost.
 - **Repeated position**: a pad that reports faster than it scans sends a position several times.
