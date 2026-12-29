@@ -229,7 +229,7 @@ fn query_task() -> windows::core::Result<String> {
         let task = service
             .GetFolder(&BSTR::from("\\"))?
             .GetTask(&BSTR::from(TASK_NAME))?;
-        Ok(task.Xml()?.to_string())
+        Ok(String::from_utf16_lossy(&task.Xml()?))
     }
 }
 

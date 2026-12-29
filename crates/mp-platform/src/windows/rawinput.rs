@@ -335,7 +335,7 @@ fn capabilities(pp: PHIDP_PREPARSED_DATA) -> Option<(Vec<ValueCap>, Vec<ButtonCa
         .map(|c| {
             // SAFETY: IsRange says which union member Windows wrote.
             let (usage_min, usage_max) = unsafe {
-                if c.IsRange {
+                if c.IsRange != 0 {
                     (c.Anonymous.Range.UsageMin, c.Anonymous.Range.UsageMax)
                 } else {
                     (c.Anonymous.NotRange.Usage, c.Anonymous.NotRange.Usage)
@@ -372,7 +372,7 @@ fn capabilities(pp: PHIDP_PREPARSED_DATA) -> Option<(Vec<ValueCap>, Vec<ButtonCa
         .map(|c| {
             // SAFETY: IsRange says which union member Windows wrote.
             let (usage_min, usage_max) = unsafe {
-                if c.IsRange {
+                if c.IsRange != 0 {
                     (c.Anonymous.Range.UsageMin, c.Anonymous.Range.UsageMax)
                 } else {
                     (c.Anonymous.NotRange.Usage, c.Anonymous.NotRange.Usage)
@@ -415,7 +415,7 @@ fn product_string(path: &str) -> Option<String> {
         unsafe { HidD_GetProductString(file, buf.as_mut_ptr().cast(), (buf.len() * 2) as u32) };
     // SAFETY: the handle came from CreateFileW and is closed once.
     let _ = unsafe { CloseHandle(file) };
-    if !ok {
+    if ok == 0 {
         return None;
     }
     let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
