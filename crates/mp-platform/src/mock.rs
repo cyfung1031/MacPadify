@@ -11,6 +11,7 @@ use crossbeam_channel::Sender;
 use mp_config::{KeyChord, SystemPlan, SystemTouchpadKey};
 use mp_core::{DeviceInfo, OutputCommand};
 
+use crate::sid::UserSid;
 use crate::*;
 
 #[derive(Debug, Clone, Default)]
@@ -331,6 +332,9 @@ impl Autostart for MemoryAutostart {
     fn mode(&self) -> Result<AutostartMode> {
         Ok(self.0)
     }
+    fn owns_task(&self, _: &startup::Ownership) -> Result<bool> {
+        Ok(self.0 == AutostartMode::Elevated)
+    }
     fn set_mode(&mut self, mode: AutostartMode, _: &startup::Ownership) -> Result<()> {
         self.0 = mode;
         Ok(())
@@ -344,7 +348,10 @@ impl Elevation for MockElevation {
     fn is_elevated(&self) -> bool {
         false
     }
-    fn relaunch_elevated(&self, _args: &[&str]) -> Result<()> {
+    fn user_sid(&self) -> Result<UserSid> {
+        Err(Error::Unsupported("elevation on mock platform"))
+    }
+    fn relaunch_elevated(&self, _args: &[&str]) -> Result<crate::HelperExit> {
         Err(Error::Unsupported("elevation on mock platform"))
     }
 }

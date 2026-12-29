@@ -93,11 +93,20 @@ Two mechanisms:
 `SystemPlan` (computed in `mp-config::system_plan`) = desired value per key. Agent stores
 originals in `%APPDATA%\MacPadify\windows-originals.toml` the first time it changes a key,
 and restores from there. An original is either the key's value or "absent" (the key had no
-value, so restore deletes it), together with where it was read. The file is version 3:
-`version = 3`, `absent = [...]` (registry), `[registry]`, `[live]` (SPI) and `[unknown]`. Every field is
-always written. Version 2 (`absent`, `[values]`) and files without `version` (values only) still load;
+value, so restore deletes it), together with where it was read. The file is version 4:
+`version = 4`, `owner` (the SID of the account), `absent = [...]` (registry), `[registry]`, `[live]` (SPI)
+and `[unknown]`. Every field but `owner` is always written. Version 3 (no `owner`), version 2 (`absent`, `[values]`) and files without `version` (values only) still load;
 their values go to `[unknown]` and are restored to wherever the key lives then.
 
+- Accounts can share a portable data folder, so a file is used and changed only by the account in `owner`.
+  For another one no Windows touchpad setting is changed, and the window says why. A file without `owner`
+  keeps none until a restore deletes it, because nobody can tell whose it is.
+- Agents of two accounts can run at once. Every change locks `windows-originals.lock` (it stays, empty) until
+  Windows and the file are written, and first reads the file again. If the file was deleted, this account's
+  values are written again before anything changes. If that fails, no new setting is applied, but a restore
+  goes ahead from memory. When the file is not the one this process knows, or a damaged one was moved aside
+  since, nothing changes until MacPadify is started again, and an open settings window is told. A lock that
+  is held for more than 2 s is a failure that is retried.
 - A key is written and restored where its original was read, also when SPI comes or goes in between:
   a registry value MacPadify created is deleted from the registry even if SPI works by then. While
   that place is unavailable the operation fails, the original stays in the file, and it is retried.
@@ -110,6 +119,15 @@ their values go to `[unknown]` and are restored to wherever the key lives then.
 - Restore returns an error on failure. `--restore-windows` and `--uninstall` then exit 1 with
   a message; a failed read or write keeps the file for a retry (a damaged file is handled
   below). `--uninstall` still removes autostart first.
+- Both commands refuse, before they open a log, to run as another account than the one signed in to the
+  desktop session (`check_session_user` in `mp-agent/src/elevate.rs`; `WTSQuerySessionInformationW`), as
+  "Run as administrator" with another account's password does. They would work on that account's registry
+  and entry at sign-in, and with a portable data folder, which both accounts share, delete the user's saved
+  originals. They exit 1 and change nothing. When either account cannot be told (SSH, a service, a failed
+  query), the originals file decides (`check_owner` in `mp-agent/src/system.rs`): its `owner` must be this
+  account, and a file without one in a portable data folder is not used either. `--restore-windows` then
+  refuses. `--uninstall` leaves the file and still removes this account's autostart: another account's
+  originals are no failure, but originals nobody can place make it exit 1 with a message.
 - A damaged or unreadable file is never overwritten and no Windows setting changes (fail
   closed). A damaged file is moved to `windows-originals.corrupt.toml`, so it is not kept for a
   retry: `--restore-windows` then fails and its message names that file. The user checks the
@@ -169,7 +187,7 @@ The engine recognizes a tap or custom swipe exactly when the plan takes it
   through `ITaskService` (`schtasks` prints XML in the console code page, which breaks other paths): only the "not found" codes mean that there is none. An error or
   an unreadable definition is reported as incomplete, retried, and makes `--uninstall` exit 1.
 - Toggling elevation requires one UAC prompt: `ShellExecuteExW(lpVerb="runas")` of
-  `macpadify.exe --apply-elevation=on|off` (replaces the reference's separate
+  `macpadify.exe --apply-elevation=on|off --for-user=<SID>` (replaces the reference's separate
   Elevator exe and StartupAction-in-settings-file handoff). The settings window sends
   `SetWorkWithAdminApps`; the value in an ordinary edit is ignored. A cancelled prompt changes nothing.
   The helper (`mp-agent/src/elevate.rs`) goes on from the settings file, so the prompt opens only once
@@ -186,14 +204,32 @@ The engine recognizes a tap or custom swipe exactly when the plan takes it
   - at most one agent runs, and there is no second prompt. The helper shows a message with the reason; when
     no agent could be started, or it is still elevated, also with what to do. An agent that is elevated while
     the setting is off says so in its row (`warn-admin-still-running`).
+- The prompt can be answered with another account: a standard user enters an administrator's credentials.
+  The helper then runs as that administrator, for whom the mutex, the pipe, `%APPDATA%`, `HKCU` and the
+  task's user are all different ones. It would never stop the user's agent, and would start a second one for
+  the same touchpad. So the agent passes the SID of its user in `--for-user`, and the helper compares it with
+  its own before anything else, even before it opens its log (`check_user` in `elevate.rs`). For another
+  account, or when its own SID cannot be read, it shows a message, exits 3 and changes nothing; the agent
+  keeps running. `--for-user` is required and must be a SID in the form Windows writes
+  (`mp_platform::sid`). An agent that cannot read its SID opens no prompt. A helper command line that does
+  not parse exits 2 and is not logged either.
+  The mode therefore needs a user whose own account Windows elevates: an administrator, with
+  "Administrator protection" off. **VERIFY**: that Windows 11 feature elevates into a separate,
+  system-managed account, so the helper should refuse there too.
+- The agent waits for the helper to end (`SEE_MASK_NOCLOSEPROCESS`, on a thread) and reads its exit code.
+  After a failure it logs the reason, sends `err-elevation` and puts the switch back. The helper ends only
+  when its message is closed, and Windows may not allow the wait, so the switch goes back after 20 s in any
+  case (`ADMIN_SWITCH_WAIT`). **VERIFY** on hardware that the wait works across the elevation.
+- Turning the mode **off** needs no helper when it is not in effect: the agent is not elevated and this
+  installation has no logon task, also none from before it was moved (`startup::owns_task`). The agent then only saves the setting, so a user whose prompts are always refused can still
+  turn it off. A task that exists, or cannot be read, still needs the helper.
 - With **Launch at login** off there is no task: the mode holds for the agent started by the switch. An
   agent that is started later without the rights says so under the setting.
 - Status: the task is created from task XML with `schtasks.exe /Create /XML` (and started with
   `schtasks /Run`) and read through `ITaskService`; `--apply-elevation` asks the running agent to
   quit, switches the mode and starts the agent again (through the task when on, through
-  `explorer.exe` when off, so it runs unelevated). **VERIFY** on hardware, including a standard
-  user who elevates with an administrator's credentials. That is not supported yet: the helper then
-  works for the administrator (task, settings file, agent), and the user's own agent keeps running.
+  `explorer.exe` when off, so it runs unelevated). **VERIFY** on hardware, including that a
+  standard user who elevates with an administrator's credentials gets the message and keeps one agent.
 - Future: `uiAccess=true` manifest + Authenticode + install under Program Files. That is an
   optional *installed* edition; the portable exe never needs it.
 

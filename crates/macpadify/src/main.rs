@@ -9,7 +9,8 @@
 //! macpadify --restore-windows        stop MacPadify and put Windows' touchpad settings back
 //! macpadify --uninstall              --restore-windows + remove autostart and the logon task
 //! macpadify --help | --version       usage, or the version
-//! macpadify --apply-elevation=on|off (internal) run elevated through UAC by the agent
+//! macpadify --apply-elevation=on|off --for-user=<SID>
+//!                                    (internal) run elevated through UAC by the agent
 //! macpadify --mock [--script f.mprec] [--loop]
 //!                                    mock platform (macOS/Linux dev loop, TESTING.md §1)
 //! ```
@@ -39,7 +40,12 @@ fn main() {
             // Logging has not started, so the failure goes to the CLI error log and to the user.
             let message = format!("{e}\n\nRun `macpadify --help` for the options.");
             let dialog = cli::error_shows_dialog(&args);
-            notify::fatal(Paths::resolve().map(|p| p.logs()), &message, dialog);
+            let logs = if cli::error_is_logged(&args) {
+                Paths::resolve().map(|p| p.logs())
+            } else {
+                None
+            };
+            notify::fatal(logs, &message, dialog);
             std::process::exit(2);
         }
     };
@@ -58,6 +64,28 @@ fn main() {
     };
 
     let paths = Paths::resolve();
+    // Before the log is opened: for another user even that would be in the wrong data folder.
+    let refused = match &run.mode {
+        Mode::ApplyElevation { user, .. } => mp_agent::check_elevation_user(user)
+            .err()
+            .map(|message| (message, mp_agent::EXIT_ELEVATION_REFUSED)),
+        Mode::RestoreWindows => mp_agent::check_maintenance_user()
+            .and_then(|()| match &paths {
+                Some(paths) => mp_agent::check_originals_owner(paths),
+                None => Ok(()),
+            })
+            .err()
+            .map(|message| (message, 1)),
+        Mode::Uninstall => mp_agent::check_maintenance_user()
+            .err()
+            .map(|message| (message, 1)),
+        Mode::Agent | Mode::Settings => None,
+    };
+    if let Some((message, code)) = refused {
+        notify::fatal(None, &message, dialog);
+        std::process::exit(code);
+    }
+
     let log_name = if run.mode == Mode::Settings {
         "settings"
     } else {
@@ -98,7 +126,7 @@ fn main() {
         Mode::Settings => mp_settings::run(),
         Mode::RestoreWindows => done(mp_agent::restore_windows(&paths)),
         Mode::Uninstall => done(mp_agent::uninstall(&paths)),
-        Mode::ApplyElevation(on) => done(mp_agent::apply_elevation(on, &paths)),
+        Mode::ApplyElevation { on, .. } => done(mp_agent::apply_elevation(on, &paths)),
     };
     log::logger().flush();
     std::process::exit(code);
@@ -109,7 +137,7 @@ fn main() {
 /// (ARCHITECTURE.md §8). On any other agent thread the process is no longer trustworthy: held
 /// mouse buttons are released here, and it restarts itself (bounded, in the same mode) and exits.
 fn install_panic_hook(run: &Run) {
-    let mode = run.mode;
+    let is_agent = run.mode == Mode::Agent;
     let restart = (run.restarts < MAX_RESTARTS).then(|| cli::restart_args(run));
     std::panic::set_hook(Box::new(move |info| {
         let thread = std::thread::current()
@@ -121,7 +149,7 @@ fn install_panic_hook(run: &Run) {
             std::backtrace::Backtrace::force_capture()
         );
         log::logger().flush();
-        if mode != Mode::Agent {
+        if !is_agent {
             return;
         }
         if thread == "engine" {

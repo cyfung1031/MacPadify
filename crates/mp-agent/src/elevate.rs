@@ -18,6 +18,10 @@
 //! started, or its rights are not the wanted ones, the error says what the user can do; `main` shows
 //! it.
 //!
+//! The UAC prompt can be answered with another administrator's account. The helper then runs as that
+//! user, for whom the agent, the settings file and the logon task are all different ones, so
+//! [`check_user`] refuses before any of the above.
+//!
 //! With "Launch at login" off there is no logon task: the mode then holds for the agent
 //! started here. A later start by hand is a normal one, and the settings window says so.
 
@@ -25,6 +29,7 @@ use std::time::{Duration, Instant};
 
 use mp_config::{Paths, SettingsStore};
 use mp_ipc::{read_message, write_message, AgentToUi, Watchdog};
+use mp_platform::sid::UserSid;
 use mp_platform::{AutostartMode, Platform};
 
 use crate::autostart::Registration;
@@ -48,6 +53,64 @@ pub trait Host {
     fn start_agent(&mut self, elevated: bool) -> Result<(), String>;
     /// Whether the agent that was just started is elevated; an error when none answers in time.
     fn agent_is_elevated(&mut self) -> Result<bool, String>;
+}
+
+/// Exit code of a helper that `check_user` refused, so the agent can tell it from other failures.
+pub const EXIT_REFUSED: i32 = 3;
+
+/// Why the helper changed nothing or not everything, from its exit code, for the settings window;
+/// `None` when it succeeded. The helper itself has shown the details.
+pub fn helper_failure(code: u32) -> Option<String> {
+    match i32::try_from(code) {
+        Ok(0) => None,
+        Ok(EXIT_REFUSED) => Some(
+            "the Windows prompt was not approved with your own Windows account, or Windows did not \
+             say with which. Nothing was changed"
+                .into(),
+        ),
+        _ => Some(format!("the helper failed (exit code {code})")),
+    }
+}
+
+/// Whether a maintenance command (`--restore-windows`, `--uninstall`), running as `own`, works on
+/// the data of the user at the desktop, `session`. "Run as administrator" with another account does
+/// not: the agent, the registry and the entry at sign-in are that account's, while a portable data
+/// folder is shared, so the saved Windows originals would go to the wrong account and be deleted.
+/// Only a known difference is refused here; the way back to the original settings must not depend on a
+/// lookup. When it fails, `system::check_owner` still protects originals that may be another
+/// account's. The error is for the user.
+pub fn check_session_user(
+    own: mp_platform::Result<UserSid>,
+    session: mp_platform::Result<UserSid>,
+) -> Result<(), String> {
+    match (own, session) {
+        // A Microsoft account's own name has an alias SID (S-1-11-…), which no token has.
+        (Ok(own), Ok(session)) if own != session && !session.is_microsoft_account_alias() => Err(
+            "This command was started with another Windows account than the one that is signed in, \
+             so it would work on the wrong settings. Nothing was changed. Run it from your own \
+             account; if your account is not an administrator, without \u{201c}Run as \
+             administrator\u{201d}."
+                .into(),
+        ),
+        _ => Ok(()),
+    }
+}
+
+/// Whether the helper, running as `own`, may work for the agent of the user `agent`. An unknown
+/// user is refused too. The error is for the user.
+pub fn check_user(agent: &UserSid, own: mp_platform::Result<UserSid>) -> Result<(), String> {
+    match own {
+        Ok(own) if own == *agent => Ok(()),
+        Ok(_) => Err(
+            "the Windows prompt was approved with another Windows account than the one that runs \
+             MacPadify. Nothing was changed. This setting works only when Windows elevates your own \
+             account: it must be an administrator, and Windows' Administrator protection must be off"
+                .into(),
+        ),
+        Err(e) => Err(format!(
+            "Windows did not say which account approved the prompt ({e}). Nothing was changed"
+        )),
+    }
 }
 
 fn autostart_for(launch_at_login: bool, admin: bool) -> AutostartMode {
@@ -364,6 +427,50 @@ mod tests {
             script: script.iter().copied().collect(),
             ..Fake::default()
         }
+    }
+
+    #[test]
+    fn only_the_agents_own_user_may_switch() {
+        let sid = |s| UserSid::parse(s).unwrap();
+        let agent = sid("S-1-5-21-1-2-3-1001");
+        assert_eq!(check_user(&agent, Ok(agent.clone())), Ok(()));
+
+        // Another account of the same machine, also when one SID starts with the other.
+        for other in ["S-1-5-21-1-2-3-500", "S-1-5-21-1-2-3-10011", "S-1-5-18"] {
+            let e = check_user(&agent, Ok(sid(other))).unwrap_err();
+            assert!(e.contains("another Windows account"), "{e}");
+            assert!(e.contains("Nothing was changed"), "{e}");
+        }
+        let unknown = Err(mp_platform::Error::Unsupported("user SID"));
+        let e = check_user(&agent, unknown).unwrap_err();
+        assert!(e.contains("Nothing was changed"), "{e}");
+    }
+
+    #[test]
+    fn a_refusal_is_told_from_other_failures() {
+        assert_eq!(helper_failure(0), None);
+        let refused = helper_failure(EXIT_REFUSED as u32).unwrap();
+        assert!(refused.contains("your own Windows account"), "{refused}");
+        // A crash code does not fit an i32.
+        for code in [1, 2, 70, 0xC000_0005] {
+            let e = helper_failure(code).unwrap();
+            assert!(e.contains(&code.to_string()), "{e}");
+        }
+    }
+
+    #[test]
+    fn maintenance_is_refused_only_for_a_known_other_user() {
+        let sid = |s| Ok(UserSid::parse(s).unwrap());
+        let unknown = || Err(mp_platform::Error::Unsupported("user SID"));
+        let (me, admin) = ("S-1-5-21-1-2-3-1001", "S-1-5-21-1-2-3-500");
+        assert_eq!(check_session_user(sid(me), sid(me)), Ok(()));
+        let e = check_session_user(sid(admin), sid(me)).unwrap_err();
+        assert!(e.contains("Nothing was changed"), "{e}");
+
+        assert_eq!(check_session_user(unknown(), sid(me)), Ok(()));
+        assert_eq!(check_session_user(sid(me), unknown()), Ok(()));
+        let alias = "S-1-11-96-3623454863-58364-18864-1-2-3-4";
+        assert_eq!(check_session_user(sid(me), sid(alias)), Ok(()));
     }
 
     /// MP-08: on and off, with and without launch at login.

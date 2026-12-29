@@ -26,7 +26,7 @@ export component GeneralPane inherits ScrollView {
             title: "Work with administrator apps";
             subtitle: Bridge.admin-pending
                 ? "Restarting MacPadify…"
-                : "Needs one administrator approval. MacPadify restarts";
+                : "Your own account must be an administrator. MacPadify restarts";
             key: "general.work_with_admin_apps";
             // Not a Toggle: the agent restarts into the other mode, so this is not an ordinary edit.
             Switch {

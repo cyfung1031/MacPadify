@@ -16,6 +16,7 @@ pub mod ipc;
 pub mod mock;
 pub mod perf;
 pub mod probe;
+pub mod sid;
 pub mod startup;
 // The one module allowed `unsafe` (workspace lint `unsafe_code = "deny"`, ARCHITECTURE §1).
 #[cfg(windows)]
@@ -86,6 +87,36 @@ pub fn launch_agent(elevated: bool) -> Result<()> {
         log::info!("launch_agent(elevated: {elevated}) does nothing on this platform");
         Ok(())
     }
+}
+
+/// The user this process runs as. Unsupported off Windows.
+pub fn user_sid() -> Result<sid::UserSid> {
+    #[cfg(windows)]
+    {
+        let text = windows::token::user_sid()?;
+        sid::UserSid::parse(text).ok_or_else(|| Error::Os {
+            api: "ConvertSidToStringSidW",
+            detail: format!("unexpected user SID {text}"),
+        })
+    }
+    #[cfg(not(windows))]
+    Err(Error::Unsupported("user SID"))
+}
+
+/// The user signed in to the desktop session this process runs in. That is another one than
+/// [`user_sid`] when the process was started with another account's credentials. An error when the
+/// session has no user, or the account cannot be looked up; unsupported off Windows.
+pub fn session_user_sid() -> Result<sid::UserSid> {
+    #[cfg(windows)]
+    {
+        let text = windows::token::session_user_sid()?;
+        sid::UserSid::parse(&text).ok_or_else(|| Error::Os {
+            api: "ConvertSidToStringSidW",
+            detail: format!("unexpected session user SID {text}"),
+        })
+    }
+    #[cfg(not(windows))]
+    Err(Error::Unsupported("session user SID"))
 }
 
 /// Lets any process take the foreground once: called just before asking the settings window
@@ -257,18 +288,29 @@ pub trait Autostart: Send {
     /// An entry that launches a different executable path reports `Off`, so the agent
     /// re-registers it with the current path (a portable exe that was moved keeps working).
     fn mode(&self) -> Result<AutostartMode>;
+    /// Whether a logon task of this installation is there, also one from before it was moved
+    /// ([`startup::owns_task`]). Removing it needs elevation.
+    fn owns_task(&self, ownership: &startup::Ownership) -> Result<bool>;
     /// Makes `mode` the only entry and verifies it; changes nothing when it already is, and no
     /// entry that is not this installation's by `ownership`. An error means an entry may be left
     /// behind.
     fn set_mode(&mut self, mode: AutostartMode, ownership: &startup::Ownership) -> Result<()>;
 }
 
+/// Waits for a started helper to end and returns its exit code. It blocks, so call it on a thread
+/// of its own. An error when Windows does not let this process watch the helper.
+pub type HelperExit = Box<dyn FnOnce() -> Result<u32> + Send>;
+
 /// Administrator rights, for working with elevated apps.
 pub trait Elevation: Send {
     /// This process runs elevated.
     fn is_elevated(&self) -> bool;
-    /// Start `macpadify.exe --apply-elevation=<on|off>` elevated (UAC) and return.
-    fn relaunch_elevated(&self, args: &[&str]) -> Result<()>;
+    /// The user the agent runs as, for the elevated helper to compare itself with.
+    fn user_sid(&self) -> Result<sid::UserSid>;
+    /// Start `macpadify.exe --apply-elevation=<on|off> --for-user=<SID>` elevated (UAC) and
+    /// return once it runs. The prompt may be answered with another account; the helper then runs as
+    /// that one.
+    fn relaunch_elevated(&self, args: &[&str]) -> Result<HelperExit>;
 }
 
 /// The app in front, for per-app rules.

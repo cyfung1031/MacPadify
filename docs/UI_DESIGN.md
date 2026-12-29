@@ -187,7 +187,7 @@ The UI never computes conflicts itself; it renders `warnings` returned by the ag
   record another one. A window that predates the field gets the first touchpad. `RecordingSaved` without
   counts comes from an older agent and is shown as "number of reports unknown", never as empty.
 - **Administrator mode** is not an edit: the switch sends `SetWorkWithAdminApps` and stays disabled
-  until the agent answers. The new agent's `Welcome`, or the old one's refusal, sets it.
+  until the agent answers. The new agent's `Welcome`, or the old one's `err-elevation` or settings, sets it.
 - **Reconnect.** Messages queued while the agent was away are discarded, not re-sent (`ipc_client.rs`).
   After a reconnect the window shows the agent's `Welcome` state; it never replays old edits.
 - **Frozen window** (UI thread hung, connection alive). A window whose UI thread hangs keeps its

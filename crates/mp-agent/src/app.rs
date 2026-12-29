@@ -16,7 +16,7 @@ use mp_ipc::{
 };
 use mp_platform::startup::Conflict;
 use mp_platform::{
-    Autostart, AutostartMode, Elevation, Hotkeys, OutputSink, Platform, SingleInstance,
+    Autostart, AutostartMode, Elevation, HelperExit, Hotkeys, OutputSink, Platform, SingleInstance,
     SuppressPolicy, Suppressor, SystemTouchpad, Tray, TrayCommand, TrayState,
 };
 
@@ -33,9 +33,10 @@ const SAVE_DEBOUNCE: Duration = Duration::from_millis(500);
 const BACKOFF_FIRST: Duration = Duration::from_secs(1);
 const BACKOFF_MAX: Duration = Duration::from_secs(60);
 /// How long the helper that restarts the agent in the other administrator mode may take to stop
-/// this one. After that the change has failed and the settings window shows the old mode again.
+/// this one. After that the change has failed and the settings window shows the old mode again. A
+/// helper that ends earlier says so at once (`AgentMsg::HelperEnded`); this is the fallback.
 const ADMIN_SWITCH_WAIT: Duration = Duration::from_secs(20);
-/// Reported to each settings window that connects while the originals file is damaged.
+/// Reported to each settings window that connects while the originals file cannot be used.
 const ORIGINALS_ERROR: &str = "err-windows-originals";
 /// Per-client outgoing queue. Streaming messages (frames, gestures) are dropped when it is full;
 /// a client that cannot take a control message is disconnected and reconnects to a fresh `Welcome`.
@@ -194,6 +195,8 @@ pub struct App {
     activate: crate::activate::ActivateWait,
     /// Starts a settings window process (`launch_settings_ui`). A field so tests can count.
     launch_settings: fn(),
+    /// This agent's own inbox, for threads that wait for something on its behalf.
+    inbox: Sender<AgentMsg>,
     engine: Sender<EngineCtl>,
     /// Engine first, then output: joined in that order so the final release-all is sent.
     threads: Vec<JoinHandle<()>>,
@@ -326,6 +329,7 @@ impl App {
         crate::ipc_server::spawn(agent_tx.clone()).map_err(|e| format!("ipc: {e}"))?;
         let (tray_tx, tray_rx) = unbounded::<TrayCommand>();
         let tray = tray_factory(tray_tx).map_err(|e| e.to_string())?;
+        let inbox = agent_tx.clone();
         let fwd = agent_tx;
         std::thread::spawn(move || {
             for c in tray_rx {
@@ -376,6 +380,7 @@ impl App {
             settings_launch_until: None,
             activate: Default::default(),
             launch_settings: crate::launch_settings_ui,
+            inbox,
             engine: ctl_tx,
             threads: vec![engine_thread, output_thread],
             applied: Applied::default(),
@@ -488,6 +493,7 @@ impl App {
                     detail: detail.clone(),
                 })
             }),
+            AgentMsg::HelperEnded { switch, code } => self.on_helper_ended(switch, code),
         }
         true
     }
@@ -847,8 +853,25 @@ impl App {
         } else if enabled == current && enabled == self.settings.general.work_with_admin_apps {
             self.broadcast_settings(None);
             return;
+        } else if !enabled
+            && !self.status.elevated
+            && matches!(
+                self.registration.owns_task(self.autostart.as_ref()),
+                Ok(false)
+            )
+        {
+            // The mode is not in effect: no elevated agent, and no logon task, also none from before
+            // MacPadify was moved. Only the setting is left to change. A helper could be refused (`elevate::check_user`), for ever.
+            let mut s = (*self.settings).clone();
+            s.general.work_with_admin_apps = false;
+            self.settings = Arc::new(s);
+            self.save_due = Some(Instant::now());
+            let _ = self.flush_save();
+            self.apply_side_effects();
+            self.broadcast_settings(None);
+            return;
         } else {
-            let arg = if enabled {
+            let mode = if enabled {
                 "--apply-elevation=on"
             } else {
                 "--apply-elevation=off"
@@ -856,14 +879,24 @@ impl App {
             // The helper goes on from the file, so it must hold everything up to now.
             self.flush_save()
                 .and_then(|()| {
-                    let started = self.elevation.relaunch_elevated(&[arg]);
-                    started.map_err(|e| e.to_string())
+                    // The prompt may be answered with another account. The helper then runs as
+                    // that one, and must find out before it changes anything.
+                    let user = self.elevation.user_sid().map_err(|e| e.to_string())?;
+                    let started = self
+                        .elevation
+                        .relaunch_elevated(&[mode, &format!("--for-user={user}")]);
+                    let exit = started.map_err(|e| e.to_string())?;
+                    let switch = Instant::now() + ADMIN_SWITCH_WAIT;
+                    self.admin_switch_until = Some(switch);
+                    self.watch_helper(switch, exit);
+                    Ok(())
                 })
                 .err()
         };
         match refused {
-            None => self.admin_switch_until = Some(Instant::now() + ADMIN_SWITCH_WAIT),
+            None => {}
             Some(detail) => {
+                log::warn!("the administrator mode was not changed: {detail}");
                 self.send(
                     client,
                     AgentToUi::Error {
@@ -875,6 +908,46 @@ impl App {
                 self.broadcast_settings(None);
             }
         }
+    }
+
+    /// Reports the end of the helper to this agent's inbox. Without an answer the switch goes back
+    /// after `ADMIN_SWITCH_WAIT`.
+    fn watch_helper(&self, switch: Instant, exit: HelperExit) {
+        let inbox = self.inbox.clone();
+        let spawned = std::thread::Builder::new()
+            .name("helper-exit".into())
+            .spawn(move || match exit() {
+                Ok(code) => {
+                    let _ = inbox.send(AgentMsg::HelperEnded { switch, code });
+                }
+                Err(e) => log::warn!("cannot tell how the administrator mode helper ends: {e}"),
+            });
+        if let Err(e) = spawned {
+            log::warn!("cannot watch the administrator mode helper: {e}");
+        }
+    }
+
+    /// The helper ended and this agent still runs. After a failure the switch goes back now. A
+    /// helper that succeeded has stopped this agent, so its `Quit` is on the way.
+    fn on_helper_ended(&mut self, switch: Instant, code: u32) {
+        let Some(detail) = crate::elevate::helper_failure(code) else {
+            return;
+        };
+        // The only trace of a refusal: the helper must not write a log as another user.
+        log::warn!("the administrator mode was not changed: {detail}");
+        if self.admin_switch_until != Some(switch) {
+            // Too late (its message stayed open): the switch went back, or is being tried again.
+            return;
+        }
+        self.admin_switch_until = None;
+        self.broadcast(|_| {
+            Some(AgentToUi::Error {
+                message_id: "err-elevation".into(),
+                detail: detail.clone(),
+            })
+        });
+        // Puts the switch in the windows back.
+        self.broadcast_settings(None);
     }
 
     /// Save the settings if they are pending. A failed save stays pending and is retried after
@@ -1007,8 +1080,9 @@ impl App {
 
     /// Returns false when it has to be tried again.
     fn apply_windows_plan(&mut self, plan: SystemPlan, restore_removed: bool) -> bool {
-        // With a damaged originals file no Windows setting may change. That is not a transient
-        // failure, so it is not retried; the settings window is told once it connects.
+        // With an originals file that is damaged or another account's, no Windows setting may change.
+        // That is not a transient failure, so it is not retried; a settings window is told when it
+        // connects, and below when it is found out later.
         if self.originals.blocked().is_some()
             || self
                 .applied
@@ -1027,6 +1101,16 @@ impl App {
             }
             Err(e) => {
                 log::warn!("applying Windows touchpad settings failed: {e}");
+                // Another account saved its originals since this agent started.
+                if let Some(detail) = self.originals.blocked().map(str::to_owned) {
+                    self.broadcast(|_| {
+                        Some(AgentToUi::Error {
+                            message_id: ORIGINALS_ERROR.into(),
+                            detail: detail.clone(),
+                        })
+                    });
+                    return true;
+                }
                 self.effect_warnings
                     .insert("general.manage_windows_gestures", "warn-windows-pending");
                 false
@@ -1367,6 +1451,7 @@ mod tests {
     use mp_config::SystemTouchpadKey as K;
     use mp_ipc::PROTOCOL_VERSION;
     use mp_platform::mock::{MemorySystemTouchpad, MockOptions};
+    use mp_platform::sid::UserSid;
     use mp_platform::startup::{self, Entry, Ownership, StartupEntries};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex;
@@ -1469,6 +1554,7 @@ mod tests {
             settings_launch_until: None,
             activate: Default::default(),
             launch_settings: count_launch,
+            inbox: unbounded().0,
             engine,
             threads: Vec::new(),
             applied: Applied::default(),
@@ -1665,6 +1751,33 @@ mod tests {
 
         assert_eq!(state.lock().unwrap().values.get(&K::TapEnabled), Some(&0));
         assert!(app.retry_due.is_none());
+    }
+
+    #[test]
+    fn an_open_window_is_told_when_the_originals_become_another_accounts() {
+        let paths = scratch_paths("taken");
+        let mock = MemorySystemTouchpad::default();
+        let state = mock.shared();
+        state.lock().unwrap().values.insert(K::TapEnabled, 0);
+        let mut app = test_app(&paths, Box::new(mock), FlakyHotkeys::default());
+        let rx = connect(&mut app, 1);
+        hello(&mut app, 1, true);
+        drain(&rx);
+        let theirs = "version = 4\nowner = \"S-1-5-21-9\"\nabsent = []\n[registry]\n\
+                      tap_enabled = 1\n[live]\n[unknown]\n";
+        std::fs::create_dir_all(&paths.root).unwrap();
+        std::fs::write(paths.windows_originals(), theirs).unwrap();
+
+        app.apply_side_effects();
+
+        assert!(drain(&rx).iter().any(|m| matches!(
+            m,
+            AgentToUi::Error { message_id, .. } if message_id == ORIGINALS_ERROR
+        )));
+        assert!(app.retry_due.is_none());
+        assert_eq!(state.lock().unwrap().values.get(&K::TapEnabled), Some(&0));
+        let now = std::fs::read_to_string(paths.windows_originals()).unwrap();
+        assert_eq!(now, theirs);
     }
 
     #[test]
@@ -1899,10 +2012,13 @@ mod tests {
         assert_eq!(kept, newer);
     }
 
-    /// Elevation helper that records its calls, or is cancelled.
+    /// Elevation helper that records its calls, is cancelled, or does not know its user.
     #[derive(Clone, Default)]
     struct FakeElevation {
         cancel: bool,
+        no_sid: bool,
+        /// How the helper ends; `None`: this cannot be told.
+        exit: Option<u32>,
         calls: Arc<Mutex<Vec<String>>>,
     }
 
@@ -1910,13 +2026,21 @@ mod tests {
         fn is_elevated(&self) -> bool {
             false
         }
-        fn relaunch_elevated(&self, args: &[&str]) -> mp_platform::Result<()> {
-            self.calls.lock().unwrap().push(args.concat());
-            if self.cancel {
-                Err(mp_platform::Error::ElevationCancelled)
-            } else {
-                Ok(())
+        fn user_sid(&self) -> mp_platform::Result<UserSid> {
+            if self.no_sid {
+                return Err(mp_platform::Error::Unsupported("user SID"));
             }
+            Ok(UserSid::parse("S-1-5-21-1").unwrap())
+        }
+        fn relaunch_elevated(&self, args: &[&str]) -> mp_platform::Result<HelperExit> {
+            self.calls.lock().unwrap().push(args.join(" "));
+            if self.cancel {
+                return Err(mp_platform::Error::ElevationCancelled);
+            }
+            let exit = self.exit;
+            Ok(Box::new(move || {
+                exit.ok_or(mp_platform::Error::Unsupported("watching the helper"))
+            }))
         }
     }
 
@@ -1943,7 +2067,10 @@ mod tests {
     #[test]
     fn the_admin_mode_is_changed_by_one_prompt_and_never_by_a_settings_edit() {
         let (mut app, rx, fake) = admin_switch(false);
-        assert_eq!(*fake.calls.lock().unwrap(), ["--apply-elevation=on"]);
+        assert_eq!(
+            *fake.calls.lock().unwrap(),
+            ["--apply-elevation=on --for-user=S-1-5-21-1"]
+        );
         assert!(drain(&rx).is_empty(), "nothing is claimed yet");
 
         let mut s = Settings::default();
@@ -1963,6 +2090,44 @@ mod tests {
         ));
     }
 
+    /// A refused helper is reported when it ends, not after `ADMIN_SWITCH_WAIT`.
+    #[test]
+    fn a_refused_helper_puts_the_switch_back_at_once() {
+        let mut app = ui_test_app("admin-refused");
+        app.elevation = Box::new(FakeElevation {
+            exit: Some(crate::elevate::EXIT_REFUSED as u32),
+            ..FakeElevation::default()
+        });
+        let (tx, inbox) = unbounded();
+        app.inbox = tx;
+        let rx = connect(&mut app, 1);
+        hello(&mut app, 1, true);
+        drain(&rx);
+        app.on_msg(AgentMsg::Ui {
+            client: 1,
+            msg: UiToAgent::SetWorkWithAdminApps { enabled: true },
+        });
+        let switch = app.admin_switch_until.expect("the prompt was approved");
+        app.on_msg(inbox.recv_timeout(Duration::from_secs(10)).unwrap());
+        assert!(app.admin_switch_until.is_none());
+        assert!(matches!(
+            drain(&rx).as_slice(),
+            [AgentToUi::Error { message_id, detail }, AgentToUi::SettingsApplied { settings, .. }]
+                if message_id == "err-elevation"
+                    && detail.contains("your own Windows account")
+                    && !settings.general.work_with_admin_apps
+        ));
+
+        // The end of an earlier helper does not end a newer change, and success changes nothing.
+        let newer = switch + Duration::from_secs(1);
+        app.admin_switch_until = Some(newer);
+        for (switch, code) in [(switch, 1), (newer, 0)] {
+            app.on_msg(AgentMsg::HelperEnded { switch, code });
+            assert_eq!(app.admin_switch_until, Some(newer));
+        }
+        assert!(drain(&rx).is_empty());
+    }
+
     #[test]
     fn a_cancelled_admin_prompt_puts_the_switch_back() {
         let (app, rx, _) = admin_switch(true);
@@ -1973,6 +2138,69 @@ mod tests {
             [AgentToUi::Error { message_id, .. }, AgentToUi::SettingsApplied { settings, .. }]
                 if message_id == "err-elevation" && !settings.general.work_with_admin_apps
         ));
+    }
+
+    /// Without its user the helper could not tell whether it runs as someone else.
+    #[test]
+    fn there_is_no_admin_prompt_when_the_user_is_not_known() {
+        let mut app = ui_test_app("admin-no-sid");
+        let fake = FakeElevation {
+            no_sid: true,
+            ..FakeElevation::default()
+        };
+        app.elevation = Box::new(fake.clone());
+        let rx = connect(&mut app, 1);
+        hello(&mut app, 1, true);
+        drain(&rx);
+        app.on_msg(AgentMsg::Ui {
+            client: 1,
+            msg: UiToAgent::SetWorkWithAdminApps { enabled: true },
+        });
+        assert!(fake.calls.lock().unwrap().is_empty(), "no prompt");
+        assert!(app.admin_switch_until.is_none());
+        assert!(drain(&rx).iter().any(|m| matches!(
+            m,
+            AgentToUi::Error { message_id, .. } if message_id == "err-elevation"
+        )));
+    }
+
+    /// Saved "on" without an elevated agent or a logon task: a user who may not elevate their own
+    /// account can still turn it off.
+    #[test]
+    fn an_admin_mode_that_is_not_in_effect_is_turned_off_without_a_prompt() {
+        for (actual, prompts) in [(AutostartMode::User, 0), (AutostartMode::Elevated, 1)] {
+            let mut app = ui_test_app("admin-off-unreal");
+            let mut s = Settings::default();
+            s.general.work_with_admin_apps = true;
+            app.settings = Arc::new(s);
+            let fake = FakeElevation::default();
+            app.elevation = Box::new(fake.clone());
+            app.autostart
+                .set_mode(actual, &Ownership::default())
+                .unwrap();
+            app.apply_side_effects();
+            assert_eq!(app.autostart.mode().unwrap(), actual);
+            let rx = connect(&mut app, 1);
+            hello(&mut app, 1, true);
+            drain(&rx);
+            app.on_msg(AgentMsg::Ui {
+                client: 1,
+                msg: UiToAgent::SetWorkWithAdminApps { enabled: false },
+            });
+            assert_eq!(fake.calls.lock().unwrap().len(), prompts);
+            // With the task still there, the helper has to remove it.
+            let on = prompts == 1;
+            assert_eq!(app.settings.general.work_with_admin_apps, on);
+            if !on {
+                assert!(!app.store.load().0.general.work_with_admin_apps, "saved");
+                assert!(app.effect_warnings.is_empty());
+                assert!(drain(&rx).iter().any(|m| matches!(
+                    m,
+                    AgentToUi::SettingsApplied { settings, .. }
+                        if !settings.general.work_with_admin_apps
+                )));
+            }
+        }
     }
 
     #[test]
@@ -1997,6 +2225,9 @@ mod tests {
         impl Autostart for Stuck {
             fn mode(&self) -> mp_platform::Result<AutostartMode> {
                 Ok(AutostartMode::Elevated)
+            }
+            fn owns_task(&self, _: &Ownership) -> mp_platform::Result<bool> {
+                Ok(false)
             }
             fn set_mode(&mut self, _: AutostartMode, _: &Ownership) -> mp_platform::Result<()> {
                 if self.0 == 0 {
@@ -2383,6 +2614,9 @@ mod tests {
             fn mode(&self) -> mp_platform::Result<AutostartMode> {
                 Ok(AutostartMode::Off)
             }
+            fn owns_task(&self, _: &Ownership) -> mp_platform::Result<bool> {
+                Ok(false)
+            }
             fn set_mode(&mut self, m: AutostartMode, _: &Ownership) -> mp_platform::Result<()> {
                 self.0.lock().unwrap().push(m);
                 Ok(())
@@ -2445,6 +2679,8 @@ mod tests {
     struct Entries {
         run: Entry,
         task: Entry,
+        /// Deleting the task needs rights this agent lacks.
+        deny_delete: bool,
         asked: u32,
     }
 
@@ -2457,6 +2693,9 @@ mod tests {
             Ok(())
         }
         fn delete_task(&mut self) -> mp_platform::Result<()> {
+            if self.deny_delete {
+                return Err(mp_platform::Error::Unsupported("access denied"));
+            }
             self.task = Entry::Absent;
             Ok(())
         }
@@ -2476,6 +2715,9 @@ mod tests {
     impl Autostart for TwoEntries {
         fn mode(&self) -> mp_platform::Result<AutostartMode> {
             startup::mode(&*self.0.lock().unwrap())
+        }
+        fn owns_task(&self, o: &Ownership) -> mp_platform::Result<bool> {
+            startup::owns_task(&*self.0.lock().unwrap(), o)
         }
         fn set_mode(&mut self, mode: AutostartMode, o: &Ownership) -> mp_platform::Result<()> {
             let mut e = self.0.lock().unwrap();
@@ -2497,6 +2739,7 @@ mod tests {
         let entries = TwoEntries(Arc::new(Mutex::new(Entries {
             run: other_entry(run),
             task: other_entry(task),
+            deny_delete: false,
             asked: 0,
         })));
         app.autostart = Box::new(entries.clone());
@@ -2504,6 +2747,43 @@ mod tests {
         hello(&mut app, 1, true);
         app.apply_side_effects();
         (app, entries)
+    }
+
+    /// The logon task of a moved installation still starts the old copy with administrator rights, and
+    /// only the helper can remove it. A task of someone else is no reason for a prompt.
+    #[test]
+    fn a_logon_task_from_before_a_move_needs_the_helper_to_turn_off() {
+        for (registered, prompts) in [("old.exe", 1), ("another.exe", 0)] {
+            let mut app = ui_test_app("admin-off-moved");
+            let record = app.store.path().with_file_name("autostart.toml");
+            std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+            let text = format!("version = 1\nexecutables = [\"{registered}\"]\n");
+            std::fs::write(&record, text).unwrap();
+            let entries = TwoEntries(Arc::new(Mutex::new(Entries {
+                run: Entry::Absent,
+                task: other_entry("old.exe"),
+                deny_delete: true,
+                asked: 0,
+            })));
+            app.autostart = Box::new(entries.clone());
+            let fake = FakeElevation::default();
+            app.elevation = Box::new(fake.clone());
+            let mut s = Settings::default();
+            s.general.work_with_admin_apps = true;
+            app.settings = Arc::new(s);
+            app.apply_side_effects();
+            assert_eq!(app.autostart.mode().unwrap(), AutostartMode::User);
+            let _rx = connect(&mut app, 1);
+            hello(&mut app, 1, true);
+            app.on_msg(AgentMsg::Ui {
+                client: 1,
+                msg: UiToAgent::SetWorkWithAdminApps { enabled: false },
+            });
+            assert_eq!(fake.calls.lock().unwrap().len(), prompts, "{registered}");
+            assert_eq!(app.settings.general.work_with_admin_apps, prompts == 1);
+            assert_eq!(entries.0.lock().unwrap().task, other_entry("old.exe"));
+            let _ = std::fs::remove_file(&record);
+        }
     }
 
     fn claim(app: &mut App, id: u64) {

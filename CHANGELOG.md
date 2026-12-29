@@ -85,6 +85,14 @@ Windows input, output, the settings window and system integration are not implem
     is back at once, and an empty recording says why;
   - the touchpad picked in the window stays picked when another one is plugged in or out;
   - administrator mode works when the path of MacPadify has characters outside the console code page.
+- "Work with administrator apps" approved with another account's credentials is refused with a message,
+  instead of starting a second agent for that account on the same touchpad. The switch goes back when that
+  message is closed, and the log says why. A saved "on" that is not in effect can be turned off without a
+  prompt.
+- `--restore-windows` and `--uninstall` started with another account's credentials are refused, instead of
+  working on that account's settings. The saved Windows originals name the account they belong to, and no
+  other account uses or deletes them, also in a shared portable data folder where both run at once.
+  `--uninstall` then still removes this account's entry at sign-in.
 - Engine semantics (#12):
   - a thumb is latched when three fingers land above it, and promoted only on joint motion;
   - resting thumbs are not counted as fingers;

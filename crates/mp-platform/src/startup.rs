@@ -163,6 +163,17 @@ pub fn mode(e: &impl StartupEntries) -> Result<AutostartMode> {
     }
 }
 
+/// Whether a logon task of this installation is there: this executable's, or one it registered
+/// before it was moved, which [`mode`] does not count. An error when that cannot be told.
+pub fn owns_task(e: &impl StartupEntries, ownership: &Ownership) -> Result<bool> {
+    match e.task() {
+        Entry::Current => Ok(true),
+        Entry::Other(f) => Ok(ownership.previous.iter().any(|p| same_path(p, &f.exe))),
+        Entry::Absent | Entry::OtherUser(_) => Ok(false),
+        Entry::Unknown(why) => Err(incomplete(why)),
+    }
+}
+
 /// Makes `mode` the only way MacPadify starts, changing nothing that is right already, and nothing
 /// that is not known to be this installation's. An error means an entry may be left behind;
 /// calling again finishes the job, except for [`Error::AutostartConflict`], which needs the user. A
@@ -380,6 +391,17 @@ mod tests {
         denied.deny_delete = false;
         set_mode(&mut denied, AutostartMode::Off, &moved()).unwrap();
         assert_eq!(denied.task, Entry::Absent, "the next try finishes it");
+    }
+
+    #[test]
+    fn a_task_from_before_a_move_is_still_this_installations() {
+        let owns = |task| owns_task(&Fake::new(task, Entry::Absent), &moved());
+        assert!(owns(Entry::Current).unwrap());
+        assert!(owns(at(OLD)).unwrap());
+        assert!(!owns(at(r"D:\Tool\macpadify.exe")).unwrap());
+        assert!(!owns(Entry::OtherUser(foreign(OLD))).unwrap());
+        assert!(!owns(Entry::Absent).unwrap());
+        assert!(owns(Entry::Unknown("denied".into())).is_err());
     }
 
     /// MP-09: whatever is wanted, an entry of another program or of another copy of MacPadify

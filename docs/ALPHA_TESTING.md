@@ -47,6 +47,8 @@ Use a mouse if needed, then in PowerShell in the MacPadify folder:
 .\macpadify.exe --uninstall         # the same, and remove launch at login
 ```
 
+Run them as the user who uses MacPadify, not with another account's password.
+
 - A mouse button that seems stuck: press and release that button on the touchpad or the mouse.
   Then please report it, with the log.
 - Pause gestures from the tray menu, or with **Ctrl+Alt+Shift+T**.
@@ -54,7 +56,9 @@ Use a mouse if needed, then in PowerShell in the MacPadify folder:
   `windows-originals.toml` is gone from the data folder, and only then start the older one, which may not read
   a file the newer one wrote. If restoring fails, keep the file, the log and the newer build, and try again.
 - Removing MacPadify: run `--uninstall`, then delete the folder (and
-  `%APPDATA%\MacPadify` if you did not use `MacPadifyData`).
+  `%APPDATA%\MacPadify` if you did not use `MacPadifyData`). If other Windows accounts use the same folder,
+  run `--uninstall` in each of them first: `MacPadifyData` may hold the only copy of another account's
+  original touchpad settings. Do not delete it while `windows-originals.toml` is there.
 
 ## What to test
 
@@ -94,6 +98,24 @@ started and after some use.
 - [ ] Sign out and back in with **Launch at login** on: MacPadify starts by itself.
 - [ ] **Work with administrator apps** on: MacPadify restarts after one prompt, and dragging works in
       Task Manager. Off again: it does not. Cancel the prompt: the switch goes back.
+- [ ] As a standard user, turn **Work with administrator apps** on and enter an administrator's password:
+      a message says that another account approved it, one MacPadify keeps running, and the switch goes back
+      when the message is closed, or after 20 s. The log gives the reason.
+- [ ] As an administrator with Windows' **Administrator protection** on, do the same: the same message, and one
+      MacPadify keeps running.
+- [ ] As a standard user, quit MacPadify, set `work_with_admin_apps = true` in `settings.toml` and start it:
+      the switch is on and says that it is not in effect. Turn it off: there is no prompt, and it stays off.
+- [ ] As a standard user, start PowerShell with **Run as administrator** and an administrator's password, and
+      run `macpadify.exe --restore-windows` there: a message says that nothing was changed. From a normal
+      PowerShell it works.
+- [ ] With a `MacPadifyData` folder that two accounts can write: start MacPadify in the first, switch users
+      without quitting it, and start it in the second. Its window says that the saved originals belong to
+      another account, and `windows-originals.toml` stays as it was. The same when MacPadify is off in both and
+      is turned on in the first, then in the second. `--uninstall` in the second removes its **Launch at
+      login** entry and leaves the file.
+- [ ] With **Work with administrator apps** on, quit MacPadify, move its folder, start it there without
+      administrator rights and turn the switch off: there is a prompt, and afterwards Task Scheduler has no
+      `\MacPadify\Logon`.
 - [ ] With two touchpads: click with the second one during a drag on the first; the drag holds. Again, but
       switch the primary mouse button in Windows' settings during the drag: after the drag no button is stuck.
 - [ ] Move the MacPadify folder and start it there: **Launch at login** still works, from the new place.
