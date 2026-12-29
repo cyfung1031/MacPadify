@@ -73,6 +73,8 @@ Windows input, output, the settings window and system integration are not implem
   - unplugging the recorded touchpad always ends the recording, also when MacPadify is busy or the touchpad
     is back at once, and an empty recording says why;
   - the touchpad picked in the window stays picked when another one is plugged in or out.
+- "Work with administrator apps" approved with another account's credentials is refused with a message,
+  instead of starting a second agent for that account on the same touchpad.
 - Engine semantics (#12):
   - a thumb is latched when three fingers land above it, and promoted only on joint motion;
   - resting thumbs are not counted as fingers;

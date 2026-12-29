@@ -18,6 +18,10 @@
 //! started, or its rights are not the wanted ones, the error says what the user can do; `main` shows
 //! it.
 //!
+//! The UAC prompt can be answered with another administrator's account. The helper then runs as that
+//! user, for whom the agent, the settings file and the logon task are all different ones, so
+//! [`check_user`] refuses before any of the above.
+//!
 //! With "Launch at login" off there is no logon task: the mode then holds for the agent
 //! started here. A later start by hand is a normal one, and the settings window says so.
 
@@ -25,6 +29,7 @@ use std::time::{Duration, Instant};
 
 use mp_config::{Paths, SettingsStore};
 use mp_ipc::{read_message, write_message, AgentToUi, Watchdog};
+use mp_platform::sid::UserSid;
 use mp_platform::{AutostartMode, Platform};
 
 use crate::autostart::Registration;
@@ -48,6 +53,23 @@ pub trait Host {
     fn start_agent(&mut self, elevated: bool) -> Result<(), String>;
     /// Whether the agent that was just started is elevated; an error when none answers in time.
     fn agent_is_elevated(&mut self) -> Result<bool, String>;
+}
+
+/// Whether the helper, running as `own`, may work for the agent of the user `agent`. An unknown
+/// user is refused too. The error is for the user.
+pub fn check_user(agent: &UserSid, own: mp_platform::Result<UserSid>) -> Result<(), String> {
+    match own {
+        Ok(own) if own == *agent => Ok(()),
+        Ok(_) => Err(
+            "the Windows prompt was approved with another Windows account than the one that runs \
+             MacPadify. Nothing was changed. This setting works only when your own account is an \
+             administrator"
+                .into(),
+        ),
+        Err(e) => Err(format!(
+            "Windows did not say which account approved the prompt ({e}). Nothing was changed"
+        )),
+    }
 }
 
 fn autostart_for(launch_at_login: bool, admin: bool) -> AutostartMode {
@@ -364,6 +386,23 @@ mod tests {
             script: script.iter().copied().collect(),
             ..Fake::default()
         }
+    }
+
+    #[test]
+    fn only_the_agents_own_user_may_switch() {
+        let sid = |s| UserSid::parse(s).unwrap();
+        let agent = sid("S-1-5-21-1-2-3-1001");
+        assert_eq!(check_user(&agent, Ok(agent.clone())), Ok(()));
+
+        // Another account of the same machine, also when one SID starts with the other.
+        for other in ["S-1-5-21-1-2-3-500", "S-1-5-21-1-2-3-10011", "S-1-5-18"] {
+            let e = check_user(&agent, Ok(sid(other))).unwrap_err();
+            assert!(e.contains("another Windows account"), "{e}");
+            assert!(e.contains("Nothing was changed"), "{e}");
+        }
+        let unknown = Err(mp_platform::Error::Unsupported("user SID"));
+        let e = check_user(&agent, unknown).unwrap_err();
+        assert!(e.contains("Nothing was changed"), "{e}");
     }
 
     /// MP-08: on and off, with and without launch at login.

@@ -842,7 +842,7 @@ impl App {
             self.broadcast_settings(None);
             return;
         } else {
-            let arg = if enabled {
+            let mode = if enabled {
                 "--apply-elevation=on"
             } else {
                 "--apply-elevation=off"
@@ -850,7 +850,12 @@ impl App {
             // The helper goes on from the file, so it must hold everything up to now.
             self.flush_save()
                 .and_then(|()| {
-                    let started = self.elevation.relaunch_elevated(&[arg]);
+                    // The prompt may be answered with another account. The helper then runs as
+                    // that one, and must find out before it changes anything.
+                    let user = self.elevation.user_sid().map_err(|e| e.to_string())?;
+                    let started = self
+                        .elevation
+                        .relaunch_elevated(&[mode, &format!("--for-user={user}")]);
                     started.map_err(|e| e.to_string())
                 })
                 .err()
@@ -1361,6 +1366,7 @@ mod tests {
     use mp_config::SystemTouchpadKey as K;
     use mp_ipc::PROTOCOL_VERSION;
     use mp_platform::mock::{MemorySystemTouchpad, MockOptions};
+    use mp_platform::sid::UserSid;
     use mp_platform::startup::{self, Entry, Ownership, StartupEntries};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex;
@@ -1892,10 +1898,11 @@ mod tests {
         assert_eq!(kept, newer);
     }
 
-    /// Elevation helper that records its calls, or is cancelled.
+    /// Elevation helper that records its calls, is cancelled, or does not know its user.
     #[derive(Clone, Default)]
     struct FakeElevation {
         cancel: bool,
+        no_sid: bool,
         calls: Arc<Mutex<Vec<String>>>,
     }
 
@@ -1903,8 +1910,14 @@ mod tests {
         fn is_elevated(&self) -> bool {
             false
         }
+        fn user_sid(&self) -> mp_platform::Result<UserSid> {
+            if self.no_sid {
+                return Err(mp_platform::Error::Unsupported("user SID"));
+            }
+            Ok(UserSid::parse("S-1-5-21-1").unwrap())
+        }
         fn relaunch_elevated(&self, args: &[&str]) -> mp_platform::Result<()> {
-            self.calls.lock().unwrap().push(args.concat());
+            self.calls.lock().unwrap().push(args.join(" "));
             if self.cancel {
                 Err(mp_platform::Error::ElevationCancelled)
             } else {
@@ -1936,7 +1949,10 @@ mod tests {
     #[test]
     fn the_admin_mode_is_changed_by_one_prompt_and_never_by_a_settings_edit() {
         let (mut app, rx, fake) = admin_switch(false);
-        assert_eq!(*fake.calls.lock().unwrap(), ["--apply-elevation=on"]);
+        assert_eq!(
+            *fake.calls.lock().unwrap(),
+            ["--apply-elevation=on --for-user=S-1-5-21-1"]
+        );
         assert!(drain(&rx).is_empty(), "nothing is claimed yet");
 
         let mut s = Settings::default();
@@ -1966,6 +1982,30 @@ mod tests {
             [AgentToUi::Error { message_id, .. }, AgentToUi::SettingsApplied { settings, .. }]
                 if message_id == "err-elevation" && !settings.general.work_with_admin_apps
         ));
+    }
+
+    /// Without its user the helper could not tell whether it runs as someone else.
+    #[test]
+    fn there_is_no_admin_prompt_when_the_user_is_not_known() {
+        let mut app = ui_test_app("admin-no-sid");
+        let fake = FakeElevation {
+            no_sid: true,
+            ..FakeElevation::default()
+        };
+        app.elevation = Box::new(fake.clone());
+        let rx = connect(&mut app, 1);
+        hello(&mut app, 1, true);
+        drain(&rx);
+        app.on_msg(AgentMsg::Ui {
+            client: 1,
+            msg: UiToAgent::SetWorkWithAdminApps { enabled: true },
+        });
+        assert!(fake.calls.lock().unwrap().is_empty(), "no prompt");
+        assert!(app.admin_switch_until.is_none());
+        assert!(drain(&rx).iter().any(|m| matches!(
+            m,
+            AgentToUi::Error { message_id, .. } if message_id == "err-elevation"
+        )));
     }
 
     #[test]

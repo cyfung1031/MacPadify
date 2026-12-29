@@ -86,6 +86,8 @@ started and after some use.
 - [ ] Sign out and back in with **Launch at login** on: MacPadify starts by itself.
 - [ ] **Work with administrator apps** on: MacPadify restarts after one prompt, and dragging works in
       Task Manager. Off again: it does not. Cancel the prompt: the switch goes back.
+- [ ] As a standard user, turn **Work with administrator apps** on and enter an administrator's password:
+      a message says that another account approved it, one MacPadify keeps running, and the switch goes back.
 - [ ] With two touchpads: click with the second one during a drag on the first; the drag holds. Again, but
       switch the primary mouse button in Windows' settings during the drag: after the drag no button is stuck.
 - [ ] Move the MacPadify folder and start it there: **Launch at login** still works, from the new place.

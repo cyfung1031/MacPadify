@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 use mp_config::{LogLevel, Paths, SecondaryClick, Settings};
 use mp_ipc::{write_message, UiToAgent};
 use mp_platform::mock::MockOptions;
+use mp_platform::sid::UserSid;
 use mp_platform::{AutostartMode, InstanceRole, SuppressPolicy};
 
 use autostart::Registration;
@@ -179,13 +180,23 @@ fn restore_failure_message(e: &mp_platform::Error, hint: Option<&str>) -> String
     }
 }
 
+/// Whether `--apply-elevation` may go on: it must run as `user`, the user of the agent that started
+/// it. Call this before anything else, also before the log is opened: for another user the data
+/// folder is the wrong one. The error is for the user.
+pub fn check_elevation_user(user: &UserSid) -> Result<(), String> {
+    elevate::check_user(user, mp_platform::user_sid()).map_err(|e| elevation_failure(&e))
+}
+
 /// `macpadify --apply-elevation=on|off`, started elevated through UAC by the agent. Restarts the
-/// agent in the other mode (`elevate.rs`).
+/// agent in the other mode (`elevate.rs`). [`check_elevation_user`] comes first.
 pub fn apply_elevation(on: bool, paths: &Paths) -> Result<(), String> {
     let store = mp_config::SettingsStore::new(paths.settings());
     let mut host = elevate::RealHost::new(&recovery_paths(paths, ALWAYS_MOCK));
-    elevate::switch(&mut host, &store, on)
-        .map_err(|e| format!("Changing \u{201c}Work with administrator apps\u{201d} failed: {e}."))
+    elevate::switch(&mut host, &store, on).map_err(|e| elevation_failure(&e))
+}
+
+fn elevation_failure(e: &str) -> String {
+    format!("Changing \u{201c}Work with administrator apps\u{201d} failed: {e}.")
 }
 
 /// Ask a running agent to quit and wait until this process can claim the agent role.

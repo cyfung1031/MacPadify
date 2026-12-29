@@ -7,6 +7,7 @@ use windows::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOASYNC, SHELLEXECUTEI
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 use super::token::{is_elevated, os_error};
+use crate::sid::UserSid;
 use crate::{Elevation, Error, Result};
 
 /// Reports whether the agent runs elevated, and starts an elevated copy of it (UIPI limits).
@@ -50,6 +51,10 @@ pub fn command_line(args: &[&str]) -> String {
 impl Elevation for WindowsElevation {
     fn is_elevated(&self) -> bool {
         is_elevated()
+    }
+
+    fn user_sid(&self) -> Result<UserSid> {
+        crate::user_sid()
     }
 
     fn relaunch_elevated(&self, args: &[&str]) -> Result<()> {

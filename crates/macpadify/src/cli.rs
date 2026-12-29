@@ -6,7 +6,10 @@ use std::ffi::OsString;
 use std::fmt;
 use std::path::PathBuf;
 
-/// Usage text for `--help`. Internal options (`--apply-elevation`, `--restarts`) are left out.
+use mp_platform::sid::UserSid;
+
+/// Usage text for `--help`. Internal options (`--apply-elevation`, `--for-user`,
+/// `--restarts`) are left out.
 pub const USAGE: &str = "\
 usage: macpadify [option]
 
@@ -27,15 +30,20 @@ mock platform (development, docs/TESTING.md section 1):
   --loop                  replay the --script forever (needs --script)";
 
 /// What one run of `macpadify` does.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Mode {
     /// The agent, with the settings window unless `--background` was given.
     Agent,
     Settings,
     RestoreWindows,
     Uninstall,
-    /// Internal: run elevated through UAC by the agent (`on` or `off`).
-    ApplyElevation(bool),
+    /// Internal: run elevated through UAC by the agent.
+    ApplyElevation {
+        /// The wanted mode, from `--apply-elevation=on|off`.
+        on: bool,
+        /// The user of that agent, from `--for-user`. The helper refuses to run as anyone else.
+        user: UserSid,
+    },
 }
 
 /// A parsed command line.
@@ -146,6 +154,8 @@ pub fn parse<S: AsRef<str>>(args: impl IntoIterator<Item = S>) -> Result<Command
         restarts: 0,
         mock: Mock::default(),
     };
+    let mut elevation: Option<bool> = None;
+    let mut user: Option<UserSid> = None;
     // Canonical names of every option given, in order. Drives the duplicate and conflict checks.
     let mut given: Vec<&'static str> = Vec::new();
 
@@ -188,9 +198,9 @@ pub fn parse<S: AsRef<str>>(args: impl IntoIterator<Item = S>) -> Result<Command
             "--help" | "--version" => no_value(flag, inline)?,
             "--apply-elevation" => {
                 let value = take_value(flag, "--apply-elevation=on", inline, &mut rest)?;
-                run.mode = match value {
-                    "on" => Mode::ApplyElevation(true),
-                    "off" => Mode::ApplyElevation(false),
+                elevation = Some(match value {
+                    "on" => true,
+                    "off" => false,
                     _ => {
                         return Err(ArgError::BadValue {
                             flag,
@@ -198,7 +208,15 @@ pub fn parse<S: AsRef<str>>(args: impl IntoIterator<Item = S>) -> Result<Command
                             expected: "on or off",
                         })
                     }
-                };
+                });
+            }
+            "--for-user" => {
+                let value = take_value(flag, "--for-user=<SID>", inline, &mut rest)?;
+                user = Some(UserSid::parse(value).ok_or_else(|| ArgError::BadValue {
+                    flag,
+                    value: value.to_owned(),
+                    expected: "a user SID",
+                })?);
             }
             "--restarts" => {
                 let value = take_value(flag, "--restarts=<number>", inline, &mut rest)?;
@@ -234,6 +252,22 @@ pub fn parse<S: AsRef<str>>(args: impl IntoIterator<Item = S>) -> Result<Command
             "--help" => return Ok(Command::Help),
             "--version" => return Ok(Command::Version),
             _ => {}
+        }
+    }
+    match (elevation, user) {
+        (None, None) => {}
+        (Some(on), Some(user)) => run.mode = Mode::ApplyElevation { on, user },
+        (Some(_), None) => {
+            return Err(ArgError::Requires {
+                flag: "--apply-elevation",
+                needs: "--for-user",
+            })
+        }
+        (None, Some(_)) => {
+            return Err(ArgError::Requires {
+                flag: "--for-user",
+                needs: "--apply-elevation",
+            })
         }
     }
 
@@ -293,6 +327,7 @@ fn canonical(name: &str) -> Option<&'static str> {
         "--restore-windows" => "--restore-windows",
         "--uninstall" => "--uninstall",
         "--apply-elevation" => "--apply-elevation",
+        "--for-user" => "--for-user",
         "--restarts" => "--restarts",
         "--mock" => "--mock",
         "--script" => "--script",
@@ -401,19 +436,48 @@ mod tests {
     }
 
     #[test]
-    fn apply_elevation_takes_on_or_off() {
+    fn apply_elevation_takes_on_or_off_and_the_user() {
+        let sid = "S-1-5-21-1-2-3-1001";
+        let mode = |on| Mode::ApplyElevation {
+            on,
+            user: UserSid::parse(sid).unwrap(),
+        };
+        let user = format!("--for-user={sid}");
+        assert_eq!(run(&["--apply-elevation=on", &user]).mode, mode(true));
+        assert_eq!(run(&[&user, "--apply-elevation=off"]).mode, mode(false));
         assert_eq!(
-            run(&["--apply-elevation=on"]).mode,
-            Mode::ApplyElevation(true)
+            run(&["--apply-elevation", "off", "--for-user", sid]).mode,
+            mode(false)
         );
+    }
+
+    /// Without the user the helper could not tell that it runs as someone else.
+    #[test]
+    fn apply_elevation_and_its_user_need_each_other() {
         assert_eq!(
-            run(&["--apply-elevation=off"]).mode,
-            Mode::ApplyElevation(false)
+            message(&["--apply-elevation=on"]),
+            "--apply-elevation needs --for-user"
         );
+        for args in [
+            &["--for-user=S-1-5-21-1"][..],
+            &["--uninstall", "--for-user=S-1-5-21-1"],
+        ] {
+            assert_eq!(message(args), "--for-user needs --apply-elevation");
+        }
+    }
+
+    #[test]
+    fn for_user_rejects_values_that_are_not_sids() {
         assert_eq!(
-            run(&["--apply-elevation", "off"]).mode,
-            Mode::ApplyElevation(false)
+            message(&["--apply-elevation=on", "--for-user=me"]),
+            "invalid value `me` for --for-user; expected a user SID"
         );
+        for args in [&["--for-user"][..], &["--for-user="]] {
+            assert_eq!(
+                message(args),
+                "--for-user needs a value, as in --for-user=<SID>"
+            );
+        }
     }
 
     #[test]
@@ -724,7 +788,7 @@ mod tests {
         assert!(dialog(&["--settings"]));
         assert!(dialog(&["--restore-windows"]));
         assert!(dialog(&["--uninstall"]));
-        assert!(dialog(&["--apply-elevation=on"]));
+        assert!(dialog(&["--apply-elevation=on", "--for-user=S-1-5-21-1"]));
         assert!(dialog(&["--help"]));
         assert!(dialog(&["--version"]));
     }

@@ -11,6 +11,7 @@ use crossbeam_channel::Sender;
 use mp_config::{KeyChord, SystemPlan, SystemTouchpadKey};
 use mp_core::{DeviceInfo, OutputCommand};
 
+use crate::sid::UserSid;
 use crate::*;
 
 #[derive(Debug, Clone, Default)]
@@ -342,6 +343,9 @@ pub struct MockElevation;
 impl Elevation for MockElevation {
     fn is_elevated(&self) -> bool {
         false
+    }
+    fn user_sid(&self) -> Result<UserSid> {
+        Err(Error::Unsupported("elevation on mock platform"))
     }
     fn relaunch_elevated(&self, _args: &[&str]) -> Result<()> {
         Err(Error::Unsupported("elevation on mock platform"))

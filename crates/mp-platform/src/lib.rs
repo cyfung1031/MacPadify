@@ -16,6 +16,7 @@ pub mod ipc;
 pub mod mock;
 pub mod perf;
 pub mod probe;
+pub mod sid;
 pub mod startup;
 // The one module allowed `unsafe` (workspace lint `unsafe_code = "deny"`, ARCHITECTURE §1).
 #[cfg(windows)]
@@ -86,6 +87,20 @@ pub fn launch_agent(elevated: bool) -> Result<()> {
         log::info!("launch_agent(elevated: {elevated}) does nothing on this platform");
         Ok(())
     }
+}
+
+/// The user this process runs as. Unsupported off Windows.
+pub fn user_sid() -> Result<sid::UserSid> {
+    #[cfg(windows)]
+    {
+        let text = windows::token::user_sid()?;
+        sid::UserSid::parse(text).ok_or_else(|| Error::Os {
+            api: "ConvertSidToStringSidW",
+            detail: format!("unexpected user SID {text}"),
+        })
+    }
+    #[cfg(not(windows))]
+    Err(Error::Unsupported("user SID"))
 }
 
 /// Lets any process take the foreground once: called just before asking the settings window
@@ -267,7 +282,10 @@ pub trait Autostart: Send {
 pub trait Elevation: Send {
     /// This process runs elevated.
     fn is_elevated(&self) -> bool;
-    /// Start `macpadify.exe --apply-elevation=<on|off>` elevated (UAC) and return.
+    /// The user the agent runs as, for the elevated helper to compare itself with.
+    fn user_sid(&self) -> Result<sid::UserSid>;
+    /// Start `macpadify.exe --apply-elevation=<on|off> --for-user=<SID>` elevated (UAC) and
+    /// return. The prompt may be answered with another account; the helper then runs as that one.
     fn relaunch_elevated(&self, args: &[&str]) -> Result<()>;
 }
 

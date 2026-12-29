@@ -160,7 +160,7 @@ The engine recognizes a tap or custom swipe exactly when the plan takes it
   through `ITaskService` (`schtasks` prints XML in the console code page, which breaks other paths): only the "not found" codes mean that there is none. An error or
   an unreadable definition is reported as incomplete, retried, and makes `--uninstall` exit 1.
 - Toggling elevation requires one UAC prompt: `ShellExecuteExW(lpVerb="runas")` of
-  `macpadify.exe --apply-elevation=on|off` (replaces the reference's separate
+  `macpadify.exe --apply-elevation=on|off --for-user=<SID>` (replaces the reference's separate
   Elevator exe and StartupAction-in-settings-file handoff). The settings window sends
   `SetWorkWithAdminApps`; the value in an ordinary edit is ignored. A cancelled prompt changes nothing.
   The helper (`mp-agent/src/elevate.rs`) goes on from the settings file, so the prompt opens only once
@@ -177,14 +177,23 @@ The engine recognizes a tap or custom swipe exactly when the plan takes it
   - at most one agent runs, and there is no second prompt. The helper shows a message with the reason; when
     no agent could be started, or it is still elevated, also with what to do. An agent that is elevated while
     the setting is off says so in its row (`warn-admin-still-running`).
+- The prompt can be answered with another account: a standard user enters an administrator's credentials.
+  The helper then runs as that administrator, for whom the mutex, the pipe, `%APPDATA%`, `HKCU` and the
+  task's user are all different ones. It would never stop the user's agent, and would start a second one for
+  the same touchpad. So the agent passes the SID of its user in `--for-user`, and the helper compares it with
+  its own before anything else, even before it opens its log (`check_user` in `elevate.rs`). For another
+  account, or when its own SID cannot be read, it shows a message, exits 1 and changes nothing; the agent
+  keeps running and its switch goes back after 20 s (`ADMIN_SWITCH_WAIT`). `--for-user` is required and must
+  be a SID in the form Windows writes (`mp_platform::sid`). An agent that cannot read its SID opens no prompt.
+  The mode therefore needs a user who is an administrator. **VERIFY**: Windows 11 "Administrator
+  protection" elevates into a separate, system-managed account, so the helper should refuse there too.
 - With **Launch at login** off there is no task: the mode holds for the agent started by the switch. An
   agent that is started later without the rights says so under the setting.
 - Status: the task is created from task XML with `schtasks.exe /Create /XML` (and started with
   `schtasks /Run`) and read through `ITaskService`; `--apply-elevation` asks the running agent to
   quit, switches the mode and starts the agent again (through the task when on, through
-  `explorer.exe` when off, so it runs unelevated). **VERIFY** on hardware, including a standard
-  user who elevates with an administrator's credentials. That is not supported yet: the helper then
-  works for the administrator (task, settings file, agent), and the user's own agent keeps running.
+  `explorer.exe` when off, so it runs unelevated). **VERIFY** on hardware, including that a
+  standard user who elevates with an administrator's credentials gets the message and keeps one agent.
 - Future: `uiAccess=true` manifest + Authenticode + install under Program Files. That is an
   optional *installed* edition; the portable exe never needs it.
 

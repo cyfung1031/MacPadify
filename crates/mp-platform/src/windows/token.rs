@@ -180,6 +180,7 @@ mod tests {
     fn the_user_sid_is_a_sid_string_and_is_cached() {
         let sid = user_sid().unwrap();
         assert!(sid.starts_with("S-1-"), "{sid}");
+        assert_eq!(crate::user_sid().unwrap().to_string(), sid);
         assert!(std::ptr::eq(sid, user_sid().unwrap()));
     }
 
