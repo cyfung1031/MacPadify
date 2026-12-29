@@ -325,6 +325,7 @@ rotate it; no line is lost.
 |---|---|
 | `settings.toml` | Human-readable; preserving comments is a non-goal. Atomic write + fsync. |
 | `windows-originals.toml` | Windows values before MacPadify changed them (or that the key was absent); written durably *before* the first change, deleted after restore. A damaged file is moved to `windows-originals.corrupt.toml`, and no Windows setting changes until that file is removed. |
+| `windows-originals.lock` | Empty. Locked while that file is changed, because agents of two accounts can share a portable folder. |
 | `autostart.toml` | The executables this installation registered to start at sign-in, so that it recognizes its own entry after it was moved (WINDOWS_INTEGRATION.md §6). Removed with the entry. |
 | `mock/windows-originals.toml` | The same for a `--mock` run, whose touchpad exists in memory only. It never reads or writes the real file. |
 | `logs/agent.log`, `logs/settings.log` | Capped at 1 MiB, one rotation (`*.1.log`): at most 4 MiB total. Level from `MACPADIFY_LOG`, later `general.log_level`. |

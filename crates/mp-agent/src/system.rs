@@ -14,11 +14,15 @@
 //! original stays recorded and the operation fails, to be retried.
 //!
 //! The file names the Windows account whose settings it holds, because accounts can share a portable
-//! data folder. For any other account it is neither used nor changed.
+//! data folder. For any other account it is neither used nor changed. Their agents can run at the same
+//! time, so each change holds a lock between processes, from checking that the file is still the one
+//! this process knows until Windows and the file are both written.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{File, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use mp_config::{atomic_write, Paths, SystemPlan, SystemTouchpadKey};
 use mp_platform::sid::UserSid;
@@ -32,6 +36,11 @@ use serde::{Deserialize, Serialize};
 const FORMAT_VERSION: u32 = 4;
 /// Where a damaged originals file is moved. While it exists, MacPadify stays fail-closed.
 const QUARANTINE_FILE: &str = "windows-originals.corrupt.toml";
+/// Locked while an agent or a maintenance command changes the originals. It stays, empty: deleting a
+/// lock file would let two processes lock two different ones.
+const LOCK_FILE: &str = "windows-originals.lock";
+/// How long to wait for another process that holds the lock.
+const LOCK_WAIT: Duration = Duration::from_secs(2);
 
 /// Format version 2 on disk. Both fields were always written.
 #[derive(Deserialize)]
@@ -85,7 +94,8 @@ pub struct Originals {
     /// The account the file names. A file that names none is not claimed for this account: it may
     /// be another one's. It ends with the restore that deletes it.
     owner: Option<UserSid>,
-    /// Why no Windows setting may change: the originals file is damaged or unreadable.
+    /// Why no Windows setting may change: the originals file is damaged, unreadable or not this
+    /// account's.
     blocked: Option<String>,
 }
 
@@ -164,7 +174,7 @@ impl Originals {
         }
     }
 
-    /// Why Windows settings are left alone, when the originals file is damaged.
+    /// Why Windows settings are left alone: the originals file is damaged, or not this account's.
     pub fn blocked(&self) -> Option<&str> {
         self.blocked.as_deref()
     }
@@ -191,6 +201,10 @@ impl Originals {
         restore_removed: bool,
     ) -> mp_platform::Result<()> {
         self.check_open()?;
+        if plan.0.is_empty() && (self.originals.is_empty() || !restore_removed) {
+            return Ok(());
+        }
+        let _lock = self.lock()?;
         // Read every new key before writing anything, so a failed read changes nothing.
         let new: Vec<SystemTouchpadKey> = plan
             .0
@@ -248,6 +262,10 @@ impl Originals {
     /// the file, so a later restore (`--restore-windows`, or the next quit) finishes the job.
     pub fn restore(&mut self, touchpad: &mut dyn SystemTouchpad) -> mp_platform::Result<()> {
         self.check_open()?;
+        if self.originals.is_empty() {
+            return Ok(());
+        }
+        let _lock = self.lock()?;
         let keys: Vec<SystemTouchpadKey> = self.originals.keys().copied().collect();
         self.restore_keys(touchpad, &keys)
     }
@@ -284,6 +302,68 @@ impl Originals {
             None => Ok(()),
             Some(reason) => Err(os_error("windows-originals.toml", reason)),
         }
+    }
+
+    /// Keeps other processes from changing the file until the result is dropped, and checks that it is
+    /// still the one this process knows. If it is not, nothing may change any more ([`Self::blocked`]):
+    /// this process would overwrite or delete what another account saved.
+    fn lock(&mut self) -> mp_platform::Result<File> {
+        let failed = |e: io::Error| os_error("lock windows-originals.toml", e);
+        let path = self.path.with_file_name(LOCK_FILE);
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(failed)?;
+        }
+        let file = File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path)
+            .map_err(failed)?;
+        let deadline = Instant::now() + LOCK_WAIT;
+        loop {
+            match file.try_lock() {
+                Ok(()) => break,
+                Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                Err(e) => return Err(failed(e.into())),
+            }
+        }
+        if let Some(reason) = self.changed_by_others()? {
+            log::warn!("Windows touchpad settings will not be changed: {reason}");
+            self.blocked = Some(reason);
+        }
+        self.check_open()?;
+        Ok(file)
+    }
+
+    /// Why the file on disk is not the one this process loaded or wrote; `None` when it is.
+    fn changed_by_others(&self) -> mp_platform::Result<Option<String>> {
+        let changed = || {
+            format!(
+                "{} was changed by another MacPadify, so no Windows touchpad setting is changed: \
+                 start MacPadify again",
+                self.path.display()
+            )
+        };
+        let text = match std::fs::read_to_string(&self.path) {
+            Ok(text) => text,
+            // This account's own values are still right when someone deleted the file. Values of
+            // unknown origin may have been another account's, which has restored them.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                let lost = !self.originals.is_empty() && self.owner != self.me;
+                return Ok(lost.then(changed));
+            }
+            Err(e) => return Err(os_error("read windows-originals.toml", e)),
+        };
+        Ok(match parse(&text) {
+            Ok(file) if file.owner.is_some() && file.owner != self.me => {
+                Some(other_account(&self.path))
+            }
+            Ok(file) if file.owner == self.owner && file.originals == self.originals => None,
+            _ => Some(changed()),
+        })
     }
 
     /// Puts back the original of each key, deleting the ones that had no value, and drops what
@@ -384,28 +464,38 @@ fn other_account(path: &Path) -> String {
     )
 }
 
+/// Whether a maintenance command may use the saved originals. The texts are for the user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Access {
+    /// They are this account's, or there are none.
+    Allowed,
+    /// They are another account's, so this one has nothing to restore.
+    OtherAccount(String),
+    /// Nobody can tell whose they are.
+    Unverified(String),
+}
+
 /// Whether a maintenance command that runs as `me` may use the saved originals in `paths`.
-/// `at_desktop`: `me` is known to be the user signed in to the desktop. This only reads, so a refused
-/// command has changed nothing. The error is for the user.
+/// `at_desktop`: `me` is known to be the user signed in to the desktop. This only reads.
 ///
 /// A file that names its account decides by itself. One that does not (an older version, or damaged)
 /// is `me`'s when the data folder is, but a portable folder can be shared; then only the user at the
 /// desktop may use it.
-pub fn check_owner(paths: &Paths, me: Option<&UserSid>, at_desktop: bool) -> Result<(), String> {
+pub fn check_owner(paths: &Paths, me: Option<&UserSid>, at_desktop: bool) -> Access {
     let path = paths.windows_originals();
     let owner = match std::fs::read_to_string(&path) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Access::Allowed,
         Err(_) => None,
         Ok(text) => parse(&text).ok().and_then(|file| file.owner),
     };
     match owner {
-        Some(owner) if Some(&owner) == me => Ok(()),
-        Some(_) => Err(format!("Nothing was changed: {}.", other_account(&path))),
-        None if at_desktop || !paths.portable => Ok(()),
-        None => Err(format!(
-            "Nothing was changed: {} does not say whose touchpad settings it holds, and Windows did \
+        Some(owner) if Some(&owner) == me => Access::Allowed,
+        Some(_) => Access::OtherAccount(other_account(&path)),
+        None if at_desktop || !paths.portable => Access::Allowed,
+        None => Access::Unverified(format!(
+            "{} does not say whose touchpad settings it holds, and Windows did \
              not say who is signed in. Sign in to Windows as the user of MacPadify and run this \
-             command from that desktop.",
+             command from that desktop",
             path.display()
         )),
     }
@@ -606,8 +696,8 @@ mod tests {
         // Bob, and an account that cannot be told.
         for me in [sid(BOB), None] {
             // Not even when the session looks right.
-            let e = check_owner(&paths, me.as_ref(), true).unwrap_err();
-            assert!(e.contains("another Windows account"), "{e}");
+            let access = check_owner(&paths, me.as_ref(), true);
+            assert!(matches!(access, Access::OtherAccount(_)), "{access:?}");
             let (mut bobs, state) = touchpad(&[(K::TapEnabled, 7)]);
             let mut originals = Originals::load_as(&paths, me);
             assert!(originals.blocked().is_some());
@@ -619,13 +709,71 @@ mod tests {
         }
 
         // Alice needs no answer about the session. Afterwards the folder is free for Bob.
-        assert_eq!(check_owner(&paths, sid(ALICE).as_ref(), false), Ok(()));
+        let access = |me: &str| check_owner(&paths, sid(me).as_ref(), false);
+        assert_eq!(access(ALICE), Access::Allowed);
         Originals::load_as(&paths, sid(ALICE))
             .restore(&mut alices)
             .unwrap();
         assert!(!file.exists());
-        assert_eq!(check_owner(&paths, sid(BOB).as_ref(), false), Ok(()));
+        assert_eq!(access(BOB), Access::Allowed);
         assert!(Originals::load_as(&paths, sid(BOB)).blocked().is_none());
+    }
+
+    /// Two accounts start with nothing saved, and each turns MacPadify on later.
+    #[test]
+    fn a_file_saved_by_another_account_after_the_start_is_left_alone() {
+        let paths = scratch_paths("owner-race");
+        let file = paths.windows_originals();
+        let on = plan(&[(K::TapEnabled, 1)]);
+        let (mut alices, alice_state) = touchpad(&[(K::TapEnabled, 0)]);
+        let (mut bobs, bob_state) = touchpad(&[(K::TapEnabled, 7)]);
+        let mut alice = Originals::load_as(&paths, sid(ALICE));
+        let mut bob = Originals::load_as(&paths, sid(BOB));
+
+        alice.apply_plan(&mut alices, &on, true).unwrap();
+        let saved = std::fs::read_to_string(&file).unwrap();
+        assert!(bob.apply_plan(&mut bobs, &on, true).is_err());
+        assert!(bob.blocked().unwrap().contains("another Windows account"));
+        assert_eq!(value(&bob_state, K::TapEnabled), Some(7));
+        bob.restore(&mut bobs).unwrap_err();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), saved);
+
+        alice.restore(&mut alices).unwrap();
+        assert_eq!(value(&alice_state, K::TapEnabled), Some(0));
+        assert!(!file.exists());
+    }
+
+    /// Both loaded a file that names no account. Only the first one restores from it.
+    #[test]
+    fn a_file_without_an_owner_is_restored_once() {
+        let paths = scratch_paths("ownerless-race");
+        write_file(&paths, "tap_enabled = 0\n");
+        let (mut alices, _) = touchpad(&[(K::TapEnabled, 1)]);
+        let (mut bobs, bob_state) = touchpad(&[(K::TapEnabled, 7)]);
+        let mut alice = Originals::load_as(&paths, sid(ALICE));
+        let mut bob = Originals::load_as(&paths, sid(BOB));
+        alice.restore(&mut alices).unwrap();
+        assert!(bob.restore(&mut bobs).is_err());
+        assert_eq!(value(&bob_state, K::TapEnabled), Some(7));
+    }
+
+    /// A process that is changing the file is waited for, and only for a while. That is a failure to
+    /// try again, not a block.
+    #[test]
+    fn a_held_lock_fails_the_change_and_a_later_one_works() {
+        let paths = scratch_paths("lock");
+        std::fs::create_dir_all(&paths.root).unwrap();
+        let other = File::create(paths.root.join(LOCK_FILE)).unwrap();
+        other.lock().unwrap();
+        let (mut mock, state) = touchpad(&[(K::TapEnabled, 0)]);
+        let mut originals = Originals::load(&paths);
+        let on = plan(&[(K::TapEnabled, 1)]);
+        assert!(originals.apply_plan(&mut mock, &on, true).is_err());
+        assert!(originals.blocked().is_none());
+        assert_eq!(value(&state, K::TapEnabled), Some(0));
+        drop(other);
+        originals.apply_plan(&mut mock, &on, true).unwrap();
+        assert_eq!(value(&state, K::TapEnabled), Some(1));
     }
 
     /// Older files name no account, and a damaged one cannot be asked.
@@ -643,7 +791,11 @@ mod tests {
             ] {
                 paths.portable = portable;
                 let got = check_owner(&paths, me.as_ref(), at_desktop);
-                assert_eq!(got.is_ok(), allowed, "{text:?} {portable} {at_desktop}");
+                assert_eq!(
+                    got == Access::Allowed,
+                    allowed,
+                    "{text:?} {portable} {at_desktop}"
+                );
             }
             assert_eq!(
                 std::fs::read_to_string(paths.windows_originals()).unwrap(),

@@ -101,6 +101,10 @@ their values go to `[unknown]` and are restored to wherever the key lives then.
 - Accounts can share a portable data folder, so a file is used and changed only by the account in `owner`.
   For another one no Windows touchpad setting is changed, and the window says why. A file without `owner`
   keeps none until a restore deletes it, because nobody can tell whose it is.
+- Agents of two accounts can run at once. Every change locks `windows-originals.lock` (it stays, empty) until
+  Windows and the file are written, and first reads the file again. When it is not the one this process
+  knows, nothing changes until MacPadify is started again, and an open settings window is told. A lock that is
+  held for more than 2 s is a failure that is retried.
 - A key is written and restored where its original was read, also when SPI comes or goes in between:
   a registry value MacPadify created is deleted from the registry even if SPI works by then. While
   that place is unavailable the operation fails, the original stays in the file, and it is retried.
@@ -119,7 +123,9 @@ their values go to `[unknown]` and are restored to wherever the key lives then.
   and entry at sign-in, and with a portable data folder, which both accounts share, delete the user's saved
   originals. They exit 1 and change nothing. When either account cannot be told (SSH, a service, a failed
   query), the originals file decides (`check_owner` in `mp-agent/src/system.rs`): its `owner` must be this
-  account, and a file without one in a portable data folder is refused too.
+  account, and a file without one in a portable data folder is not used either. `--restore-windows` then
+  refuses. `--uninstall` leaves the file and still removes this account's autostart: another account's
+  originals are no failure, but originals nobody can place make it exit 1 with a message.
 - A damaged or unreadable file is never overwritten and no Windows setting changes (fail
   closed). A damaged file is moved to `windows-originals.corrupt.toml`, so it is not kept for a
   retry: `--restore-windows` then fails and its message names that file. The user checks the

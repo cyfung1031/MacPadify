@@ -21,7 +21,7 @@ use mp_config::{LogLevel, Paths, SecondaryClick, Settings};
 use mp_ipc::{write_message, UiToAgent};
 use mp_platform::mock::MockOptions;
 use mp_platform::sid::UserSid;
-use mp_platform::{AutostartMode, InstanceRole, SuppressPolicy};
+use mp_platform::{Autostart, AutostartMode, InstanceRole, SuppressPolicy, SystemTouchpad};
 
 use autostart::Registration;
 
@@ -132,20 +132,45 @@ pub fn restore_windows(paths: &Paths) -> Result<(), String> {
 /// logon task and restores Windows settings; the user then deletes the exe (and data folder).
 pub fn uninstall(paths: &Paths) -> Result<(), String> {
     let mut platform = take_over().ok_or(NOT_STOPPED)?;
+    let recovery = recovery_paths(paths, ALWAYS_MOCK);
+    // Asked now: the agent that was just stopped may have restored them.
+    let access = originals_access(&recovery);
+    remove_from_account(
+        platform.system_touchpad.as_mut(),
+        platform.autostart.as_mut(),
+        &recovery,
+        access,
+    )
+}
+
+/// What `--uninstall` undoes for this account. Originals it may not use stay as they are.
+fn remove_from_account(
+    touchpad: &mut dyn SystemTouchpad,
+    autostart: &mut dyn Autostart,
+    recovery: &Paths,
+    access: system::Access,
+) -> Result<(), String> {
     // Autostart goes even when the restore fails, so the agent does not re-apply its settings
     // at the next sign-in. A kept originals file stays for `--restore-windows`.
-    let recovery = recovery_paths(paths, ALWAYS_MOCK);
-    let mut originals = system::Originals::load(&recovery);
-    let restored = originals.restore(platform.system_touchpad.as_mut());
-    let autostart = Registration::new(&recovery).set_mode(
-        platform.autostart.as_mut(),
-        AutostartMode::Off,
-        None,
-    );
+    let not_restored = match access {
+        system::Access::Allowed => {
+            let mut originals = system::Originals::load(recovery);
+            let restored = originals.restore(touchpad);
+            restored
+                .err()
+                .map(|e| restore_failure_message(&e, originals.restore_retry_hint()))
+        }
+        system::Access::OtherAccount(why) => {
+            log::info!("nothing to restore for this account: {why}");
+            None
+        }
+        system::Access::Unverified(why) => Some(format!(
+            "The Windows touchpad settings were not put back: {why}."
+        )),
+    };
+    let autostart = Registration::new(recovery).set_mode(autostart, AutostartMode::Off, None);
     let problems: Vec<String> = [
-        restored
-            .err()
-            .map(|e| restore_failure_message(&e, originals.restore_retry_hint())),
+        not_restored,
         autostart.err().map(|e| autostart_failure_message(&e)),
     ]
     .into_iter()
@@ -184,19 +209,32 @@ fn restore_failure_message(e: &mp_platform::Error, hint: Option<&str>) -> String
 pub use elevate::EXIT_REFUSED as EXIT_ELEVATION_REFUSED;
 
 /// Whether `--restore-windows` or `--uninstall` may go on: not when it runs as another user than
-/// the one at the desktop, and not when the saved Windows originals in `paths` are, or may be,
-/// another account's. It only reads. Call this before the log is opened, as for
-/// [`check_elevation_user`]. The error is for the user.
-pub fn check_maintenance_user(paths: Option<&Paths>) -> Result<(), String> {
-    let (own, session) = (mp_platform::user_sid(), mp_platform::session_user_sid());
-    let me = own.as_ref().ok().cloned();
-    let at_desktop = me.is_some() && me.as_ref() == session.as_ref().ok();
-    elevate::check_session_user(own, session)?;
-    match paths {
-        // Without Windows there are no accounts to mix up.
-        Some(paths) if !ALWAYS_MOCK => system::check_owner(paths, me.as_ref(), at_desktop),
-        _ => Ok(()),
+/// the one at the desktop. Call this before the log is opened, as for [`check_elevation_user`]. The
+/// error is for the user.
+pub fn check_maintenance_user() -> Result<(), String> {
+    elevate::check_session_user(mp_platform::user_sid(), mp_platform::session_user_sid())
+}
+
+/// Whether `--restore-windows` may go on: not when the saved Windows originals in `paths` are, or may
+/// be, another account's. It only reads; call it after [`check_maintenance_user`]. The error is for the
+/// user. `--uninstall` has more to do than restoring, so it goes on without them.
+pub fn check_originals_owner(paths: &Paths) -> Result<(), String> {
+    match originals_access(paths) {
+        system::Access::Allowed => Ok(()),
+        system::Access::OtherAccount(why) | system::Access::Unverified(why) => {
+            Err(format!("Nothing was changed: {why}."))
+        }
     }
+}
+
+fn originals_access(paths: &Paths) -> system::Access {
+    if ALWAYS_MOCK {
+        // Without Windows there are no accounts to mix up.
+        return system::Access::Allowed;
+    }
+    let me = mp_platform::user_sid().ok();
+    let at_desktop = me.is_some() && me == mp_platform::session_user_sid().ok();
+    system::check_owner(paths, me.as_ref(), at_desktop)
 }
 
 /// Whether `--apply-elevation` may go on: it must run as `user`, the user of the agent that started
@@ -357,6 +395,39 @@ mod tests {
         assert!(!recovery.windows_originals().exists());
         let after = std::fs::read_to_string(paths.windows_originals()).unwrap();
         assert_eq!(after, real, "byte for byte");
+    }
+
+    /// A shared portable folder holds another account's originals, or nobody knows whose.
+    #[test]
+    fn uninstall_cleans_up_its_own_account_and_leaves_foreign_originals() {
+        use system::Access;
+        let why = || "whose".to_owned();
+        for (access, message) in [
+            (Access::OtherAccount(why()), None),
+            (Access::Unverified(why()), Some("were not put back: whose.")),
+        ] {
+            let paths = system::scratch_paths("uninstall-shared");
+            std::fs::create_dir_all(&paths.root).unwrap();
+            std::fs::write(paths.windows_originals(), "tap_enabled = 0\n").unwrap();
+            let mut touchpad = MemorySystemTouchpad::default();
+            let state = touchpad.shared();
+            state.lock().unwrap().values.insert(K::TapEnabled, 1);
+            let mut autostart = mp_platform::mock::platform(&MockOptions::default()).autostart;
+            autostart
+                .set_mode(AutostartMode::User, &Default::default())
+                .unwrap();
+
+            let result = remove_from_account(&mut touchpad, autostart.as_mut(), &paths, access);
+
+            assert_eq!(result.is_err(), message.is_some());
+            if let (Err(e), Some(message)) = (result, message) {
+                assert!(e.contains(message), "{e}");
+            }
+            assert_eq!(autostart.mode().unwrap(), AutostartMode::Off);
+            assert_eq!(state.lock().unwrap().values.get(&K::TapEnabled), Some(&1));
+            let kept = std::fs::read_to_string(paths.windows_originals()).unwrap();
+            assert_eq!(kept, "tap_enabled = 0\n");
+        }
     }
 
     #[test]

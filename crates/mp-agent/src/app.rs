@@ -36,7 +36,7 @@ const BACKOFF_MAX: Duration = Duration::from_secs(60);
 /// this one. After that the change has failed and the settings window shows the old mode again. A
 /// helper that ends earlier says so at once (`AgentMsg::HelperEnded`); this is the fallback.
 const ADMIN_SWITCH_WAIT: Duration = Duration::from_secs(20);
-/// Reported to each settings window that connects while the originals file is damaged.
+/// Reported to each settings window that connects while the originals file cannot be used.
 const ORIGINALS_ERROR: &str = "err-windows-originals";
 /// Per-client outgoing queue. Streaming messages (frames, gestures) are dropped when it is full;
 /// a client that cannot take a control message is disconnected and reconnects to a fresh `Welcome`.
@@ -1080,8 +1080,9 @@ impl App {
 
     /// Returns false when it has to be tried again.
     fn apply_windows_plan(&mut self, plan: SystemPlan, restore_removed: bool) -> bool {
-        // With a damaged originals file no Windows setting may change. That is not a transient
-        // failure, so it is not retried; the settings window is told once it connects.
+        // With an originals file that is damaged or another account's, no Windows setting may change.
+        // That is not a transient failure, so it is not retried; a settings window is told when it
+        // connects, and below when it is found out later.
         if self.originals.blocked().is_some()
             || self
                 .applied
@@ -1100,6 +1101,16 @@ impl App {
             }
             Err(e) => {
                 log::warn!("applying Windows touchpad settings failed: {e}");
+                // Another account saved its originals since this agent started.
+                if let Some(detail) = self.originals.blocked().map(str::to_owned) {
+                    self.broadcast(|_| {
+                        Some(AgentToUi::Error {
+                            message_id: ORIGINALS_ERROR.into(),
+                            detail: detail.clone(),
+                        })
+                    });
+                    return true;
+                }
                 self.effect_warnings
                     .insert("general.manage_windows_gestures", "warn-windows-pending");
                 false
@@ -1740,6 +1751,33 @@ mod tests {
 
         assert_eq!(state.lock().unwrap().values.get(&K::TapEnabled), Some(&0));
         assert!(app.retry_due.is_none());
+    }
+
+    #[test]
+    fn an_open_window_is_told_when_the_originals_become_another_accounts() {
+        let paths = scratch_paths("taken");
+        let mock = MemorySystemTouchpad::default();
+        let state = mock.shared();
+        state.lock().unwrap().values.insert(K::TapEnabled, 0);
+        let mut app = test_app(&paths, Box::new(mock), FlakyHotkeys::default());
+        let rx = connect(&mut app, 1);
+        hello(&mut app, 1, true);
+        drain(&rx);
+        let theirs = "version = 4\nowner = \"S-1-5-21-9\"\nabsent = []\n[registry]\n\
+                      tap_enabled = 1\n[live]\n[unknown]\n";
+        std::fs::create_dir_all(&paths.root).unwrap();
+        std::fs::write(paths.windows_originals(), theirs).unwrap();
+
+        app.apply_side_effects();
+
+        assert!(drain(&rx).iter().any(|m| matches!(
+            m,
+            AgentToUi::Error { message_id, .. } if message_id == ORIGINALS_ERROR
+        )));
+        assert!(app.retry_due.is_none());
+        assert_eq!(state.lock().unwrap().values.get(&K::TapEnabled), Some(&0));
+        let now = std::fs::read_to_string(paths.windows_originals()).unwrap();
+        assert_eq!(now, theirs);
     }
 
     #[test]

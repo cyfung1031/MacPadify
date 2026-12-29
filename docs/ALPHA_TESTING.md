@@ -108,7 +108,9 @@ started and after some use.
       PowerShell it works.
 - [ ] With a `MacPadifyData` folder that two accounts can write: start MacPadify in the first, switch users
       without quitting it, and start it in the second. Its window says that the saved originals belong to
-      another account, and `windows-originals.toml` stays as it was.
+      another account, and `windows-originals.toml` stays as it was. The same when MacPadify is off in both and
+      is turned on in the first, then in the second. `--uninstall` in the second removes its **Launch at
+      login** entry and leaves the file.
 - [ ] With **Work with administrator apps** on, quit MacPadify, move its folder, start it there without
       administrator rights and turn the switch off: there is a prompt, and afterwards Task Scheduler has no
       `\MacPadify\Logon`.

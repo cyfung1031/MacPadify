@@ -69,7 +69,14 @@ fn main() {
         Mode::ApplyElevation { user, .. } => mp_agent::check_elevation_user(user)
             .err()
             .map(|message| (message, mp_agent::EXIT_ELEVATION_REFUSED)),
-        Mode::RestoreWindows | Mode::Uninstall => mp_agent::check_maintenance_user(paths.as_ref())
+        Mode::RestoreWindows => mp_agent::check_maintenance_user()
+            .and_then(|()| match &paths {
+                Some(paths) => mp_agent::check_originals_owner(paths),
+                None => Ok(()),
+            })
+            .err()
+            .map(|message| (message, 1)),
+        Mode::Uninstall => mp_agent::check_maintenance_user()
             .err()
             .map(|message| (message, 1)),
         Mode::Agent | Mode::Settings => None,
