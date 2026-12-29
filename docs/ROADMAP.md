@@ -78,6 +78,6 @@ Status: implemented. Open: a certificate for signing, and the checks that need a
 | 2 | Relative vs absolute `SendInput` moves for drag (relative is affected by Windows pointer speed / "Enhance pointer precision"). | P2 | relative |
 | 3 | Which PrecisionTouchPad registry changes apply live, and exact `*FingerSlideEnabled` semantics. | P4 | write 0 = off, broadcast the change, and say that it may need a sign-out |
 | 4 | Smart zoom requires owning two-finger tap (SETTINGS_SPEC.md §9.7). | P5 | Decided: MacPadify owns it while smart zoom is on |
-| 5 | Slint licence (GPLv3 or royalty-free with attribution) acceptable? Fallback egui. | P3 | Slint |
+| 5 | Slint licence (GPLv3 or royalty-free with attribution) acceptable? Fallback egui. | P3 | Slint, royalty-free; attributed under General, About, and in the README |
 | 6 | Ship an installed edition at all (MSIX for Store/auto-update, or MSI for uiAccess in Program Files) next to the portable exe? | P6 | portable exe only |
 | 7 | Auto-update for the portable exe: none, "new version" notice from a release feed, or self-replace? | P6 | none |

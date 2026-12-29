@@ -28,6 +28,9 @@ msgstr "Un pavé tactile est connecté mais illisible pour l’instant. Nouvel e
 msgid "A two-finger tap waits a moment for the second tap of smart zoom"
 msgstr "Un appui à deux doigts attend un instant le second appui du zoom intelligent"
 
+msgid "ABOUT"
+msgstr "À PROPOS"
+
 msgid "ACTIONS"
 msgstr "ACTIONS"
 

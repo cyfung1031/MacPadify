@@ -1,6 +1,6 @@
 // General — SETTINGS_SPEC.md §1, §7 and diagnostics.
 import { Bridge } from "../bridge.slint";
-import { Button, ComboBox, LineEdit, ScrollView, Switch, VerticalBox } from "std-widgets.slint";
+import { AboutSlint, Button, ComboBox, LineEdit, ScrollView, Switch, VerticalBox } from "std-widgets.slint";
 import { Row, Disclosure, Heading } from "../components/row.slint";
 import { Toggle, Choice, TickSlider, BindingPicker, ShortcutField } from "common.slint";
 
@@ -216,6 +216,13 @@ export component GeneralPane inherits ScrollView {
                     clicked => { Bridge.record(!Bridge.recording); }
                 }
             }
+        }
+
+        // The royalty-free licence of Slint asks for this.
+        Heading { text: @tr("ABOUT"); }
+        HorizontalLayout {
+            alignment: start;
+            AboutSlint { width: 160px; }
         }
     }
 }

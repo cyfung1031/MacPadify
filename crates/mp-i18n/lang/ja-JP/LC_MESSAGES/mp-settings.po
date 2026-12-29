@@ -28,6 +28,9 @@ msgstr "タッチパッドは接続されていますが、まだ読み取れま
 msgid "A two-finger tap waits a moment for the second tap of smart zoom"
 msgstr "2 本指タップは、スマートズームの 2 回目のタップを少し待ちます"
 
+msgid "ABOUT"
+msgstr "このアプリについて"
+
 msgid "ACTIONS"
 msgstr "操作"
 

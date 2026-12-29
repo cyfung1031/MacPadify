@@ -28,6 +28,9 @@ msgstr "触摸板已连接，但暂时无法读取。正在重试"
 msgid "A two-finger tap waits a moment for the second tap of smart zoom"
 msgstr "双指轻点会稍等片刻，看是否有智能缩放的第二次轻点"
 
+msgid "ABOUT"
+msgstr "关于"
+
 msgid "ACTIONS"
 msgstr "操作"
 

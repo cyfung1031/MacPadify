@@ -42,7 +42,7 @@ hardware yet. See `docs/ROADMAP.md` for the phases.
   - the settings window, the tray menu and messages in English, French, Japanese, and Simplified and
     Traditional Chinese; the language follows Windows or is picked under General;
   - illustrated cards for the dragging style; previews stand still when Windows' animations are off;
-  - an icon and version information in the exe;
+  - an icon and version information in the exe, and Slint's attribution under General, About;
   - release workflows sign the exe when the repository has a certificate;
   - CI checks the size of the exe and runs it on Windows; a manual soak test workflow.
 - Three-finger drag: a key press, or pointing with one or two fingers, ends the release delay.

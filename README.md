@@ -19,6 +19,8 @@ The window speaks English, French, Japanese, and Simplified and Traditional Chin
 CI runs the release exe on Windows without a touchpad (`docs/TESTING.md` §6).
 Progress per phase: `docs/ROADMAP.md`.
 
+[![Made with Slint](https://raw.githubusercontent.com/slint-ui/slint/master/logo/MadeWithSlint-logo-whitebg.png)](https://slint.dev)
+
 ## Try a test build
 
 Testers: start with `docs/ALPHA_TESTING.md` (setup, recovery commands, checklist, what to
