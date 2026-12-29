@@ -442,6 +442,9 @@ msgstr "自然"
 msgid "Natural scrolling"
 msgstr "自然捲動"
 
+msgid "Needs Point & Click, which is off"
+msgstr "需要「指向與點按」，但它已關閉"
+
 msgid "Next Desktop"
 msgstr "下一個桌面"
 
@@ -483,6 +486,9 @@ msgstr "關閉"
 
 msgid "Off: MacPadify ignores its gestures"
 msgstr "關閉：MacPadify 會忽略其手勢"
+
+msgid "Off: Windows does this, with its own settings"
+msgstr "關閉：由 Windows 依其自身設定處理"
 
 msgid "Off: the drag acceleration from Dragging"
 msgstr "關閉：使用「拖移」中的加速"
@@ -672,6 +678,9 @@ msgstr "另一位 Windows 使用者的 Run 項目：{}"
 
 msgid "Run entry: {}"
 msgstr "Run 項目：{}"
+
+msgid "STARTUP AND WINDOWS"
+msgstr "啟動與 WINDOWS"
 
 msgid "Same as Windows"
 msgstr "與 Windows 相同"
@@ -1066,6 +1075,9 @@ msgstr "降低音量"
 msgid "Volume Up"
 msgstr "提高音量"
 
+msgid "WHAT MACPADIFY DOES"
+msgstr "MACPADIFY 負責的功能"
+
 msgid "Warnings"
 msgstr "警告"
 
@@ -1080,6 +1092,9 @@ msgstr "Windows 尚未接受此快速鍵。MacPadify 會繼續重試。"
 
 msgid "Windows did not say which account approved the prompt ({}). Nothing was changed"
 msgstr "Windows 未說明是哪個帳戶核准了提示 ({})。未做任何變更"
+
+msgid "Windows does this now, with its own settings. Your choices here are kept"
+msgstr "目前由 Windows 依其自身設定處理。您在此處的選擇會保留"
 
 msgid "Windows pinch zoom is off because the MacPadify scroll engine owns pinch."
 msgstr "Windows 的縮放手勢已關閉，因為縮放手勢由 MacPadify 捲動引擎處理。"

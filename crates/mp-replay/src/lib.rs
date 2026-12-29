@@ -87,7 +87,7 @@ pub fn replay_commands(
         return Ok(Vec::new());
     }
     let events = replay(device, &settings, reports)?;
-    let mut mapper = ActionMapper::new(Arc::new(settings));
+    let mut mapper = ActionMapper::new(Arc::new(settings.in_effect()));
     let ctx = MapContext {
         foreground_process: options.app.as_deref(),
         dpi: options.dpi,

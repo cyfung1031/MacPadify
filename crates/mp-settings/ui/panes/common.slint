@@ -1,10 +1,20 @@
 // Shared control wrappers: every edit calls Bridge.edited() so vm.rs can push SetSettings.
 import { Bridge } from "../bridge.slint";
 import { Button, ComboBox, LineEdit, Slider, SpinBox, Switch } from "std-widgets.slint";
+import { Row } from "../components/row.slint";
 
 export component Toggle inherits Switch {
     enabled: Bridge.loaded;
     toggled => { Bridge.edited(); }
+}
+
+// Whether MacPadify does what a pane is about. Off, the pane shows nothing else.
+export component Feature inherits Row {
+    in-out property <bool> on;
+    subtitle: root.on
+        ? @tr("Off: Windows does this, with its own settings")
+        : @tr("Windows does this now, with its own settings. Your choices here are kept");
+    Toggle { accessible-label: root.title; checked <=> root.on; }
 }
 
 export component Choice inherits ComboBox {

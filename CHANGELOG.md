@@ -38,6 +38,9 @@ hardware yet. See `docs/ROADMAP.md` for the phases.
   - an editor for actions of your own (a shortcut that can be recorded, a mouse click, or a program, file or
     link), rules per app, and a Try it sheet with a card to drag, text to select and scroll, and a
     picture to zoom.
+- A switch for each group of features (Point & Click, Scroll & Zoom, More Gestures, Dragging), at the top of its
+  tab and together under General. A group that is off is left to Windows with the user's own settings. With only
+  Dragging on, the three-finger swipe is the one Windows setting MacPadify changes.
 - Polish (P6):
   - the settings window, the tray menu and messages in English, French, Japanese, and Simplified and
     Traditional Chinese; the language follows Windows or is picked under General;

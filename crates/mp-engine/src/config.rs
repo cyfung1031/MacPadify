@@ -130,6 +130,7 @@ fn custom_swipe_fingers(s: &Settings, drag: bool) -> impl Iterator<Item = u8> {
 impl EngineConfig {
     /// Compiles `s` for `device`. Pure; call it again whenever settings or the device change.
     pub fn compile(s: &Settings, device: &DeviceInfo) -> EngineConfig {
+        let s = &s.in_effect();
         let a = &s.advanced;
         let g = &s.gestures;
         let mut swipe_fingers: Vec<u8> =
@@ -260,6 +261,31 @@ mod tests {
             "Windows owns pointer and scroll by default"
         );
         assert!(c.edge_swipe && c.thumb_pinch);
+    }
+
+    /// With only the Dragging group on, three fingers drag and nothing else is recognized.
+    #[test]
+    fn dragging_alone_recognizes_only_the_drag() {
+        let mut s = Settings::default();
+        s.point_click.pointer_engine = mp_config::Engine::Macpadify;
+        s.scroll_zoom.scroll_engine = mp_config::Engine::Macpadify;
+        s.scroll_zoom.rotate = true;
+        s.point_click.enabled = false;
+        s.scroll_zoom.enabled = false;
+        s.gestures.enabled = false;
+        let c = EngineConfig::compile(&s, &DeviceInfo::mock());
+        assert!(c.three_finger_drag && !c.drag_one_finger_moves);
+        assert!(!c.pointer && !c.scroll && !c.pinch && !c.secondary_tap);
+        assert_eq!(
+            c.clone().basics(),
+            EngineConfig {
+                three_finger_drag: false,
+                ..c
+            },
+            "nothing besides"
+        );
+        s.dragging.enabled = false;
+        assert!(!EngineConfig::compile(&s, &DeviceInfo::mock()).three_finger_drag);
     }
 
     /// What a pause leaves running is exactly what the plan keeps from Windows meanwhile.

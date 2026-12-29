@@ -2,11 +2,19 @@
 import { Bridge } from "../bridge.slint";
 import { AboutSlint, Button, ComboBox, LineEdit, ScrollView, Switch, VerticalBox } from "std-widgets.slint";
 import { Row, Disclosure, Heading } from "../components/row.slint";
-import { Toggle, Choice, TickSlider, BindingPicker, ShortcutField } from "common.slint";
+import { Feature, Toggle, Choice, TickSlider, BindingPicker, ShortcutField } from "common.slint";
 
 export component GeneralPane inherits ScrollView {
     VerticalBox {
         alignment: start;
+        // Also at the top of each pane. Here somebody who wants one of them finds the others.
+        Heading { text: @tr("WHAT MACPADIFY DOES"); }
+        Feature { title: @tr("Point & Click"); on <=> Bridge.use-point-click; }
+        Feature { title: @tr("Scroll & Zoom"); on <=> Bridge.use-scroll-zoom; }
+        Feature { title: @tr("More Gestures"); on <=> Bridge.use-more-gestures; }
+        Feature { title: @tr("Dragging"); on <=> Bridge.use-dragging; }
+
+        Heading { text: @tr("STARTUP AND WINDOWS"); }
         Row {
             title: @tr("Launch at login");
             key: "general.launch_at_login";
@@ -91,35 +99,35 @@ export component GeneralPane inherits ScrollView {
             subtitle: @tr("Off: MacPadify ignores its gestures");
             Toggle { accessible-label: @tr("Use this touchpad"); checked <=> Bridge.device-enabled; }
         }
-        if Bridge.devices.length > 0 && Bridge.pointer-engine == 1: Row {
+        if Bridge.devices.length > 0 && Bridge.use-point-click && Bridge.pointer-engine == 1: Row {
             title: @tr("Own tracking speed");
             subtitle: @tr("Off: the tracking speed from Point & Click");
             Toggle { accessible-label: @tr("Own tracking speed"); checked <=> Bridge.device-custom-tracking-speed; }
         }
-        if Bridge.devices.length > 0 && Bridge.pointer-engine == 1 && Bridge.device-custom-tracking-speed: Row {
+        if Bridge.devices.length > 0 && Bridge.use-point-click && Bridge.pointer-engine == 1 && Bridge.device-custom-tracking-speed: Row {
             title: @tr("Tracking speed on this touchpad");
             TickSlider { label: @tr("Tracking speed on this touchpad"); low: @tr("Slow"); high: @tr("Fast"); value <=> Bridge.device-tracking-speed; }
         }
-        if Bridge.devices.length > 0 && Bridge.drag-style == 1: Row {
+        if Bridge.devices.length > 0 && Bridge.three-finger-drag: Row {
             title: @tr("Three-finger drag on this touchpad");
             subtitle: @tr("Off: three fingers swipe here instead");
             Toggle { accessible-label: @tr("Three-finger drag on this touchpad"); checked <=> Bridge.device-three-finger-drag; }
         }
-        if Bridge.devices.length > 0 && Bridge.drag-style == 1: Row {
+        if Bridge.devices.length > 0 && Bridge.three-finger-drag: Row {
             title: @tr("Own drag speed");
             subtitle: @tr("Off: the drag speed from Dragging");
             Toggle { accessible-label: @tr("Own drag speed"); checked <=> Bridge.device-custom-drag-speed; }
         }
-        if Bridge.devices.length > 0 && Bridge.drag-style == 1 && Bridge.device-custom-drag-speed: Row {
+        if Bridge.devices.length > 0 && Bridge.three-finger-drag && Bridge.device-custom-drag-speed: Row {
             title: @tr("Drag speed on this touchpad");
             TickSlider { label: @tr("Drag speed on this touchpad"); low: @tr("Slow"); high: @tr("Fast"); value <=> Bridge.device-drag-speed; }
         }
-        if Bridge.devices.length > 0 && Bridge.drag-style == 1: Row {
+        if Bridge.devices.length > 0 && Bridge.three-finger-drag: Row {
             title: @tr("Own drag acceleration");
             subtitle: @tr("Off: the drag acceleration from Dragging");
             Toggle { accessible-label: @tr("Own drag acceleration"); checked <=> Bridge.device-custom-drag-acceleration; }
         }
-        if Bridge.devices.length > 0 && Bridge.drag-style == 1 && Bridge.device-custom-drag-acceleration: Row {
+        if Bridge.devices.length > 0 && Bridge.three-finger-drag && Bridge.device-custom-drag-acceleration: Row {
             title: @tr("Drag acceleration on this touchpad");
             TickSlider { label: @tr("Drag acceleration on this touchpad"); low: @tr("Linear"); high: @tr("Strong"); value <=> Bridge.device-drag-acceleration; }
         }

@@ -64,6 +64,7 @@ Status: implemented and covered by unit, pipeline and fuzz tests; not run on a t
 Status: implemented. Open: a certificate for signing, and the checks that need a touchpad or days of time.
 - Gesture previews (still when Windows' animations are off), illustrated dragging styles, five languages,
   exe icon and version info.
+- A switch per group of features, down to the three-finger drag alone (SETTINGS_SPEC.md §1.1).
 - Windows CI: size budget, imports, icon, version and manifest are checked, and the release executable runs
   (`.github/scripts/smoke.ps1`, TESTING.md §6). The manual `Soak test` workflow does it for up to 5 hours.
 - Code signing: the release workflows sign when the repository has a certificate (WINDOWS_INTEGRATION.md §8).

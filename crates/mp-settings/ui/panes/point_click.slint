@@ -2,92 +2,96 @@
 import { Bridge } from "../bridge.slint";
 import { ScrollView, VerticalBox } from "std-widgets.slint";
 import { Row, Disclosure } from "../components/row.slint";
-import { Toggle, Choice, TickSlider, Number } from "common.slint";
+import { Feature, Toggle, Choice, TickSlider, Number } from "common.slint";
 
 export component PointClickPane inherits ScrollView {
     VerticalBox {
         alignment: start;
-        Row {
-            title: @tr("Look up & data detectors");
-            subtitle: Bridge.look-up == 2 && Bridge.no-pressure
-                ? @tr("This touchpad does not report how hard you press, so it has no force click. Pick another way")
-                : "";
-            key: "point_click.look_up";
-            preview: "tap3";
-            Choice { accessible-label: @tr("Look up & data detectors"); model: Bridge.look-up-options; current-index <=> Bridge.look-up; }
-        }
-        Row {
-            title: @tr("Secondary click");
-            subtitle: Bridge.secondary-click == 1 && Bridge.smart-zoom
-                ? @tr("A two-finger tap waits a moment for the second tap of smart zoom")
-                : "";
-            key: "point_click.secondary_click";
-            preview: "twofinger-tap";
-            Choice { accessible-label: @tr("Secondary click"); model: Bridge.secondary-click-options; current-index <=> Bridge.secondary-click; }
-        }
-        Row {
-            title: @tr("Tap to click");
-            subtitle: @tr("Tap with one finger");
-            key: "point_click.tap_to_click";
-            preview: "tap1";
-            Toggle { accessible-label: @tr("Tap to click"); checked <=> Bridge.tap-to-click; }
-        }
-        Row {
-            title: @tr("Tracking speed");
-            key: "point_click.tracking_speed";
-            TickSlider { label: @tr("Tracking speed"); low: @tr("Slow"); high: @tr("Fast"); value <=> Bridge.tracking-speed; }
-        }
-        if Bridge.cap-click-force: Row {
-            title: @tr("Click");
-            key: "point_click.click_pressure";
-            Choice { accessible-label: @tr("Click"); model: Bridge.pressure-options; current-index <=> Bridge.click-pressure; }
-        }
-        if Bridge.cap-haptics: Row {
-            title: @tr("Force Click and haptic feedback");
-            key: "point_click.force_click_haptics";
-            Toggle { accessible-label: @tr("Force Click and haptic feedback"); checked <=> Bridge.force-click-haptics; }
-        }
-        if Bridge.cap-haptics: Row {
-            title: @tr("Haptic intensity");
-            key: "point_click.haptic_intensity";
-            TickSlider { label: @tr("Haptic intensity"); low: @tr("Light"); high: @tr("Strong"); value <=> Bridge.haptic-intensity; }
-        }
-        Disclosure {
+        Feature { title: @tr("Point & Click"); key: "point_click.enabled"; on <=> Bridge.use-point-click; }
+        if Bridge.use-point-click: VerticalBox {
+            padding: 0px;
             Row {
-                title: @tr("Pointer engine");
-                subtitle: @tr("MacPadify uses a macOS-like acceleration curve");
-                key: "point_click.pointer_engine";
-                Choice {
-                    accessible-label: @tr("Pointer engine");
-                    model: Bridge.engine-options;
-                    current-index <=> Bridge.pointer-engine;
+                title: @tr("Look up & data detectors");
+                subtitle: Bridge.look-up == 2 && Bridge.no-pressure
+                    ? @tr("This touchpad does not report how hard you press, so it has no force click. Pick another way")
+                    : "";
+                key: "point_click.look_up";
+                preview: "tap3";
+                Choice { accessible-label: @tr("Look up & data detectors"); model: Bridge.look-up-options; current-index <=> Bridge.look-up; }
+            }
+            Row {
+                title: @tr("Secondary click");
+                subtitle: Bridge.secondary-click == 1 && Bridge.use-scroll-zoom && Bridge.smart-zoom
+                    ? @tr("A two-finger tap waits a moment for the second tap of smart zoom")
+                    : "";
+                key: "point_click.secondary_click";
+                preview: "twofinger-tap";
+                Choice { accessible-label: @tr("Secondary click"); model: Bridge.secondary-click-options; current-index <=> Bridge.secondary-click; }
+            }
+            Row {
+                title: @tr("Tap to click");
+                subtitle: @tr("Tap with one finger");
+                key: "point_click.tap_to_click";
+                preview: "tap1";
+                Toggle { accessible-label: @tr("Tap to click"); checked <=> Bridge.tap-to-click; }
+            }
+            Row {
+                title: @tr("Tracking speed");
+                key: "point_click.tracking_speed";
+                TickSlider { label: @tr("Tracking speed"); low: @tr("Slow"); high: @tr("Fast"); value <=> Bridge.tracking-speed; }
+            }
+            if Bridge.cap-click-force: Row {
+                title: @tr("Click");
+                key: "point_click.click_pressure";
+                Choice { accessible-label: @tr("Click"); model: Bridge.pressure-options; current-index <=> Bridge.click-pressure; }
+            }
+            if Bridge.cap-haptics: Row {
+                title: @tr("Force Click and haptic feedback");
+                key: "point_click.force_click_haptics";
+                Toggle { accessible-label: @tr("Force Click and haptic feedback"); checked <=> Bridge.force-click-haptics; }
+            }
+            if Bridge.cap-haptics: Row {
+                title: @tr("Haptic intensity");
+                key: "point_click.haptic_intensity";
+                TickSlider { label: @tr("Haptic intensity"); low: @tr("Light"); high: @tr("Strong"); value <=> Bridge.haptic-intensity; }
+            }
+            Disclosure {
+                Row {
+                    title: @tr("Pointer engine");
+                    subtitle: @tr("MacPadify uses a macOS-like acceleration curve");
+                    key: "point_click.pointer_engine";
+                    Choice {
+                        accessible-label: @tr("Pointer engine");
+                        model: Bridge.engine-options;
+                        current-index <=> Bridge.pointer-engine;
+                    }
                 }
-            }
-            if Bridge.pointer-engine == 1: Row {
-                title: @tr("Acceleration");
-                key: "point_click.acceleration";
-                TickSlider { label: @tr("Acceleration"); low: @tr("Linear"); high: @tr("Strong"); value <=> Bridge.acceleration; }
-            }
-            Row {
-                title: @tr("Ignore touchpad when a mouse is connected");
-                key: "point_click.ignore_when_mouse_present";
-                Toggle { accessible-label: @tr("Ignore touchpad when a mouse is connected"); checked <=> Bridge.ignore-when-mouse-present; }
-            }
-            Row {
-                title: @tr("Tap duration limit (ms)");
-                key: "advanced.tap_max_duration_ms";
-                Number { accessible-label: @tr("Tap duration limit (ms)"); minimum: 50; maximum: 500; value <=> Bridge.tap-max-duration-ms; }
-            }
-            Row {
-                title: @tr("Tap movement limit (mm)");
-                key: "advanced.tap_max_travel_mm";
-                TickSlider { label: @tr("Tap movement limit (mm)"); low: "0.2"; high: "5"; minimum: 0.2; maximum: 5; value <=> Bridge.tap-max-travel-mm; }
-            }
-            Row {
-                title: @tr("Palm rejection");
-                subtitle: @tr("Strict also ignores touches near the edges while you type");
-                key: "advanced.palm_rejection";
-                Choice { accessible-label: @tr("Palm rejection"); model: Bridge.palm-options; current-index <=> Bridge.palm-rejection; }
+                if Bridge.pointer-engine == 1: Row {
+                    title: @tr("Acceleration");
+                    key: "point_click.acceleration";
+                    TickSlider { label: @tr("Acceleration"); low: @tr("Linear"); high: @tr("Strong"); value <=> Bridge.acceleration; }
+                }
+                Row {
+                    title: @tr("Ignore touchpad when a mouse is connected");
+                    key: "point_click.ignore_when_mouse_present";
+                    Toggle { accessible-label: @tr("Ignore touchpad when a mouse is connected"); checked <=> Bridge.ignore-when-mouse-present; }
+                }
+                Row {
+                    title: @tr("Tap duration limit (ms)");
+                    key: "advanced.tap_max_duration_ms";
+                    Number { accessible-label: @tr("Tap duration limit (ms)"); minimum: 50; maximum: 500; value <=> Bridge.tap-max-duration-ms; }
+                }
+                Row {
+                    title: @tr("Tap movement limit (mm)");
+                    key: "advanced.tap_max_travel_mm";
+                    TickSlider { label: @tr("Tap movement limit (mm)"); low: "0.2"; high: "5"; minimum: 0.2; maximum: 5; value <=> Bridge.tap-max-travel-mm; }
+                }
+                Row {
+                    title: @tr("Palm rejection");
+                    subtitle: @tr("Strict also ignores touches near the edges while you type");
+                    key: "advanced.palm_rejection";
+                    Choice { accessible-label: @tr("Palm rejection"); model: Bridge.palm-options; current-index <=> Bridge.palm-rejection; }
+                }
             }
         }
     }

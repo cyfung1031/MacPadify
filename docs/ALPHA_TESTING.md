@@ -78,6 +78,8 @@ started and after some use.
 - [ ] Start a drag as fast as you can, many times, left and right: the pointer never jumps.
 - [ ] Drag with your fingers close together: the pointer does not shake.
 - [ ] Scroll with two fingers and let your palm or thumb touch the pad: nothing is dragged.
+- [ ] Under **General**, turn off everything but Dragging: three fingers drag, and taps, scrolling and
+      four-finger swipes are as they were before MacPadify.
 - [ ] Bluetooth touchpad, if you have one: a long drag is never dropped.
 
 **Gestures**

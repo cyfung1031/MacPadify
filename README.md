@@ -11,6 +11,7 @@ Grennerat (MIT). No code is copied from it; its behaviour is documented in
 **Status: alpha.** Every feature of the settings window is implemented (ROADMAP P1–P6): three-finger
 drag, taps, swipes, edge swipe, thumb pinch, rotate, clicks, smart zoom, Look up, drag lock, MacPadify's own
 pointer, scroll and pinch engines (Windows' are the default), actions of your own and rules per app.
+Each group of features has a switch: with only Dragging on, MacPadify is a three-finger drag and leaves the rest to Windows.
 The Win32 backend is implemented and compiled for x64 and ARM64: Raw Input from Precision Touchpads,
 `SendInput` with an emergency button release, the mouse hook, the named pipe, the tray, Windows' own touchpad
 settings with restore, autostart and the elevated logon task. It is tested without hardware (unit, pipeline and

@@ -266,6 +266,7 @@ fn binding_rows(s: &Settings, table: &[(&'static str, &'static str)]) -> ModelRc
     let mut b = s.bindings.clone();
     let rows: Vec<BindingRow> = table
         .iter()
+        .filter(|(key, _)| group_is_on(key, s))
         .map(|(key, title)| {
             let action = binding_mut(&mut b, key).cloned().unwrap_or_default();
             BindingRow {
@@ -813,6 +814,11 @@ pub fn write(b: &Bridge<'_>, s: &Settings) {
     );
     b.set_log_level(index_of(LOG_LEVEL, &g.log_level));
 
+    b.set_use_point_click(s.point_click.enabled);
+    b.set_use_scroll_zoom(s.scroll_zoom.enabled);
+    b.set_use_more_gestures(s.gestures.enabled);
+    b.set_use_dragging(uses_dragging(&s.dragging));
+
     let p = &s.point_click;
     b.set_tracking_speed(p.tracking_speed);
     b.set_pointer_engine(index_of(ENGINE, &p.pointer_engine));
@@ -873,6 +879,31 @@ pub fn write(b: &Bridge<'_>, s: &Settings) {
     b.set_gesture_cooldown_ms(a.gesture_cooldown_ms as i32);
 }
 
+/// What the Dragging switch shows. The style `off`, from a file, is off as well.
+fn uses_dragging(d: &Dragging) -> bool {
+    d.enabled && d.style != DragStyle::Off
+}
+
+/// The Dragging switch was left at, or set to, `on`. Only a change of it changes anything.
+fn use_dragging(d: &mut Dragging, on: bool) {
+    if on != uses_dragging(d) {
+        d.enabled = on;
+        if on && d.style == DragStyle::Off {
+            d.style = DragStyle::ThreeFinger;
+        }
+    }
+}
+
+/// Whether the gesture of binding `key` is one MacPadify looks for: its group is on.
+fn group_is_on(key: &str, s: &Settings) -> bool {
+    match key {
+        "look_up" => s.point_click.enabled,
+        "smart_zoom" => s.point_click.enabled && s.scroll_zoom.enabled,
+        "rotate_cw" | "rotate_ccw" => s.scroll_zoom.enabled,
+        _ => s.gestures.enabled,
+    }
+}
+
 /// Read every edited property on top of `base` (keeps fields the UI does not show:
 /// devices, actions and app rules, which have callbacks of their own; the administrator mode,
 /// which is not an edit).
@@ -890,6 +921,10 @@ pub fn read(b: &Bridge<'_>, base: &Settings) -> Settings {
     let hotkey = b.get_pause_hotkey().trim().to_string();
     g.pause_hotkey = (!hotkey.is_empty()).then_some(KeyChord(hotkey));
     g.log_level = value_at(LOG_LEVEL, b.get_log_level(), g.log_level);
+
+    s.point_click.enabled = b.get_use_point_click();
+    s.scroll_zoom.enabled = b.get_use_scroll_zoom();
+    s.gestures.enabled = b.get_use_more_gestures();
 
     let p = &mut s.point_click;
     p.tracking_speed = b.get_tracking_speed();
@@ -931,6 +966,7 @@ pub fn read(b: &Bridge<'_>, base: &Settings) -> Settings {
 
     let d = &mut s.dragging;
     d.style = value_at(DRAG_STYLE, b.get_drag_style(), d.style);
+    use_dragging(d, b.get_use_dragging());
     d.button = value_at(DRAG_BUTTON, b.get_drag_button(), d.button);
     d.release_delay_ms = u(b.get_release_delay_ms());
     d.cursor_speed = b.get_drag_cursor_speed();
@@ -1359,6 +1395,51 @@ mod tests {
             24,
             "one row per Bindings field"
         );
+    }
+
+    /// The switch keeps the style, brings a style back where the file says `off`, and leaves such a
+    /// file alone while nobody touches it.
+    #[test]
+    fn the_dragging_switch() {
+        let of = |enabled, style| Dragging {
+            enabled,
+            style,
+            ..Dragging::default()
+        };
+        use DragStyle::{DoubleTapLock, Off, ThreeFinger};
+        for (before, on, after) in [
+            (of(true, DoubleTapLock), false, of(false, DoubleTapLock)),
+            (of(false, DoubleTapLock), true, of(true, DoubleTapLock)),
+            (of(true, Off), false, of(true, Off)),
+            (of(true, Off), true, of(true, ThreeFinger)),
+            (of(false, Off), true, of(true, ThreeFinger)),
+        ] {
+            let mut d = before.clone();
+            use_dragging(&mut d, on);
+            assert_eq!(d, after, "{before:?} to {on}");
+        }
+    }
+
+    /// The pickers of a group that is off would do nothing.
+    #[test]
+    fn actions_are_offered_only_for_gestures_in_use() {
+        let keys = |s: &Settings| -> Vec<&str> {
+            let all = MAIN_BINDINGS.iter().chain(EXTRA_BINDINGS);
+            all.map(|(key, _)| *key)
+                .filter(|key| group_is_on(key, s))
+                .collect()
+        };
+        let mut s = Settings::default();
+        assert_eq!(keys(&s).len(), 24);
+        s.gestures.enabled = false;
+        assert_eq!(
+            keys(&s),
+            ["look_up", "smart_zoom", "rotate_cw", "rotate_ccw"]
+        );
+        s.point_click.enabled = false;
+        assert_eq!(keys(&s), ["rotate_cw", "rotate_ccw"]);
+        s.scroll_zoom.enabled = false;
+        assert!(keys(&s).is_empty());
     }
 
     #[test]

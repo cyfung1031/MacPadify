@@ -1188,8 +1188,14 @@ impl App {
         };
         // Before a touchpad was seen the plan is incomplete: a key an earlier run still holds is
         // not leaving it, unless MacPadify is off.
-        let restore_removed =
-            g.restore_windows_gestures_on_exit && (ownership != Ownership::Undecided || !g.enabled);
+        // A group of features left to Windows needs Windows' settings back, or nobody does it.
+        let restore_removed = if g.enabled {
+            ownership != Ownership::Undecided
+                && (g.restore_windows_gestures_on_exit
+                    || self.settings.leaves_features_to_windows())
+        } else {
+            g.restore_windows_gestures_on_exit
+        };
         let admin_pending = g.work_with_admin_apps && !self.status.elevated;
         self.effect_warnings.clear();
         self.effect_warnings.extend(self.hook_warnings());
@@ -1270,7 +1276,7 @@ impl App {
         if !self.hook_failed {
             return Vec::new();
         }
-        let s = &self.settings;
+        let s = &self.settings.in_effect();
         let clicks = mp_config::binding_in_use(s, "click_three", &s.bindings.click_three);
         [
             (
@@ -2140,6 +2146,51 @@ mod tests {
         s.general.restore_windows_gestures_on_exit = true;
         app.set_settings(s, None);
         assert_eq!(slide(), Some(1));
+    }
+
+    /// Leaving all but dragging to Windows gives the user's own values back at once, also with the
+    /// restore option off: otherwise nobody would scroll or make the secondary click.
+    #[test]
+    fn a_group_that_is_turned_off_goes_back_to_windows() {
+        let paths = scratch_paths("only-dragging");
+        let mock = MemorySystemTouchpad::default();
+        let state = mock.shared();
+        let own = [
+            (K::PanEnabled, 1),
+            (K::TwoFingerTapEnabled, 1),
+            (K::TapEnabled, 0),
+            (K::CursorSpeed, 13),
+            (K::TapAndDragEnabled, 1),
+            (K::FourFingerSlideEnabled, 1),
+            (K::ThreeFingerSlideEnabled, 1),
+        ];
+        state.lock().unwrap().values.extend(own);
+        let mut app = test_app(&paths, Box::new(mock), FlakyHotkeys::default());
+        let mut s = Settings::default();
+        s.general.restore_windows_gestures_on_exit = false;
+        s.scroll_zoom.scroll_engine = mp_config::Engine::Macpadify;
+        app.set_settings(s.clone(), None);
+        let value = |k| state.lock().unwrap().values.get(&k).copied();
+        assert_eq!(value(K::PanEnabled), Some(0), "MacPadify scrolls");
+        assert_eq!(value(K::TwoFingerTapEnabled), Some(0), "and clicks");
+
+        s.point_click.enabled = false;
+        s.scroll_zoom.enabled = false;
+        s.gestures.enabled = false;
+        app.set_settings(s.clone(), None);
+        for (key, v) in own {
+            let want = if key == K::ThreeFingerSlideEnabled {
+                0
+            } else {
+                v
+            };
+            assert_eq!(value(key), Some(want), "{key:?}");
+        }
+        assert_eq!(*app.settings, s, "the choices are kept");
+
+        s.dragging.enabled = false;
+        app.set_settings(s, None);
+        assert_eq!(value(K::ThreeFingerSlideEnabled), Some(1));
     }
 
     /// Everything the engine was told, oldest first.

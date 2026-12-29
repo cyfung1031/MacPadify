@@ -2,10 +2,11 @@
 import { Bridge } from "../bridge.slint";
 import { Palette, ScrollView, VerticalBox } from "std-widgets.slint";
 import { Row, Disclosure } from "../components/row.slint";
-import { Toggle, Choice, TickSlider, Number } from "common.slint";
+import { Feature, Toggle, Choice, TickSlider, Number } from "common.slint";
 
 // One dragging style: a small pad that shows it, and its name. `style` is the place in
-// `drag-style-options`: off, three fingers, double tap, double tap with lock.
+// `drag-style-options`: 1 three fingers, 2 double tap, 3 double tap with lock (0, off, is the switch
+// above).
 component StyleCard inherits Rectangle {
     in property <int> style;
     in property <string> title;
@@ -33,7 +34,7 @@ component StyleCard inherits Rectangle {
     touch := TouchArea {
         enabled: Bridge.loaded;
         changed has-hover => {
-            if self.has-hover && root.style != 0 {
+            if self.has-hover {
                 Bridge.preview = root.style == 1 ? "drag3" : "double-tap-drag";
             }
         }
@@ -66,7 +67,7 @@ component StyleCard inherits Rectangle {
                 border-color: Palette.border;
                 background: Palette.alternate-background;
                 // The way the fingers go.
-                if root.style != 0: Rectangle {
+                Rectangle {
                     x: 40px;
                     y: 27px;
                     width: 34px;
@@ -139,82 +140,86 @@ component StyleCard inherits Rectangle {
 export component DraggingPane inherits ScrollView {
     VerticalBox {
         alignment: start;
-        Row {
-            title: @tr("Dragging style");
-            subtitle: Bridge.drag-style == 3
-                ? @tr("Tap, then touch and move. The item stays held when you lift; tap once to drop it")
-                : "";
-            key: "dragging.style";
-            preview: "drag3";
-        }
-        HorizontalLayout {
-            spacing: 8px;
-            padding-bottom: 8px;
-            for name[i] in Bridge.drag-style-options: StyleCard {
-                horizontal-stretch: 1;
-                style: i;
-                title: name;
-            }
-        }
-        if Bridge.drag-style == 1 || Bridge.drag-style == 3: Row {
-            title: @tr("Drag button");
-            key: "dragging.button";
-            Choice { accessible-label: @tr("Drag button"); model: Bridge.drag-button-options; current-index <=> Bridge.drag-button; }
-        }
-        if Bridge.drag-style == 1: Row {
-            title: @tr("Keep holding after lifting fingers (ms)");
-            subtitle: @tr("After all fingers lift. Ends early when you point elsewhere or press a key. 0 = drop at once");
-            key: "dragging.release_delay_ms";
-            Number { accessible-label: @tr("Keep holding after lifting fingers (ms)"); minimum: 0; maximum: 2000; value <=> Bridge.release-delay-ms; }
-        }
-        if Bridge.drag-style == 1: Row {
-            title: @tr("Drag speed");
-            key: "dragging.cursor_speed";
-            TickSlider { label: @tr("Drag speed"); low: @tr("Slow"); high: @tr("Fast"); value <=> Bridge.drag-cursor-speed; }
-        }
-        if Bridge.drag-style == 1: Row {
-            title: @tr("Drag acceleration");
-            key: "dragging.cursor_acceleration";
-            TickSlider { label: @tr("Drag acceleration"); low: @tr("Linear"); high: @tr("Strong"); value <=> Bridge.drag-cursor-acceleration; }
-        }
-        if Bridge.drag-style == 1: Row {
-            title: @tr("Continue with two fingers");
-            subtitle: @tr("Always on while \"Continue with one finger\" is on");
-            key: "dragging.continue_with_two_fingers";
-            Toggle { accessible-label: @tr("Continue with two fingers"); checked <=> Bridge.drag-continue-with-two; }
-        }
-        if Bridge.drag-style == 1: Row {
-            title: @tr("Continue with one finger");
-            subtitle: @tr("Keep holding while at least one finger stays down");
-            key: "dragging.continue_with_one_finger";
-            Toggle { accessible-label: @tr("Continue with one finger"); checked <=> Bridge.drag-continue-with-one; }
-        }
-        if Bridge.drag-style == 1: Row {
-            title: @tr("Move the pointer only");
-            subtitle: @tr("Three fingers move the pointer without holding a button");
-            key: "dragging.move_cursor_only";
-            Toggle { accessible-label: @tr("Move the pointer only"); checked <=> Bridge.drag-move-cursor-only; }
-        }
-        if Bridge.drag-style == 1: Disclosure {
+        Feature { title: @tr("Dragging"); key: "dragging.enabled"; on <=> Bridge.use-dragging; }
+        if Bridge.use-dragging: VerticalBox {
+            padding: 0px;
             Row {
-                title: @tr("Start distance (mm)");
-                key: "dragging.start_distance_mm";
-                TickSlider { label: @tr("Start distance (mm)"); low: "0.5"; high: "10"; minimum: 0.5; maximum: 10; value <=> Bridge.drag-start-distance-mm; }
+                title: @tr("Dragging style");
+                subtitle: Bridge.drag-style == 3
+                    ? @tr("Tap, then touch and move. The item stays held when you lift; tap once to drop it")
+                    : "";
+                key: "dragging.style";
+                preview: "drag3";
             }
-            Row {
-                title: @tr("Ignore jumps above (mm, 0 = off)");
-                key: "dragging.max_jump_mm";
-                TickSlider { label: @tr("Ignore jumps above (mm, 0 = off)"); low: "0"; high: "30"; minimum: 0; maximum: 30; value <=> Bridge.drag-max-jump-mm; }
+            HorizontalLayout {
+                spacing: 8px;
+                padding-bottom: 8px;
+                for i in [1, 2, 3]: StyleCard {
+                    horizontal-stretch: 1;
+                    style: i;
+                    title: Bridge.drag-style-options[i];
+                }
             }
-            Row {
-                title: @tr("Smoothing (frames)");
-                key: "dragging.smoothing_frames";
-                Number { accessible-label: @tr("Smoothing (frames)"); minimum: 1; maximum: 10; value <=> Bridge.drag-smoothing-frames; }
+            if Bridge.drag-style == 1 || Bridge.drag-style == 3: Row {
+                title: @tr("Drag button");
+                key: "dragging.button";
+                Choice { accessible-label: @tr("Drag button"); model: Bridge.drag-button-options; current-index <=> Bridge.drag-button; }
             }
-            Row {
-                title: @tr("Finger settle time (ms)");
-                key: "advanced.finger_settle_ms";
-                Number { accessible-label: @tr("Finger settle time (ms)"); minimum: 20; maximum: 200; value <=> Bridge.finger-settle-ms; }
+            if Bridge.drag-style == 1: Row {
+                title: @tr("Keep holding after lifting fingers (ms)");
+                subtitle: @tr("After all fingers lift. Ends early when you point elsewhere or press a key. 0 = drop at once");
+                key: "dragging.release_delay_ms";
+                Number { accessible-label: @tr("Keep holding after lifting fingers (ms)"); minimum: 0; maximum: 2000; value <=> Bridge.release-delay-ms; }
+            }
+            if Bridge.drag-style == 1: Row {
+                title: @tr("Drag speed");
+                key: "dragging.cursor_speed";
+                TickSlider { label: @tr("Drag speed"); low: @tr("Slow"); high: @tr("Fast"); value <=> Bridge.drag-cursor-speed; }
+            }
+            if Bridge.drag-style == 1: Row {
+                title: @tr("Drag acceleration");
+                key: "dragging.cursor_acceleration";
+                TickSlider { label: @tr("Drag acceleration"); low: @tr("Linear"); high: @tr("Strong"); value <=> Bridge.drag-cursor-acceleration; }
+            }
+            if Bridge.drag-style == 1: Row {
+                title: @tr("Continue with two fingers");
+                subtitle: @tr("Always on while \"Continue with one finger\" is on");
+                key: "dragging.continue_with_two_fingers";
+                Toggle { accessible-label: @tr("Continue with two fingers"); checked <=> Bridge.drag-continue-with-two; }
+            }
+            if Bridge.drag-style == 1: Row {
+                title: @tr("Continue with one finger");
+                subtitle: @tr("Keep holding while at least one finger stays down");
+                key: "dragging.continue_with_one_finger";
+                Toggle { accessible-label: @tr("Continue with one finger"); checked <=> Bridge.drag-continue-with-one; }
+            }
+            if Bridge.drag-style == 1: Row {
+                title: @tr("Move the pointer only");
+                subtitle: @tr("Three fingers move the pointer without holding a button");
+                key: "dragging.move_cursor_only";
+                Toggle { accessible-label: @tr("Move the pointer only"); checked <=> Bridge.drag-move-cursor-only; }
+            }
+            if Bridge.drag-style == 1: Disclosure {
+                Row {
+                    title: @tr("Start distance (mm)");
+                    key: "dragging.start_distance_mm";
+                    TickSlider { label: @tr("Start distance (mm)"); low: "0.5"; high: "10"; minimum: 0.5; maximum: 10; value <=> Bridge.drag-start-distance-mm; }
+                }
+                Row {
+                    title: @tr("Ignore jumps above (mm, 0 = off)");
+                    key: "dragging.max_jump_mm";
+                    TickSlider { label: @tr("Ignore jumps above (mm, 0 = off)"); low: "0"; high: "30"; minimum: 0; maximum: 30; value <=> Bridge.drag-max-jump-mm; }
+                }
+                Row {
+                    title: @tr("Smoothing (frames)");
+                    key: "dragging.smoothing_frames";
+                    Number { accessible-label: @tr("Smoothing (frames)"); minimum: 1; maximum: 10; value <=> Bridge.drag-smoothing-frames; }
+                }
+                Row {
+                    title: @tr("Finger settle time (ms)");
+                    key: "advanced.finger_settle_ms";
+                    Number { accessible-label: @tr("Finger settle time (ms)"); minimum: 20; maximum: 200; value <=> Bridge.finger-settle-ms; }
+                }
             }
         }
     }

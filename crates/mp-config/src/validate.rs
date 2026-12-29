@@ -68,7 +68,7 @@ pub fn normalize(s: &mut Settings) -> Vec<Warning> {
     }
 
     // Rule 1: three-finger drag owns three-finger motion.
-    if s.dragging.style == DragStyle::ThreeFinger {
+    if s.dragging.enabled && s.dragging.style == DragStyle::ThreeFinger {
         let g = &mut s.gestures;
         for (key, choice) in [
             (
@@ -115,13 +115,14 @@ pub fn normalize(s: &mut Settings) -> Vec<Warning> {
     // Rule 2b: a binding that a gesture setting claims first is kept, but it can never run, so
     // it is reported under its row. Reported rather than cleared: the user's choice survives a
     // later change to the gesture setting.
-    for key in shadowed_bindings(s) {
+    let in_effect = s.in_effect();
+    for key in shadowed_bindings(&in_effect) {
         w.push(Warning::new(key, "warn-binding-shadowed"));
     }
 
     // Rule 4 is an advisory, not a change: while the engine takes pinch, Windows pinch zoom is
     // off (`system_plan`), so say why the zoom row still reads On.
-    if engine_takes_pinch(s) {
+    if engine_takes_pinch(&in_effect) {
         w.push(Warning::new(
             "scroll_zoom.zoom_in_out",
             "warn-zoom-macpadify-pinch",

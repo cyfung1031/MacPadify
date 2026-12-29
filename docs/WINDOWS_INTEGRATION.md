@@ -144,7 +144,8 @@ their values go to `[unknown]` and are restored to wherever the key lives then.
 
 - A key that leaves the plan (MacPadify turned off, or `manage_windows_gestures` turned off)
   goes back to its original and leaves the file, when `restore_windows_gestures_on_exit` is
-  on. With it off, the key stays as MacPadify set it and the original stays recorded.
+  on. With it off, the key stays as MacPadify set it and the original stays recorded. While a group of
+  features is left to Windows (SETTINGS_SPEC §1.1), a key that leaves the plan always goes back.
 - Restore returns an error on failure. `--restore-windows` and `--uninstall` then exit 1 with
   a message; a failed read or write keeps the file for a retry (a damaged file is handled
   below). `--uninstall` still removes autostart first.
@@ -177,7 +178,10 @@ their values go to `[unknown]` and are restored to wherever the key lives then.
 | secondary_click=bottom_left | rightClickZone = off, TwoFingerTap = off |
 | smart_zoom with an action, and secondary_click=two_finger | TwoFingerTap = off (the engine right-clicks; SETTINGS_SPEC §9 rule 7) |
 | dragging.style=double_tap | tapAndDrag = on (OS does it) |
-| dragging.style=three_finger or double_tap_lock | tapAndDrag = off (reference README asks users to do this manually) |
+| dragging.style=double_tap_lock, or three_finger with Point & Click on | tapAndDrag = off (reference README asks users to do this manually) |
+
+A group of features that is off (SETTINGS_SPEC §1.1) owns nothing. With only the three-finger drag on,
+ThreeFingerSlide is the one Windows setting that changes.
 
 The engine recognizes a tap or custom swipe exactly when the plan takes it
 (`mp_config::binding_in_use`). Nothing in this table is taken before a touchpad could be read, while the input

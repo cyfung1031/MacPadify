@@ -32,6 +32,27 @@ Columns
 | `general.pause_hotkey` | KeyChord or `"none"` | `Ctrl+Alt+Shift+T` | Pauses and resumes for now; `enabled` is not changed. While paused, Windows' settings stay as they are, so MacPadify goes on with what Windows left to it (pointer, scrolling, pinch zoom, the secondary click) and nothing else. Exactly one key besides Ctrl, Alt, Shift and Win. `"none"` (or an empty string) disables it. |
 | `general.log_level` | off/error/warn/info/debug/trace | `info` | |
 
+### 1.1 Groups of features
+
+`point_click.enabled`, `scroll_zoom.enabled`, `gestures.enabled` and `dragging.enabled` (bool, default
+`true`) say which groups MacPadify does. Each is the switch at the top of its pane; all four are also at
+the top of General. With only Dragging on, MacPadify is a three-finger drag and nothing else.
+
+- A group that is off is left to Windows: the system plan has no keys for it, so Windows' own values come
+  back at once (also with `restore_windows_gestures_on_exit` off, because nobody would do it otherwise), the
+  engine does not look for its gestures, and the mouse hook does not hold back input for it. The four are
+  independent of `general.enabled`, which turns all of MacPadify off.
+- The choices in a group stay in the file and in the window for when it is on again. What acts on settings
+  goes by `Settings::in_effect`, which reduces the groups that are off to nothing. The conflict rules (§9)
+  see only groups that are on.
+- `bindings` belong to the group with the option for their gesture: `look_up` to Point & Click, `smart_zoom`
+  and `rotate_*` to Scroll & Zoom, all others to More Gestures. That also goes for app rules.
+- Smart zoom needs Point & Click as well: without it Windows makes the secondary click at the first of the
+  two taps (§9 rule 7).
+- With Point & Click off, the three-finger drag leaves Windows' own tap-and-drag (`tapAndDragEnabled`) alone.
+- `dragging.style = "off"` in a file still means no drag gesture and shows as Dragging off; turning the
+  switch on picks the three-finger drag.
+
 ## 2. `point_click` (macOS: Point & Click)
 
 | Key | Type / range | Default | macOS source | Strategy |

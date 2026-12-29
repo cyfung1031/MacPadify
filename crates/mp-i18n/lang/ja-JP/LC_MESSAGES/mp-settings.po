@@ -442,6 +442,9 @@ msgstr "自然"
 msgid "Natural scrolling"
 msgstr "ナチュラルスクロール"
 
+msgid "Needs Point & Click, which is off"
+msgstr "オフになっている「ポイントとクリック」が必要です"
+
 msgid "Next Desktop"
 msgstr "次のデスクトップ"
 
@@ -483,6 +486,9 @@ msgstr "オフ"
 
 msgid "Off: MacPadify ignores its gestures"
 msgstr "オフ: MacPadify はこのタッチパッドのジェスチャを無視します"
+
+msgid "Off: Windows does this, with its own settings"
+msgstr "オフ: Windows が独自の設定で処理します"
 
 msgid "Off: the drag acceleration from Dragging"
 msgstr "オフ: 「ドラッグ」の加速設定を使います"
@@ -672,6 +678,9 @@ msgstr "別の Windows ユーザーの Run 項目: {}"
 
 msgid "Run entry: {}"
 msgstr "Run 項目: {}"
+
+msgid "STARTUP AND WINDOWS"
+msgstr "起動と WINDOWS"
 
 msgid "Same as Windows"
 msgstr "Windows と同じ"
@@ -1066,6 +1075,9 @@ msgstr "音量を下げる"
 msgid "Volume Up"
 msgstr "音量を上げる"
 
+msgid "WHAT MACPADIFY DOES"
+msgstr "MACPADIFY が処理するもの"
+
 msgid "Warnings"
 msgstr "警告"
 
@@ -1080,6 +1092,9 @@ msgstr "Windows はまだこのショートカットを受け付けていませ�
 
 msgid "Windows did not say which account approved the prompt ({}). Nothing was changed"
 msgstr "確認画面を承認したアカウントを Windows から取得できませんでした ({})。何も変更していません"
+
+msgid "Windows does this now, with its own settings. Your choices here are kept"
+msgstr "現在は Windows が独自の設定で処理しています。ここでの選択内容は保持されます"
 
 msgid "Windows pinch zoom is off because the MacPadify scroll engine owns pinch."
 msgstr "MacPadify のスクロールエンジンがピンチを処理するため、Windows のピンチズームはオフです。"

@@ -108,6 +108,7 @@ export global Bridge {
     in-out property <int> log-level;
 
     // ── point & click ──
+    in-out property <bool> use-point-click;     // off: Windows does what this pane is about
     in-out property <float> tracking-speed;
     in-out property <int> pointer-engine;
     in-out property <float> acceleration;
@@ -120,6 +121,7 @@ export global Bridge {
     in-out property <bool> ignore-when-mouse-present;
 
     // ── scroll & zoom ──
+    in-out property <bool> use-scroll-zoom;
     in-out property <bool> natural-scrolling;
     in-out property <int> scroll-engine;
     in-out property <float> scroll-speed;
@@ -129,6 +131,7 @@ export global Bridge {
     in-out property <bool> rotate;
 
     // ── more gestures ──
+    in-out property <bool> use-more-gestures;
     in-out property <int> swipe-between-pages;
     in-out property <int> swipe-between-desktops;
     in-out property <bool> notification-center;
@@ -140,7 +143,9 @@ export global Bridge {
     in property <[BindingRow]> extra-bindings;  // generic 3/4-finger swipes, taps, clicks (Fine tuning)
 
     // ── dragging ──
+    in-out property <bool> use-dragging;
     in-out property <int> drag-style;
+    out property <bool> three-finger-drag: root.use-dragging && root.drag-style == 1;
     in-out property <int> drag-button;
     in-out property <int> release-delay-ms;
     in-out property <float> drag-cursor-speed;

@@ -307,6 +307,16 @@ fn base_settings() -> Settings {
     s
 }
 
+/// Every gesture, but only the groups of features that the low bits of `i` say, as the agent has it.
+fn some_groups_settings(i: usize) -> Settings {
+    let mut s = every_gesture_settings(i & 16 != 0);
+    s.point_click.enabled = i & 1 != 0;
+    s.scroll_zoom.enabled = i & 2 != 0;
+    s.gestures.enabled = i & 4 != 0;
+    s.dragging.enabled = i & 8 != 0;
+    s.in_effect()
+}
+
 /// Every gesture switched on: macpadify pointer and scroll engines, pinch, rotate, smart zoom,
 /// every page/desktop/mission-control choice, and a binding on every gesture slot. `double_tap`
 /// selects the double-tap drag instead of the three-finger drag, which has its own button logic.
@@ -321,6 +331,7 @@ fn every_gesture_settings(double_tap: bool) -> Settings {
     s.scroll_zoom.smart_zoom = true;
     s.scroll_zoom.rotate = true;
     s.gestures = Gestures {
+        enabled: true,
         swipe_between_pages: PageSwipe::TwoOrThree,
         swipe_between_desktops: FingerChoice::Four,
         notification_center: true,
@@ -638,6 +649,7 @@ fn random_report_sequences_never_break_the_pipeline() {
         let configs = [
             ("default", base_settings()),
             ("every-gesture", every_gesture_settings(i % 2 == 1)),
+            ("some-groups", some_groups_settings(i)),
         ];
         for (name, settings) in configs {
             let mut p = Pipeline::new(format!("seed {seed:#x} ({name})"), &device, settings);

@@ -442,6 +442,9 @@ msgstr "Naturelle"
 msgid "Natural scrolling"
 msgstr "Défilement naturel"
 
+msgid "Needs Point & Click, which is off"
+msgstr "Nécessite « Pointer et cliquer », qui est désactivé"
+
 msgid "Next Desktop"
 msgstr "Bureau suivant"
 
@@ -483,6 +486,9 @@ msgstr "Désactivé"
 
 msgid "Off: MacPadify ignores its gestures"
 msgstr "Désactivé : MacPadify ignore ses gestes"
+
+msgid "Off: Windows does this, with its own settings"
+msgstr "Désactivé : Windows s’en charge, avec ses propres réglages"
 
 msgid "Off: the drag acceleration from Dragging"
 msgstr "Désactivé : l’accélération réglée dans Glisser"
@@ -672,6 +678,9 @@ msgstr "Entrée Run d’un autre utilisateur Windows : {}"
 
 msgid "Run entry: {}"
 msgstr "Entrée Run : {}"
+
+msgid "STARTUP AND WINDOWS"
+msgstr "DÉMARRAGE ET WINDOWS"
 
 msgid "Same as Windows"
 msgstr "Comme Windows"
@@ -1066,6 +1075,9 @@ msgstr "Baisser le volume"
 msgid "Volume Up"
 msgstr "Monter le volume"
 
+msgid "WHAT MACPADIFY DOES"
+msgstr "CE QUE FAIT MACPADIFY"
+
 msgid "Warnings"
 msgstr "Avertissements"
 
@@ -1080,6 +1092,9 @@ msgstr "Windows n’a pas encore accepté ce raccourci. MacPadify réessaie."
 
 msgid "Windows did not say which account approved the prompt ({}). Nothing was changed"
 msgstr "Windows n’a pas indiqué quel compte a validé l’invite ({}). Rien n’a été modifié"
+
+msgid "Windows does this now, with its own settings. Your choices here are kept"
+msgstr "Windows s’en charge actuellement, avec ses propres réglages. Vos choix ici sont conservés"
 
 msgid "Windows pinch zoom is off because the MacPadify scroll engine owns pinch."
 msgstr "Le zoom par pincement de Windows est désactivé, car le moteur de défilement MacPadify gère le pincement."

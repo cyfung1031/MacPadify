@@ -158,56 +158,69 @@ impl SystemPlan {
     /// Build the plan for `s`. When `general.enabled` is false or
     /// `manage_windows_gestures` is false, only the plain mirrored settings (tap, speed …) are
     /// planned and ownership-driven keys (3/4-finger slide/tap) are omitted so originals stay.
-    /// `general.enabled = false` yields an empty plan (the agent restores originals instead).
+    /// `general.enabled = false` yields an empty plan (the agent restores originals instead), and
+    /// a group of features that is off has no keys in it, for the same reason.
     pub fn from_settings(s: &Settings) -> SystemPlan {
         use SystemTouchpadKey as K;
         let mut m = BTreeMap::new();
         if !s.general.enabled {
             return SystemPlan(m);
         }
+        let s = &s.in_effect();
         let on = |b: bool| u32::from(b);
         let p = &s.point_click;
         let z = &s.scroll_zoom;
 
-        m.insert(K::TapEnabled, on(p.tap_to_click));
-        // Windows has no drag lock, so MacPadify does that style itself.
-        m.insert(
-            K::TapAndDragEnabled,
-            on(s.dragging.style == DragStyle::DoubleTap),
+        if p.enabled {
+            m.insert(K::TapEnabled, on(p.tap_to_click));
+            m.insert(
+                K::TwoFingerTapEnabled,
+                on(p.secondary_click == SecondaryClick::TwoFinger && !owns_two_finger_tap(s)),
+            );
+            m.insert(
+                K::RightClickZoneEnabled,
+                on(p.secondary_click == SecondaryClick::BottomRight),
+            );
+            m.insert(K::CursorSpeed, cursor_speed(p.tracking_speed));
+            m.insert(
+                K::AllowActiveWhenMousePresent,
+                on(!p.ignore_when_mouse_present),
+            );
+            // Only for pads that have them: the agent filters with `without_unsupported`.
+            m.insert(K::FeedbackEnabled, on(p.force_click_haptics));
+            m.insert(
+                K::FeedbackIntensity,
+                (p.haptic_intensity * 100.0).round() as u32,
+            );
+            m.insert(
+                K::ClickForceSensitivity,
+                match p.click_pressure {
+                    ClickPressure::Light => 0,
+                    ClickPressure::Medium => 50,
+                    ClickPressure::Firm => 100,
+                },
+            );
+        }
+        // Windows has no drag lock, so MacPadify does that style itself. The three-finger drag
+        // does not get in the way of Windows' own, which stays when taps are left to Windows.
+        let tap_drags = matches!(
+            s.dragging.style,
+            DragStyle::DoubleTap | DragStyle::DoubleTapLock
         );
-        m.insert(
-            K::TwoFingerTapEnabled,
-            on(p.secondary_click == SecondaryClick::TwoFinger && !owns_two_finger_tap(s)),
-        );
-        m.insert(
-            K::RightClickZoneEnabled,
-            on(p.secondary_click == SecondaryClick::BottomRight),
-        );
-        m.insert(K::PanEnabled, on(!runs_macpadify_scroll(s)));
-        // Only one of the two may zoom (SETTINGS_SPEC §9 rule 4).
-        m.insert(K::ZoomEnabled, on(z.zoom_in_out && !engine_takes_pinch(s)));
-        // VERIFY on hardware: Windows' default ("down motion scrolls up") already matches macOS
-        // natural scrolling, so natural = not reversed.
-        m.insert(K::ScrollDirectionReversed, on(!z.natural_scrolling));
-        m.insert(K::CursorSpeed, cursor_speed(p.tracking_speed));
-        m.insert(
-            K::AllowActiveWhenMousePresent,
-            on(!p.ignore_when_mouse_present),
-        );
-        // Only for pads that have them: the agent filters with `without_unsupported`.
-        m.insert(K::FeedbackEnabled, on(p.force_click_haptics));
-        m.insert(
-            K::FeedbackIntensity,
-            (p.haptic_intensity * 100.0).round() as u32,
-        );
-        m.insert(
-            K::ClickForceSensitivity,
-            match p.click_pressure {
-                ClickPressure::Light => 0,
-                ClickPressure::Medium => 50,
-                ClickPressure::Firm => 100,
-            },
-        );
+        if s.dragging.enabled && (p.enabled || tap_drags) {
+            m.insert(
+                K::TapAndDragEnabled,
+                on(s.dragging.style == DragStyle::DoubleTap),
+            );
+        }
+        if z.enabled {
+            m.insert(K::PanEnabled, on(!runs_macpadify_scroll(s)));
+            // Only one of the two may zoom (SETTINGS_SPEC §9 rule 4).
+            m.insert(K::ZoomEnabled, on(z.zoom_in_out && !engine_takes_pinch(s)));
+            // VERIFY on hardware: Windows' default ("down motion scrolls up") already matches macOS
+            // natural scrolling, so natural = not reversed.
+            m.insert(K::ScrollDirectionReversed, on(!z.natural_scrolling));
+        }
 
         if s.general.manage_windows_gestures {
             let g = &s.gestures;
@@ -251,6 +264,130 @@ impl SystemPlan {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn only_dragging() -> Settings {
+        let mut s = Settings::default();
+        s.point_click.enabled = false;
+        s.scroll_zoom.enabled = false;
+        s.gestures.enabled = false;
+        s
+    }
+
+    /// For somebody who wants the three-finger drag and nothing else: one Windows setting changes,
+    /// the swipe that the drag replaces.
+    #[test]
+    fn with_dragging_alone_only_the_three_finger_swipe_is_taken() {
+        use SystemTouchpadKey as K;
+        let plan = |s: &Settings| {
+            SystemPlan::from_settings(s)
+                .0
+                .into_iter()
+                .collect::<Vec<_>>()
+        };
+        let mut s = only_dragging();
+        assert_eq!(plan(&s), [(K::ThreeFingerSlideEnabled, 0)]);
+        // Nor do choices kept in the groups that are off, or actions of their gestures.
+        s.point_click.pointer_engine = Engine::Macpadify;
+        s.scroll_zoom.scroll_engine = Engine::Macpadify;
+        s.bindings.tap_four = keys();
+        s.app_rules = vec![AppRule {
+            process: "a.exe".into(),
+            bindings: [("tap_three".to_string(), keys())].into(),
+            ..AppRule::default()
+        }];
+        assert_eq!(plan(&s), [(K::ThreeFingerSlideEnabled, 0)]);
+        s.dragging.style = DragStyle::DoubleTap;
+        assert_eq!(plan(&s), [(K::TapAndDragEnabled, 1)]);
+        s.dragging.enabled = false;
+        assert_eq!(plan(&s), [], "all left to Windows");
+    }
+
+    /// Each group has its own keys: all four plans together are the whole plan.
+    #[test]
+    fn a_group_that_is_off_has_no_keys_in_the_plan() {
+        let whole = SystemPlan::from_settings(&Settings::default()).0;
+        type Off = fn(&mut Settings);
+        let groups: [(Off, &[SystemTouchpadKey]); 4] = {
+            use SystemTouchpadKey as K;
+            [
+                (
+                    |s| s.point_click.enabled = false,
+                    &[
+                        K::TapEnabled,
+                        K::TapAndDragEnabled,
+                        K::TwoFingerTapEnabled,
+                        K::RightClickZoneEnabled,
+                        K::CursorSpeed,
+                        K::AllowActiveWhenMousePresent,
+                        K::FeedbackEnabled,
+                        K::FeedbackIntensity,
+                        K::ClickForceSensitivity,
+                        K::ThreeFingerTapEnabled,
+                    ],
+                ),
+                (
+                    |s| s.scroll_zoom.enabled = false,
+                    &[K::PanEnabled, K::ZoomEnabled, K::ScrollDirectionReversed],
+                ),
+                (|s| s.gestures.enabled = false, &[K::FourFingerSlideEnabled]),
+                (
+                    |s| s.dragging.enabled = false,
+                    &[K::TapAndDragEnabled, K::ThreeFingerSlideEnabled],
+                ),
+            ]
+        };
+        for (off, gone) in groups {
+            let mut s = Settings::default();
+            off(&mut s);
+            let left = SystemPlan::from_settings(&s).0;
+            let missing: Vec<_> = whole.keys().filter(|k| !left.contains_key(k)).collect();
+            assert_eq!(missing, gone.iter().collect::<Vec<_>>());
+        }
+    }
+
+    /// Without Point & Click, Windows makes the secondary click at the first tap, so smart zoom
+    /// would open a menu each time. Without Scroll & Zoom, Windows makes it at once.
+    #[test]
+    fn smart_zoom_needs_both_of_its_groups() {
+        let mut s = Settings::default();
+        assert!(uses_smart_zoom(&s.in_effect()) && owns_two_finger_tap(&s.in_effect()));
+        s.point_click.enabled = false;
+        assert!(!uses_smart_zoom(&s.in_effect()));
+        s.point_click.enabled = true;
+        s.scroll_zoom.enabled = false;
+        assert!(!uses_smart_zoom(&s.in_effect()));
+        let plan = SystemPlan::from_settings(&s).0;
+        assert_eq!(plan[&SystemTouchpadKey::TwoFingerTapEnabled], 1);
+    }
+
+    #[test]
+    fn what_is_in_effect_is_everything_while_all_groups_are_on() {
+        let mut s = Settings::default();
+        assert_eq!(s.in_effect(), s);
+        assert!(!s.leaves_features_to_windows());
+        s = only_dragging();
+        assert!(s.leaves_features_to_windows());
+        assert_eq!(s.in_effect().in_effect(), s.in_effect());
+        s.dragging.enabled = false;
+        let e = s.in_effect();
+        // Every action left belongs to a gesture whose option is off.
+        for key in BINDING_KEYS.iter().filter(|k| is_more_gesture(k)) {
+            let named = [
+                "swipe_pages_left",
+                "swipe_pages_right",
+                "desktops_left",
+                "desktops_right",
+                "notification_center",
+                "mission_control",
+                "app_expose",
+                "launchpad",
+                "show_desktop",
+            ];
+            let table = toml::Table::try_from(&e.bindings).unwrap();
+            let none = table[*key].get("type").and_then(|v| v.as_str()) == Some("none");
+            assert!(none || named.contains(key), "{key}");
+        }
+    }
 
     #[test]
     fn defaults_take_three_and_four_finger_gestures_from_windows() {

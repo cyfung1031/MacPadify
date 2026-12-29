@@ -54,6 +54,79 @@ impl Default for Settings {
     }
 }
 
+impl Settings {
+    /// The settings MacPadify goes by: these, with every group of features that is off reduced to
+    /// nothing. What acts on settings goes by this; the file and the window keep the user's choices
+    /// for when the group is on again (SETTINGS_SPEC.md §1.1). Idempotent.
+    pub fn in_effect(&self) -> Settings {
+        let mut s = self.clone();
+        if !s.point_click.enabled {
+            let p = &mut s.point_click;
+            p.pointer_engine = Engine::Windows;
+            p.look_up = LookUp::Off;
+            p.secondary_click = SecondaryClick::Off;
+            // Windows clicks at the first of two taps then, so each smart zoom would open a menu.
+            s.scroll_zoom.smart_zoom = false;
+        }
+        if !s.scroll_zoom.enabled {
+            let z = &mut s.scroll_zoom;
+            z.scroll_engine = Engine::Windows;
+            z.zoom_in_out = false;
+            z.smart_zoom = false;
+            z.rotate = false;
+        }
+        if !s.gestures.enabled {
+            s.gestures = Gestures {
+                enabled: false,
+                swipe_between_pages: PageSwipe::Off,
+                swipe_between_desktops: FingerChoice::Off,
+                notification_center: false,
+                mission_control: FingerChoice::Off,
+                app_expose: FingerChoice::Off,
+                launchpad: false,
+                show_desktop: false,
+            };
+            let b = &mut s.bindings;
+            for action in [
+                &mut b.tap_three,
+                &mut b.tap_four,
+                &mut b.click_three,
+                &mut b.swipe_up_three,
+                &mut b.swipe_down_three,
+                &mut b.swipe_left_three,
+                &mut b.swipe_right_three,
+                &mut b.swipe_up_four,
+                &mut b.swipe_down_four,
+                &mut b.swipe_left_four,
+                &mut b.swipe_right_four,
+            ] {
+                *action = Action::None;
+            }
+            for rule in &mut s.app_rules {
+                rule.bindings.retain(|key, _| !is_more_gesture(key));
+            }
+        }
+        if !s.dragging.enabled {
+            s.dragging.style = DragStyle::Off;
+        }
+        s
+    }
+
+    /// Whether some group of features is left to Windows.
+    pub fn leaves_features_to_windows(&self) -> bool {
+        !(self.point_click.enabled
+            && self.scroll_zoom.enabled
+            && self.gestures.enabled
+            && self.dragging.enabled)
+    }
+}
+
+/// Whether the binding `key` belongs to More Gestures. The others belong to the group that has the
+/// option for their gesture: Look up to Point & Click, smart zoom and rotate to Scroll & Zoom.
+pub fn is_more_gesture(key: &str) -> bool {
+    !matches!(key, "look_up" | "smart_zoom" | "rotate_cw" | "rotate_ccw")
+}
+
 // ───────────────────────────── §1 general ─────────────────────────────
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -122,6 +195,9 @@ pub enum LogLevel {
 #[serde(default)]
 /// Point & Click (SETTINGS_SPEC.md §2).
 pub struct PointClick {
+    /// This group of features is MacPadify's. Off: Windows does it, with the user's own settings
+    /// ([`Settings::in_effect`]).
+    pub enabled: bool,
     /// 0.0‥1.0
     pub tracking_speed: f32,
     /// Who moves the pointer: Windows, or MacPadify's macOS-like curve.
@@ -147,6 +223,7 @@ pub struct PointClick {
 impl Default for PointClick {
     fn default() -> Self {
         PointClick {
+            enabled: true,
             tracking_speed: 0.5,
             pointer_engine: Engine::Windows,
             acceleration: 0.5,
@@ -219,6 +296,9 @@ pub enum SecondaryClick {
 #[serde(default)]
 /// Scroll & Zoom (SETTINGS_SPEC.md §3).
 pub struct ScrollZoom {
+    /// This group of features is MacPadify's. Off: Windows does it, with the user's own settings
+    /// ([`Settings::in_effect`]).
+    pub enabled: bool,
     /// Content follows the fingers (macOS natural scrolling).
     pub natural_scrolling: bool,
     /// Who scrolls: Windows, or MacPadify's pan with macOS inertia.
@@ -238,6 +318,7 @@ pub struct ScrollZoom {
 impl Default for ScrollZoom {
     fn default() -> Self {
         ScrollZoom {
+            enabled: true,
             natural_scrolling: true,
             scroll_engine: Engine::Windows,
             scroll_speed: 0.5,
@@ -307,6 +388,9 @@ pub enum PageSwipe {
 #[serde(default)]
 /// More Gestures (SETTINGS_SPEC.md §4).
 pub struct Gestures {
+    /// This group of features is MacPadify's. Off: Windows does it, with the user's own settings
+    /// ([`Settings::in_effect`]).
+    pub enabled: bool,
     /// Swipe between pages.
     pub swipe_between_pages: PageSwipe,
     /// Swipe between desktops (macOS: full-screen apps).
@@ -327,6 +411,7 @@ impl Default for Gestures {
     /// Four-finger defaults because three-finger drag is on by default (SETTINGS_SPEC.md §4 ¹).
     fn default() -> Self {
         Gestures {
+            enabled: true,
             swipe_between_pages: PageSwipe::TwoFingerScroll,
             swipe_between_desktops: FingerChoice::Four,
             notification_center: true,
@@ -359,6 +444,9 @@ pub enum DragStyle {
 #[serde(default)]
 /// Dragging (SETTINGS_SPEC.md §5).
 pub struct Dragging {
+    /// This group of features is MacPadify's. Off: Windows does it, with the user's own settings
+    /// ([`Settings::in_effect`]).
+    pub enabled: bool,
     /// Dragging style.
     pub style: DragStyle,
     /// Logical button. On disk it is written `"primary" | "secondary" | "middle"` (`primary`
@@ -391,6 +479,7 @@ pub struct Dragging {
 impl Default for Dragging {
     fn default() -> Self {
         Dragging {
+            enabled: true,
             style: DragStyle::ThreeFinger,
             button: MouseButton::Left,
             release_delay_ms: 500,

@@ -64,6 +64,10 @@ document wins; update the mockup in the same change.
 
 ## 3. Tabs and rows (bind 1:1 to `SETTINGS_SPEC.md` keys)
 
+The first four tabs begin with a switch for all that the tab is about (`Feature`). Off, the tab shows only that
+switch and says that Windows does this now. General begins with the same four switches, so that somebody who
+wants only the three-finger drag gets there in one place. The switch in the header is for all of MacPadify.
+
 **Point & Click**: Look up & data detectors (dropdown + action), Secondary click (dropdown),
 Tap to click (toggle), Tracking speed (slider 10 ticks), Click pressure (slider 3 stops, CAP),
 Force Click & haptic feedback (toggle, CAP), Haptic intensity (CAP), ▸ Fine tuning: Pointer
@@ -79,12 +83,12 @@ a small "Action: Task View ▾" link that opens the action picker (bindings).
 ▸ Fine tuning: swipe distance, direction ratio, edge zone, cooldown, extra gestures
 (4-finger tap, 3-finger click …).
 
-**Dragging**: Dragging style, as illustrated cards (Off / Three Finger Drag / Double-tap drag / Double-tap with
-drag lock) shown as 3 illustrated cards, Drag button, Release delay ("Keep holding for …"),
+**Dragging**: Dragging style, as three illustrated cards (Three Finger Drag / Double-tap drag / Double-tap with
+drag lock), Drag button, Release delay ("Keep holding for …"),
 Drag speed, Drag acceleration, Continue with two fingers, ▸ Fine tuning: start distance,
 max jump, smoothing.
 
-**General**: Enabled, Launch at login, Work with administrator apps (shows UAC shield),
+**General**: What MacPadify does (four switches), Launch at login, Work with administrator apps (shows UAC shield),
 Manage Windows gestures, Restore on exit, Tray icon, Language, Pause shortcut, Devices list
 (rename, enable, per-device drag speed, and tracking speed with the MacPadify pointer engine), App rules (add a
 program, turn its gestures off, or give it actions of its own),
@@ -94,7 +98,7 @@ the result says when it is empty or incomplete), version.
 ## 4. Components
 
 Files: `ui/components/row.slint` (Row, Disclosure, Heading), `ui/panes/common.slint`
-(Toggle, Choice, TickSlider, Number, BindingPicker, ShortcutField), `ui/components/preview.slint` (GesturePreview,
+(Toggle, Feature, Choice, TickSlider, Number, BindingPicker, ShortcutField), `ui/components/preview.slint` (GesturePreview,
 TouchpadLive), `ui/components/gesture_log.slint`, `ui/components/playground.slint` (Try it),
 `ui/components/action_editor.slint` (ActionEditor), `ui/app.slint` (Header, StatusBar, Sandbox).
 
@@ -102,6 +106,7 @@ TouchpadLive), `ui/components/gesture_log.slint`, `ui/components/playground.slin
 |---|---|
 | `Row` | title, subtitle, trailing control slot, warning line, hover → preview id |
 | `Toggle` | macOS-style switch |
+| `Feature` | row with the switch for a whole group of features |
 | `Choice` | dropdown with optional per-item illustration id |
 | `TickSlider` | slider with labelled ends and n ticks |
 | `Disclosure` | "▸ Fine tuning" expander |

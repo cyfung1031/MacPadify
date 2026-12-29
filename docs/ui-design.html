@@ -202,13 +202,15 @@ SEC=["Off","Click or tap with two fingers","Click in bottom right corner","Click
 ENG=["Windows","MacPadify"],PRESS=["Light","Medium","Firm"],MOM=["Off","Short","Natural","Long"],
 PAGE=["Off","Scroll left or right with two fingers","Swipe with three fingers","Swipe with two or three fingers"],
 FING=["Off","Swipe with three fingers","Swipe with four fingers"],
-DRAG=["Off","Three finger drag","Double-tap and drag","Double-tap and drag with drag lock"],
+DRAG=["Three finger drag","Double-tap and drag","Double-tap and drag with drag lock"],
 BTN=["Primary","Secondary","Middle"],PALM=["Off","Normal","Strict"],LOG=["Off","Errors","Warnings","Info","Debug","Trace"],
 ACT=["None","Task View (Win+Tab)","Show Desktop (Win+D)","Start Menu (Win)","Notification Center (Win+N)","Next Desktop (Ctrl+Win+Right)","Prev Desktop (Ctrl+Win+Left)","Browser Back","Browser Forward","Zoom Reset (Ctrl+0)","Look Up","Show App Windows (Win+Tab)","Middle click","Custom…"];
 const ch=(o,v)=>({k:"choice",o,v}),tg=v=>({k:"toggle",v}),sl=(lo,hi,v)=>({k:"slider",lo,hi,v}),nm=(v,mn,mx)=>({k:"num",v,mn,mx});
 const R=(t,s,key,c,p,x={})=>({t,s,key,c,p,...x});
+const FT=(t,key)=>R(t,"Off: Windows does this, with its own settings",key,tg(true),"");
 const TABS=[
 {id:"point",name:"Point & Click",file:"ui/panes/point_click.slint",rows:[
+ FT("Point & Click","point_click.enabled"),
  R("Look up & data detectors","","point_click.look_up",ch(LOOK,1),"tap3"),
  R("Secondary click","","point_click.secondary_click",ch(SEC,1),"twofinger-tap"),
  R("Tap to click","Tap with one finger","point_click.tap_to_click",tg(true),"tap1"),
@@ -223,6 +225,7 @@ const TABS=[
  R("Tap movement limit (mm)","","advanced.tap_max_travel_mm",sl("0.2","5",30),"tap1"),
  R("Palm rejection","","advanced.palm_rejection",ch(PALM,1),"")]},
 {id:"scroll",name:"Scroll & Zoom",file:"ui/panes/scroll_zoom.slint",rows:[
+ FT("Scroll & Zoom","scroll_zoom.enabled"),
  R("Natural scrolling","Content tracks finger movement","scroll_zoom.natural_scrolling",tg(true),"scroll-v"),
  R("Zoom in or out","Pinch with two fingers","scroll_zoom.zoom_in_out",tg(true),"pinch"),
  R("Smart zoom","Double-tap with two fingers","scroll_zoom.smart_zoom",tg(true),"smart-zoom"),
@@ -234,6 +237,7 @@ const TABS=[
  R("Rotate threshold (°)","","advanced.rotate_min_deg",sl("5°","90°",18),"rotate"),
  R("Double-tap window (ms)","","advanced.double_tap_window_ms",nm(300,100,800),"smart-zoom")]},
 {id:"gest",name:"More Gestures",file:"ui/panes/gestures.slint",rows:[
+ FT("More Gestures","gestures.enabled"),
  R("Swipe between pages","","gestures.swipe_between_pages",ch(PAGE,1),"swipe2-h"),
  R("Swipe between desktops","Swipe left or right","gestures.swipe_between_desktops",ch(FING,2),"swipe4-h"),
  R("Notification Center","Swipe left from the right edge with two fingers","gestures.notification_center",tg(true),"edge-right"),
@@ -257,7 +261,8 @@ const TABS=[
  R("Edge zone (mm)","","advanced.edge_zone_mm",sl("1","20",26),"edge-right"),
  R("Cooldown between gestures (ms)","","advanced.gesture_cooldown_ms",nm(350,0,2000),"")]},
 {id:"drag",name:"Dragging",file:"ui/panes/dragging.slint",rows:[
- R("Dragging style","","dragging.style",ch(DRAG,1),"drag3"),
+ FT("Dragging","dragging.enabled"),
+ R("Dragging style","","dragging.style",ch(DRAG,0),"drag3"),
  R("Drag button","","dragging.button",ch(BTN,0),"drag3",{dep:1}),
  R("Keep holding after lifting fingers (ms)","After all fingers lift. Ends early when you point elsewhere or press a key. 0 = drop at once","dragging.release_delay_ms",nm(500,0,2000),"drag3",{dep:1}),
  R("Drag speed","","dragging.cursor_speed",sl("Slow","Fast",50),"drag3",{dep:1}),
@@ -270,6 +275,10 @@ const TABS=[
  R("Smoothing (frames)","","dragging.smoothing_frames",nm(1,1,10),"drag3",{dep:1}),
  R("Finger settle time (ms)","","advanced.finger_settle_ms",nm(40,20,200),"drag3",{dep:1})]},
 {id:"gen",name:"General",file:"ui/panes/general.slint",rows:[
+ {head:"What MacPadify does"},
+ FT("Point & Click","point_click.enabled"),FT("Scroll & Zoom","scroll_zoom.enabled"),
+ FT("More Gestures","gestures.enabled"),FT("Dragging","dragging.enabled"),
+ {head:"Startup and Windows"},
  R("Launch at login","","general.launch_at_login",tg(true),""),
  R("Work with administrator apps","Your own account must be an administrator. MacPadify restarts","general.work_with_admin_apps",tg(false),""),
  R("Manage Windows gestures","Turn off Windows gestures that conflict with MacPadify","general.manage_windows_gestures",tg(true),""),
@@ -302,18 +311,20 @@ const ctl=r=>{const c=r.c,v=V[r.key]??c.v,id='c-'+r.key.replace(/\W/g,'-')+'-'+e
  if(c.k=="num")return `<input class="num" type="number" aria-label="${esc(r.t)}" min="${c.mn}" max="${c.mx}" value="${v}" data-k="${r.key}">`;
  if(c.k=="text")return `<input class="num" style="width:200px" aria-label="${esc(r.t)}" value="${esc(v)}" data-k="${r.key}">`;
  return `<button class="btn">${esc(c.v)}</button>`};
-const visible=r=>{if(r.head)return true;if(r.cap&&S.mode!="cap")return false;if(r.dep&&val("dragging.style")!=1)return false;return!r.when||r.when()};
-const row=r=>r.head?`<p class="head">${esc(r.head)}</p>`:`<div class="row${S.preview==r.p&&r.p?" hl":""}" data-p="${r.p}"><div><div class="t">${esc(r.t)}${r.cap?'<span class="cap-tag">CAP</span>':""}</div>${r.s?`<div class="s">${esc(r.s)}</div>`:""}${S.annot&&r.key?`<div class="k">${esc(r.key)}</div>`:""}</div>${ctl(r)}${S.warn[r.key]?`<div class="w">ⓘ ${esc(S.warn[r.key])}</div>`:""}</div>`;
+const visible=r=>{if(r.head)return true;if(r.cap&&S.mode!="cap")return false;if(r.dep&&val("dragging.style")!=0)return false;return!r.when||r.when()};
+const row0=r=>r.head?`<p class="head">${esc(r.head)}</p>`:`<div class="row${S.preview==r.p&&r.p?" hl":""}" data-p="${r.p}"><div><div class="t">${esc(r.t)}${r.cap?'<span class="cap-tag">CAP</span>':""}</div>${r.s?`<div class="s">${esc(r.s)}</div>`:""}${S.annot&&r.key?`<div class="k">${esc(r.key)}</div>`:""}</div>${ctl(r)}${S.warn[r.key]?`<div class="w">ⓘ ${esc(S.warn[r.key])}</div>`:""}</div>`;
+const row=r=>/^\w+\.enabled$/.test(r.key||"")&&r.p==""&&r.s.startsWith("Off: Windows")&&!val(r.key)?row0({...r,s:"Windows does this now, with its own settings. Your choices here are kept"}):row0(r);
 const LOGROWS=[["Swipe 4 ↑","would run: Task View (Win+Tab)",1],["Drag 3 · Change","Primary button held, moving",0],["Tap 3","Look up — no Windows action yet",0],["Edge swipe from right","would run: Notification Center",1]];
 const win=document.getElementById("win");
 function render(){
- const t=TABS.find(x=>x.id==S.tab),off=S.mode=="offline",open=S.fine[S.tab];
+ const t=TABS.find(x=>x.id==S.tab),off=S.mode=="offline",open=S.fine[S.tab],
+ on=S.tab=="gen"||val(t.rows[0].key);
  win.className="win"+(off?" off":"");
  win.innerHTML=`<div class="cap"><span class="ico"></span>MacPadify<span class="sp"></span><span class="b"><svg viewBox="0 0 10 10"><path d="M0 5h10"/></svg></span><span class="b"><svg viewBox="0 0 10 10"><rect x=".5" y=".5" width="9" height="9" fill="none"/></svg></span><span class="b"><svg viewBox="0 0 10 10"><path d="M0 0l10 10M10 0L0 10"/></svg></span></div>
  <div class="hdr"><b>MacPadify</b><div class="r"><select class="dd" aria-label="Touchpad"><option>Built-in Touchpad</option></select><span style="display:flex;gap:8px;align-items:center">${V["general.enabled"]===false?"Off":"On"}<button class="sw" role="switch" aria-checked="${V["general.enabled"]!==false}" aria-label="MacPadify on" data-k="general.enabled"></button></span></div></div>
  <div class="tabs" role="tablist">${TABS.map(x=>`<button class="tab" role="tab" aria-selected="${x.id==S.tab}" data-tab="${x.id}">${esc(x.name)}</button>`).join("")}</div>
- <div class="body"><div class="pane" id="pane">${S.annot?`<p class="file">${esc(t.file)}</p>`:""}${t.rows.filter(visible).map(row).join("")}
- <button class="disc" data-fine aria-expanded="${!!open}">${open?"▾":"▸"} ${S.tab=="gen"?"Diagnostics":"Fine tuning"}</button>${open?t.fine.filter(visible).map(row).join(""):""}</div>
+ <div class="body"><div class="pane" id="pane">${S.annot?`<p class="file">${esc(t.file)}</p>`:""}${(on?t.rows:t.rows.slice(0,1)).filter(visible).map(row).join("")}
+ ${on?`<button class="disc" data-fine aria-expanded="${!!open}">${open?"▾":"▸"} ${S.tab=="gen"?"Diagnostics":"Fine tuning"}</button>${open?t.fine.filter(visible).map(row).join(""):""}`:""}</div>
  <div class="side"><div class="padbox" id="pad"></div><div class="cap2" id="cap2"></div>${S.annot?'<div class="file">components/preview.slint · src/previews.rs</div>':""}</div></div>
  <div class="status"><span>${off?"MacPadify isn't running":"Active · Built-in Touchpad · v0.1.0"}</span><span style="display:flex;gap:8px">${off?'<button class="btn p" data-start>Start</button>':'<button class="btn" data-try>Try it</button>'}</span></div>
  ${S.sheet?`<div class="sheet"><div style="display:flex;flex-wrap:wrap;gap:12px;justify-content:space-between;align-items:center"><b style="font-size:20px">Try it</b><span style="display:flex;gap:12px;align-items:center;flex-wrap:wrap"><label class="chk" style="font-size:13px"><input type="checkbox"> Perform system actions</label><button class="btn" data-done>Done</button></span></div>
@@ -328,7 +339,7 @@ function setMode(m){S.mode=m;S.sheet=m=="try";S.warn={};
  if(m=="cap")S.tab="point";render()}
 function change(k,v){V[k]=v;delete S.warn[k];
  const three=["gestures.swipe_between_desktops","gestures.mission_control","gestures.app_expose"];
- if(val("dragging.style")==1){three.forEach(x=>{if(V[x]==1){V[x]=2;S.warn[x]="Set to four fingers because Three finger drag uses three."}});
+ if(val("dragging.enabled")&&val("dragging.style")==0){three.forEach(x=>{if(V[x]==1){V[x]=2;S.warn[x]="Set to four fingers because Three finger drag uses three."}});
   if(V["gestures.swipe_between_pages"]>=2){V["gestures.swipe_between_pages"]=1;S.warn["gestures.swipe_between_pages"]="Set to two fingers because Three finger drag uses three."}}
  render()}
 win.addEventListener("click",e=>{const b=e.target.closest("button");if(!b)return;

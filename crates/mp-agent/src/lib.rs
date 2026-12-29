@@ -368,6 +368,7 @@ pub fn suppress_policy(s: &Settings) -> SuppressPolicy {
     if !s.general.enabled {
         return SuppressPolicy::default();
     }
+    let s = &s.in_effect();
     SuppressPolicy {
         pointer_motion: mp_config::runs_macpadify_pointer(s),
         wheel: mp_config::runs_macpadify_scroll(s),
@@ -377,8 +378,8 @@ pub fn suppress_policy(s: &Settings) -> SuppressPolicy {
     }
 }
 
-/// The settings the engine and the Windows plan go by: `s`, except where MacPadify could not take
-/// something from Windows. There Windows keeps doing it, and MacPadify must not do it as well.
+/// The settings the engine and the Windows plan go by: `s` without the groups of features that are
+/// off (`Settings::in_effect`), and except where MacPadify could not take something from Windows. There Windows keeps doing it, and MacPadify must not do it as well.
 ///
 /// - `hook_failed`: no mouse hook, so Windows' own pointer motion, scrolling and clicks cannot be
 ///   held back (SETTINGS_SPEC.md §9 rule 5).
@@ -386,7 +387,7 @@ pub fn suppress_policy(s: &Settings) -> SuppressPolicy {
 ///   goes on scrolling and making the secondary click of a two-finger tap.
 pub fn effective_settings(s: &Settings, hook_failed: bool, plan_blocked: bool) -> Settings {
     use mp_config::{DragStyle, Engine};
-    let mut s = s.clone();
+    let mut s = s.in_effect();
     if hook_failed {
         s.point_click.pointer_engine = Engine::Windows;
         if s.point_click.secondary_click == SecondaryClick::BottomLeft {
@@ -429,6 +430,15 @@ mod tests {
             suppress_policy(&s)
         };
         let none = SuppressPolicy::default();
+        // The three-finger drag alone, for one, does without the mouse hook.
+        let mut drag = Settings::default();
+        assert!(!suppress_policy(&drag).is_empty());
+        drag.point_click.pointer_engine = Engine::Macpadify;
+        drag.scroll_zoom.scroll_engine = Engine::Macpadify;
+        drag.point_click.enabled = false;
+        drag.scroll_zoom.enabled = false;
+        drag.gestures.enabled = false;
+        assert!(suppress_policy(&drag).is_empty());
         assert_eq!(
             with(|s| s.point_click.pointer_engine = Engine::Macpadify),
             SuppressPolicy {
