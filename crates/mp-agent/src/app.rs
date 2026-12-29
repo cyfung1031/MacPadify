@@ -446,7 +446,6 @@ impl App {
                     self.status.touchpad_unavailable = false;
                 }
                 self.devices = devices.clone();
-                self.stop_recording_of_a_lost_touchpad();
                 self.broadcast(|_| {
                     Some(AgentToUi::Devices {
                         devices: devices.clone(),
@@ -457,6 +456,8 @@ impl App {
                     self.pad_seen = true;
                     self.apply_and_report();
                 }
+                // Last: a status after the result would replace it in the window's status line.
+                self.stop_recording_of_a_lost_touchpad();
             }
             AgentMsg::DeviceUnavailable(now) => {
                 let now = now && self.devices.is_empty();
@@ -820,8 +821,10 @@ impl App {
         self.status.settings_held = !self.health.intent_known();
         let _ = self.engine.send(EngineCtl::Settings(self.settings.clone()));
         self.apply_side_effects();
+        // The window shows new settings only when none are held, and its status line needs both.
         self.broadcast_status();
         self.broadcast_settings(None);
+        self.broadcast_status();
     }
 
     /// Restarts the agent with or without administrator rights. The helper started here stops
@@ -1859,7 +1862,14 @@ mod tests {
         drain(&rx);
         send(&mut app, UiToAgent::RetrySettings);
         assert!(!app.status.settings_held);
-        assert_eq!(general_warnings(&drain(&rx)), 0);
+        let told = drain(&rx);
+        assert_eq!(general_warnings(&told), 0);
+        let last = |f: fn(&AgentToUi) -> bool| told.iter().rposition(f).unwrap();
+        assert!(
+            last(|m| matches!(m, AgentToUi::Status { .. }))
+                > last(|m| matches!(m, AgentToUi::SettingsApplied { .. })),
+            "the status line follows the settings it depends on"
+        );
         assert_eq!(app.autostart.mode().unwrap(), AutostartMode::Off);
         assert_eq!(state.lock().unwrap().values[&K::TapEnabled], 0);
         assert_eq!(app.activity(), TrayState::Active);
@@ -2233,7 +2243,8 @@ mod tests {
         drain(&rx);
         app.on_msg(AgentMsg::Devices(vec![a, b.clone()]));
 
-        let saved = drain(&rx).into_iter().find_map(|m| match m {
+        // The last message: a status after it would replace it in the window.
+        let saved = drain(&rx).pop().and_then(|m| match m {
             AgentToUi::RecordingSaved {
                 path,
                 reports,

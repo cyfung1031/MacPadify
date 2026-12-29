@@ -157,7 +157,11 @@ fn configure(
     autostart: AutostartMode,
 ) -> Result<(), String> {
     host.set_autostart(autostart)?;
-    let mut settings = store.load_checked().settings;
+    let loaded = store.load_checked();
+    if !loaded.health.intent_known() {
+        return Err("the settings file could not be read".into());
+    }
+    let mut settings = loaded.settings;
     settings.general.work_with_admin_apps = admin;
     store.save(&settings).map_err(|e| e.to_string())
 }
@@ -194,7 +198,11 @@ impl Host for RealHost {
         self.platform = crate::take_over();
         match self.platform {
             Some(_) => Ok(()),
-            None => Err("the running agent did not stop".into()),
+            None => Err(
+                "the running agent did not stop in time. If MacPadify is not running, start it \
+                 again yourself"
+                    .into(),
+            ),
         }
     }
 

@@ -410,6 +410,11 @@ fn on_incoming(ui: &AppWindow, st: &mut State, incoming: Incoming) {
                 if quits_on_agent_error(&message_id) {
                     let _ = slint::quit_event_loop();
                 } else {
+                    if message_id == "err-elevation" {
+                        // An older agent sends no settings after a cancelled prompt.
+                        b.set_admin_pending(false);
+                        refresh(&b, st);
+                    }
                     b.set_status_text(vm::error_text(&message_id, &detail).into());
                 }
             }

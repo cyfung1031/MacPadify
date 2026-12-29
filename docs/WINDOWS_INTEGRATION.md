@@ -183,8 +183,8 @@ The engine recognizes a tap or custom swipe exactly when the plan takes it
   `schtasks /Run`) and read through `ITaskService`; `--apply-elevation` asks the running agent to
   quit, switches the mode and starts the agent again (through the task when on, through
   `explorer.exe` when off, so it runs unelevated). **VERIFY** on hardware, including a standard
-  user who elevates with an administrator's credentials (the task would then name the
-  administrator's SID).
+  user who elevates with an administrator's credentials. That is not supported yet: the helper then
+  works for the administrator (task, settings file, agent), and the user's own agent keeps running.
 - Future: `uiAccess=true` manifest + Authenticode + install under Program Files. That is an
   optional *installed* edition; the portable exe never needs it.
 
@@ -193,10 +193,9 @@ The engine recognizes a tap or custom swipe exactly when the plan takes it
 Named mutex `Local\MacPadify.Agent.<SID>`, held for the agent's lifetime (the handle lives in
 `App`). `ERROR_ALREADY_EXISTS`, or `ERROR_ACCESS_DENIED` (the mutex belongs to an
 elevated agent), means another agent runs. A second launch sends `OpenSettings` over the pipe and exits; the agent focuses the open
-settings window (`AgentToUi::Activate`) or starts `macpadify.exe --settings`. If the new instance
-is elevated and the old one is not, it asks the old one to `Quit` (IPC) and takes over
-(reference behaviour, minus process killing). The same take-over is used by `--uninstall`,
-`--restore-windows` and crash restarts (`--restarts=n` waits up to 5 s for the mutex).
+settings window (`AgentToUi::Activate`) or starts `macpadify.exe --settings`. A take-over asks
+the running agent to `Quit` (IPC) and waits up to 15 s for the mutex; `--apply-elevation`,
+`--uninstall` and `--restore-windows` use it. A crash restart (`--restarts=n`) waits up to 5 s.
 
 Focus: Windows lets the settings window, a background process, come to the front only when the
 process the user is working with hands its right over. The agent (after a tray click) and a

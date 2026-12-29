@@ -199,7 +199,9 @@ fn take_over() -> Option<mp_platform::Platform> {
             return None;
         }
     }
-    match claim(platform.instance.as_mut(), Duration::from_secs(5)) {
+    // An agent that shuts down saves, releases buttons (up to 3 s) and restores Windows settings,
+    // which is slow while other windows hang. Shorter than the agent's `ADMIN_SWITCH_WAIT`.
+    match claim(platform.instance.as_mut(), Duration::from_secs(15)) {
         Ok(InstanceRole::Primary) => Some(platform),
         Ok(InstanceRole::Secondary) => {
             log::error!("the running MacPadify agent did not quit");
