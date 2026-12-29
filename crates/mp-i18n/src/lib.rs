@@ -89,15 +89,24 @@ impl Lang {
         Lang::from_tag(tag).unwrap_or(Lang::English)
     }
 
-    /// The translation of the English text `id`. `None` for English, and for text without one.
-    pub fn translate(self, id: &str) -> Option<&'static str> {
-        let table = match self {
-            Lang::English => return None,
+    fn table(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            Lang::English => &[],
             Lang::French => FR_FR,
             Lang::Japanese => JA_JP,
             Lang::SimplifiedChinese => ZH_CN,
             Lang::TraditionalChinese => ZH_TW,
-        };
+        }
+    }
+
+    /// Every translated text. None for English, which is the source.
+    pub fn messages(self) -> impl Iterator<Item = &'static str> {
+        self.table().iter().map(|(_, text)| *text)
+    }
+
+    /// The translation of the English text `id`. `None` for English, and for text without one.
+    pub fn translate(self, id: &str) -> Option<&'static str> {
+        let table = self.table();
         let i = table.binary_search_by(|(k, _)| (*k).cmp(id)).ok()?;
         Some(table[i].1)
     }

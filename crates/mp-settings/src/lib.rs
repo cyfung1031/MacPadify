@@ -4,6 +4,7 @@
 #![warn(missing_docs)]
 
 mod edit_gate;
+mod fonts;
 mod ipc_client;
 mod previews;
 mod vm;
@@ -643,6 +644,7 @@ fn on_incoming(ui: &AppWindow, st: &mut State, incoming: Incoming) {
 /// Shows this window in `lang` from now on.
 fn use_language(lang: Lang) {
     mp_i18n::set_language(lang);
+    fonts::use_fonts_for(lang);
     // The markup's own text is English.
     let tag = if lang == Lang::English {
         ""

@@ -240,6 +240,8 @@ The UI never computes conflicts itself; it renders `warnings` returned by the ag
   English text is the key. Markup uses `@tr("…")`, for which Slint bundles the files; Rust uses
   `mp_i18n::t` and `tf`, which read the same files. To change a text, change it in the source and in the four
   files; to add a language, add a file, and the tag in `mp-i18n` (`build.rs` and `Lang`).
+- Chinese and Japanese characters come from the fonts that Windows has for them, in an order that depends on
+  the language (`mp-settings/src/fonts.rs`). A test on Windows checks that no character is left blank.
 - Tests fail when a text of the sources lacks a translation, when placeholders do not match, and when a
   file has a text that the others do not have (`mp-i18n/tests/coverage.rs`, `vm.rs`).
 - Agent errors are shown as sentences (`vm::error_text`), never as a raw `err-…` id. Templates leave out
