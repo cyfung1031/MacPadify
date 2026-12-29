@@ -26,7 +26,7 @@ pub enum SystemTouchpadKey {
     ZoomEnabled,
     /// Scrolling direction: down motion scrolls down when set.
     ScrollDirectionReversed,
-    /// 0‥20
+    /// 1‥20 (`TOUCHPAD_PARAMETERS_V1::cursorSpeed`)
     CursorSpeed,
     /// Leave the touchpad on when a mouse is connected.
     AllowActiveWhenMousePresent,
@@ -112,7 +112,63 @@ pub const ENGINE_ROTATE_READY: bool = false;
 /// window shows Launchpad and Show Desktop as "later version".
 pub const ENGINE_THUMB_PINCH_READY: bool = false;
 
+/// Whether drag lock works. It does not yet: `double_tap_lock` sets the same Windows bit as
+/// `double_tap`, so the settings window marks the choice "later version" (ROADMAP P5).
+pub const DRAG_LOCK_READY: bool = false;
+
+/// Whether strict palm rejection differs from normal. It does not yet (ROADMAP P5), so the
+/// settings window marks the choice "later version".
+pub const STRICT_PALM_READY: bool = false;
+
+/// Whether binding `key` (a [`Bindings`] field name) can fire for at least one app: `global` is
+/// effective, or an app rule that can match and does not `disable_all` overrides it with an
+/// effective action. A shadowed rule never matches and a disabled app fires nothing, so neither
+/// counts. The system plan (what is taken from Windows) and the engine configuration (what is
+/// recognized) both use this, so they cannot disagree.
+pub fn binding_in_use(s: &Settings, key: &str, global: &crate::Action) -> bool {
+    global.is_effective()
+        || reachable_app_rules(&s.app_rules)
+            .filter(|r| !r.disable_all)
+            .any(|r| r.bindings.get(key).is_some_and(crate::Action::is_effective))
+}
+
+/// Whether MacPadify uses the three-finger tap: Look up when it is on that tap and has an
+/// effective action, otherwise (and in apps where Look up has none) `tap_three`.
+pub fn uses_tap_three(s: &Settings) -> bool {
+    (s.point_click.look_up == LookUp::ThreeFingerTap
+        && binding_in_use(s, "look_up", &s.bindings.look_up))
+        || binding_in_use(s, "tap_three", &s.bindings.tap_three)
+}
+
+/// Whether MacPadify uses the four-finger tap.
+pub fn uses_tap_four(s: &Settings) -> bool {
+    binding_in_use(s, "tap_four", &s.bindings.tap_four)
+}
+
+/// Windows' `cursorSpeed` (1‥20) for a tracking speed of 0‥1. The scale is `speed × 20`, so the
+/// midpoint is Windows' default of 10; the lowest position is 1, because 0 is outside the
+/// documented range of `TOUCHPAD_PARAMETERS_V1`.
+pub fn cursor_speed(tracking_speed: f32) -> u32 {
+    ((tracking_speed * 20.0).round() as u32).clamp(1, 20)
+}
+
 impl SystemPlan {
+    /// The plan without the keys that take three- and four-finger gestures from Windows. Used
+    /// until a touchpad can actually be read: until then MacPadify has nothing to replace them.
+    pub fn without_gesture_ownership(mut self) -> SystemPlan {
+        use SystemTouchpadKey as K;
+        self.0.retain(|k, _| {
+            !matches!(
+                k,
+                K::ThreeFingerSlideEnabled
+                    | K::ThreeFingerTapEnabled
+                    | K::FourFingerSlideEnabled
+                    | K::FourFingerTapEnabled
+            )
+        });
+        self
+    }
+
     /// Build the plan for `s`. When `general.enabled` is false or
     /// `manage_windows_gestures` is false, only the plain mirrored settings (tap, speed …) are
     /// planned and ownership-driven keys (3/4-finger slide/tap) are omitted so originals stay.
@@ -165,7 +221,7 @@ fn plan_with(s: &Settings, scroll_ready: bool, pinch_ready: bool) -> SystemPlan 
     // VERIFY on hardware: Windows' default ("down motion scrolls up") already matches macOS
     // natural scrolling, so natural = not reversed.
     m.insert(K::ScrollDirectionReversed, on(!z.natural_scrolling));
-    m.insert(K::CursorSpeed, (p.tracking_speed * 20.0).round() as u32);
+    m.insert(K::CursorSpeed, cursor_speed(p.tracking_speed));
     m.insert(
         K::AllowActiveWhenMousePresent,
         on(!p.ignore_when_mouse_present),
@@ -188,20 +244,10 @@ fn plan_with(s: &Settings, scroll_ready: bool, pinch_ready: bool) -> SystemPlan 
     if s.general.manage_windows_gestures {
         let g = &s.gestures;
         let b = &s.bindings;
-        // Windows gestures are global, so a binding claims its finger count if it is set
-        // globally or in an app rule that can match and does not `disable_all`. A shadowed
-        // rule never matches and a disabled app fires nothing, so neither claims anything.
-        // Per-app overrides cannot give a gesture back to Windows: see SETTINGS_SPEC §7.
-        let live_rules: Vec<&AppRule> = reachable_app_rules(&s.app_rules)
-            .filter(|r| !r.disable_all)
-            .collect();
-        let none = crate::Action::None;
-        let used = |key: &str, global: &crate::Action| {
-            *global != none
-                || live_rules
-                    .iter()
-                    .any(|r| r.bindings.get(key).is_some_and(|a| *a != none))
-        };
+        // Windows gestures are global, so a binding claims its finger count when any app can
+        // fire it ([`binding_in_use`]). Per-app overrides cannot give a gesture back to
+        // Windows: see SETTINGS_SPEC §7.
+        let used = |key: &str, global: &crate::Action| binding_in_use(s, key, global);
         let choices = [g.swipe_between_desktops, g.mission_control, g.app_expose];
         let owns_three_motion = s.dragging.style == DragStyle::ThreeFinger
             || choices.contains(&FingerChoice::Three)
@@ -218,14 +264,12 @@ fn plan_with(s: &Settings, scroll_ready: bool, pinch_ready: bool) -> SystemPlan 
             || used("swipe_down_four", &b.swipe_down_four)
             || used("swipe_left_four", &b.swipe_left_four)
             || used("swipe_right_four", &b.swipe_right_four);
-        let owns_three_tap = p.look_up == LookUp::ThreeFingerTap || used("tap_three", &b.tap_three);
-        let owns_four_tap = used("tap_four", &b.tap_four);
         // 0 = Windows does nothing for that gesture; ownership-free keys stay untouched.
         for (owned, key) in [
             (owns_three_motion, K::ThreeFingerSlideEnabled),
-            (owns_three_tap, K::ThreeFingerTapEnabled),
+            (uses_tap_three(s), K::ThreeFingerTapEnabled),
             (owns_four_motion, K::FourFingerSlideEnabled),
-            (owns_four_tap, K::FourFingerTapEnabled),
+            (uses_tap_four(s), K::FourFingerTapEnabled),
         ] {
             if owned {
                 m.insert(key, 0);
@@ -244,15 +288,73 @@ mod tests {
         let plan = SystemPlan::from_settings(&Settings::default());
         for key in [
             SystemTouchpadKey::ThreeFingerSlideEnabled,
-            SystemTouchpadKey::ThreeFingerTapEnabled,
             SystemTouchpadKey::FourFingerSlideEnabled,
         ] {
             assert_eq!(plan.0.get(&key), Some(&0), "{key:?}");
         }
+        // Look up has no Windows equivalent yet, so its tap stays with Windows (MP-12).
+        assert_eq!(plan.0.get(&SystemTouchpadKey::ThreeFingerTapEnabled), None);
         assert_eq!(plan.0.get(&SystemTouchpadKey::FourFingerTapEnabled), None);
         assert_eq!(plan.0.get(&SystemTouchpadKey::TapAndDragEnabled), Some(&0));
         assert_eq!(plan.0.get(&SystemTouchpadKey::PanEnabled), Some(&1));
         assert_eq!(plan.0.get(&SystemTouchpadKey::CursorSpeed), Some(&10));
+    }
+
+    /// MP-12: the three-finger tap is claimed only when something will happen: a custom Look up
+    /// action, or a `tap_three` action behind an unavailable Look up.
+    #[test]
+    fn the_three_finger_tap_is_claimed_only_for_an_effective_action() {
+        let claimed = |s: &Settings| {
+            SystemPlan::from_settings(s)
+                .0
+                .contains_key(&SystemTouchpadKey::ThreeFingerTapEnabled)
+        };
+        assert!(!claimed(&Settings::default()));
+        let mut custom = Settings::default();
+        custom.bindings.look_up = keys();
+        assert!(claimed(&custom));
+        custom.point_click.look_up = LookUp::Off;
+        assert!(!claimed(&custom), "look_up is not on the tap");
+        let mut fallback = Settings::default();
+        fallback.bindings.tap_three = keys();
+        assert!(claimed(&fallback));
+    }
+
+    /// MP-13: Windows documents 1 through 20.
+    #[test]
+    fn cursor_speed_stays_in_the_documented_range() {
+        for (speed, want) in [(0.0, 1), (0.01, 1), (0.025, 1), (0.5, 10), (1.0, 20)] {
+            assert_eq!(cursor_speed(speed), want, "{speed}");
+        }
+        let mut last = 0;
+        for i in 0..=1000 {
+            let v = cursor_speed(i as f32 / 1000.0);
+            assert!((1..=20).contains(&v) && v >= last);
+            last = v;
+        }
+    }
+
+    /// MP-30: until drag lock works, both double-tap choices ask Windows for the same thing. When
+    /// it does, this fails until `DRAG_LOCK_READY` (and with it the label) is changed too.
+    #[test]
+    fn drag_lock_differs_from_double_tap_only_once_it_is_ready() {
+        let plan = |style| {
+            let mut s = Settings::default();
+            s.dragging.style = style;
+            SystemPlan::from_settings(&s)
+        };
+        let differs = plan(DragStyle::DoubleTap) != plan(DragStyle::DoubleTapLock);
+        assert_eq!(differs, DRAG_LOCK_READY);
+        assert_ne!(plan(DragStyle::DoubleTap), plan(DragStyle::Off));
+    }
+
+    #[test]
+    fn a_plan_can_leave_the_gestures_with_windows() {
+        let plan = SystemPlan::from_settings(&Settings::default()).without_gesture_ownership();
+        assert!(!plan
+            .0
+            .contains_key(&SystemTouchpadKey::ThreeFingerSlideEnabled));
+        assert!(plan.0.contains_key(&SystemTouchpadKey::TapEnabled));
     }
 
     #[test]

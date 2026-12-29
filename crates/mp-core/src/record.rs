@@ -66,6 +66,12 @@ pub enum RecordError {
     /// A report or header could not be serialized.
     #[error("encode failed: {0}")]
     Encode(serde_json::Error),
+    /// The header line would be longer than the reader accepts.
+    #[error("the header is {bytes} bytes long, more than the {MAX_LINE_BYTES} a recording allows: shorten the note")]
+    HeaderTooLong {
+        /// Its encoded length, line ending included.
+        bytes: usize,
+    },
     /// The input has no non-blank line, so there is no header.
     #[error("empty recording: no header line")]
     Empty,
@@ -115,18 +121,31 @@ pub fn utc_civil(secs: u64) -> (u64, u64, u64, u64, u64, u64) {
     (y, m, d, rem / 3600, rem % 3600 / 60, rem % 60)
 }
 
-/// Writes the header line. Call once, before any report.
+/// The header line, line ending included. Fails with [`RecordError::HeaderTooLong`] when
+/// [`RecordReader`] would refuse it (a long note, counted as encoded UTF-8 with its escapes).
+/// Encode it before creating the file, so a bad note leaves no file behind.
+pub fn encode_header(header: &RecordHeader) -> Result<Vec<u8>, RecordError> {
+    let mut line = serde_json::to_vec(header).map_err(RecordError::Encode)?;
+    line.push(b'\n');
+    if line.len() > MAX_LINE_BYTES {
+        return Err(RecordError::HeaderTooLong { bytes: line.len() });
+    }
+    Ok(line)
+}
+
+/// Writes the header line. Call once, before any report. Nothing is written when the header is
+/// too long (see [`encode_header`]).
 ///
 /// Neither writer flushes `w`: wrap a file in a `BufWriter` for speed and flush it when the
 /// recording ends. An unflushed tail is lost on a crash, and the reader then reports it as a
 /// truncated line.
 pub fn write_header(w: &mut impl Write, header: &RecordHeader) -> Result<(), RecordError> {
-    serde_json::to_writer(&mut *w, header).map_err(RecordError::Encode)?;
-    w.write_all(b"\n")?;
+    w.write_all(&encode_header(header)?)?;
     Ok(())
 }
 
-/// Writes one report line. Does not flush; see [`write_header`].
+/// Writes one report line. A report holds at most `MAX_CONTACTS` contacts, far below
+/// [`MAX_LINE_BYTES`]. Does not flush; see [`write_header`].
 pub fn write_report(w: &mut impl Write, report: &RawReport) -> Result<(), RecordError> {
     serde_json::to_writer(&mut *w, report).map_err(RecordError::Encode)?;
     w.write_all(b"\n")?;
@@ -305,6 +324,34 @@ mod tests {
             device: DeviceInfo::mock(),
             created: "now".into(),
             note: String::new(),
+        }
+    }
+
+    /// MP-28: every accepted header opens again; one byte more is refused with nothing written.
+    #[test]
+    fn headers_are_accepted_exactly_up_to_the_readers_line_limit() {
+        for unit in ["x", "\"", "é", "\n", "\u{1}"] {
+            let mut h = header();
+            let base = encode_header(&h).unwrap().len();
+            h.note = unit.into();
+            let per = encode_header(&h).unwrap().len() - base;
+            h.note = unit.repeat((MAX_LINE_BYTES - base) / per);
+            let used = encode_header(&h).unwrap().len();
+            h.note.push_str(&"x".repeat(MAX_LINE_BYTES - used));
+
+            let mut out = Vec::new();
+            write_header(&mut out, &h).unwrap();
+            assert_eq!(out.len(), MAX_LINE_BYTES, "{unit:?}");
+            let opened = RecordReader::new(Cursor::new(out)).unwrap();
+            assert_eq!(*opened.header(), h);
+
+            h.note.push('x');
+            let mut out = Vec::new();
+            assert!(matches!(
+                write_header(&mut out, &h),
+                Err(RecordError::HeaderTooLong { bytes }) if bytes == MAX_LINE_BYTES + 1
+            ));
+            assert!(out.is_empty());
         }
     }
 

@@ -29,6 +29,11 @@ pub enum Incoming {
     Message(AgentToUi),
 }
 
+/// A message for the agent and the connection it was meant for. The window stamps it with the
+/// connection it knows; the writer sends it only on that one. So a message made from an old
+/// connection's state never reaches a new one, however long it takes to get here.
+pub type Outgoing = (u64, UiToAgent);
+
 /// Returns the outgoing sender and the link. The link holds the number of the open connection, or
 /// [`NO_LINK`]. The IPC thread changes it the moment the agent connection opens or drops, before
 /// the window hears about it, so the window can refuse an edit that would go to a connection it
@@ -36,8 +41,8 @@ pub enum Incoming {
 /// itself (main.rs uses `slint::invoke_from_event_loop`).
 pub fn start(
     on_incoming: impl Fn(Incoming) + Send + 'static,
-) -> (Sender<UiToAgent>, Arc<AtomicU64>) {
-    let (tx, rx) = unbounded::<UiToAgent>();
+) -> (Sender<Outgoing>, Arc<AtomicU64>) {
+    let (tx, rx) = unbounded::<Outgoing>();
     let link = Arc::new(AtomicU64::new(NO_LINK));
     let thread_link = link.clone();
     std::thread::Builder::new()
@@ -70,12 +75,12 @@ pub fn start(
 /// are never replayed, and the window hears `Connected` only after that. The link is cleared
 /// before `Disconnected`, so no edit is sent into a dead session once the window knows.
 fn connection<S>(
-    rx: &Receiver<UiToAgent>,
+    rx: &Receiver<Outgoing>,
     link: &AtomicU64,
     id: u64,
     stream: S,
     on_incoming: &dyn Fn(Incoming),
-    session: impl FnOnce(S, &Receiver<UiToAgent>, &AtomicU64, &dyn Fn(Incoming)),
+    session: impl FnOnce(S, &Receiver<Outgoing>, &AtomicU64, &dyn Fn(Incoming)),
 ) {
     discard_queued(rx);
     link.store(id, Ordering::SeqCst);
@@ -92,9 +97,19 @@ fn discard_queued<T>(rx: &Receiver<T>) -> usize {
     rx.try_iter().count()
 }
 
+/// Writes `msg` when it was meant for connection `id`; anything else is dropped. Returns whether
+/// the connection still works.
+fn send_on(id: u64, (meant_for, msg): Outgoing, writer: &mut impl std::io::Write) -> bool {
+    if meant_for != id {
+        log::warn!("a message for an earlier agent connection was dropped");
+        return true;
+    }
+    write_message(writer, &msg).is_ok()
+}
+
 fn session(
     stream: Box<dyn Stream>,
-    rx: &Receiver<UiToAgent>,
+    rx: &Receiver<Outgoing>,
     link: &AtomicU64,
     on_incoming: &dyn Fn(Incoming),
 ) {
@@ -133,12 +148,13 @@ fn session(
     // Writer: drain outgoing messages until the reader below sees the connection close. A failed
     // write shuts the stream down, so the reader ends too.
     let rx = rx.clone();
+    let id = link.load(Ordering::SeqCst);
     let (stop_tx, stop_rx) = unbounded::<()>();
     let writer_thread = std::thread::spawn(move || {
         loop {
             crossbeam_channel::select! {
                 recv(rx) -> msg => match msg {
-                    Ok(msg) => if write_message(&mut writer, &msg).is_err() { break },
+                    Ok(msg) => if !send_on(id, msg, &mut writer) { break },
                     Err(_) => break,
                 },
                 recv(stop_rx) -> _ => break,
@@ -197,14 +213,30 @@ mod tests {
         assert!(rx.try_recv().is_err());
     }
 
+    /// MP-22: an edit that was checked against connection 7 but queued only after connection 8 had
+    /// opened and drained the queue. It must not be written; an edit made on 8 must.
+    #[test]
+    fn an_edit_for_an_earlier_connection_is_never_written() {
+        let edit = |seq| UiToAgent::SetSettings {
+            settings: Box::default(),
+            seq: Some(seq),
+        };
+        let mut wire = Vec::new();
+        assert!(send_on(8, (7, edit(1)), &mut wire));
+        assert!(wire.is_empty(), "zero bytes reach the new session");
+        assert!(send_on(8, (8, edit(2)), &mut wire));
+        let sent = mp_ipc::read_message::<UiToAgent>(&mut wire.as_slice()).unwrap();
+        assert_eq!(sent, Some(edit(2)));
+    }
+
     #[test]
     fn a_connection_drops_edits_queued_before_it_and_reports_in_order() {
         use std::cell::RefCell;
 
-        let (tx, rx) = unbounded::<UiToAgent>();
+        let (tx, rx) = unbounded::<Outgoing>();
         let link = AtomicU64::new(NO_LINK);
         // Queued while the agent was away: must not be replayed on this connection.
-        tx.send(UiToAgent::SetPaused { paused: true }).unwrap();
+        tx.send((6, UiToAgent::SetPaused { paused: true })).unwrap();
         let events = RefCell::new(Vec::new());
         connection(
             &rx,

@@ -6,7 +6,7 @@ use mp_config::{
     Action, AppRule, DeviceOverrides, DragStyle, FingerChoice, MouseButton, MouseClickKind,
     PageSwipe, Settings,
 };
-use mp_core::{Button, CommandBatch, Direction, Micros, OutputCommand, Vec2};
+use mp_core::{Button, CommandBatch, Direction, LaunchCommand, Micros, OutputCommand, Vec2};
 use mp_engine::{GestureEvent, GestureKind, Phase, RotateDir};
 
 use crate::keys;
@@ -104,10 +104,19 @@ impl ActionMapper {
             | GestureKind::Scroll { .. }
             | GestureKind::Pinch { .. } => self.map_continuous(ev, ctx),
             _ => {
-                let Some(key) = binding_key(&ev.kind, &self.settings) else {
+                let Some(mut key) = binding_key(&ev.kind, &self.settings) else {
                     return Mapped::default();
                 };
-                let action = resolve_action(key, &self.settings, ctx);
+                let mut action = resolve_action(key, &self.settings, ctx);
+                // Look up owns the three-finger tap, but not when it has nothing to run here:
+                // then the tap's own binding applies (SETTINGS_SPEC.md §6).
+                if key == "look_up"
+                    && matches!(ev.kind, GestureKind::Tap { .. })
+                    && !action.is_effective()
+                {
+                    key = "tap_three";
+                    action = resolve_action(key, &self.settings, ctx);
+                }
                 let system_level =
                     matches!(action, Action::System { name } if name.is_system_level());
                 if ctx.sandbox && system_level {
@@ -506,10 +515,10 @@ pub fn action_commands(action: &Action) -> CommandBatch {
             }
             out
         }
-        Action::Launch { path, args } => one(OutputCommand::Launch {
+        Action::Launch { path, args } => one(OutputCommand::Launch(Box::new(LaunchCommand {
             path: path.clone(),
             args: args.clone(),
-        }),
+        }))),
     }
 }
 
@@ -582,6 +591,25 @@ mod tests {
 
     fn button(b: Button, down: bool) -> OutputCommand {
         OutputCommand::Button { button: b, down }
+    }
+
+    /// MP-12: an unavailable Look up falls back to `tap_three`; a custom one keeps the tap.
+    #[test]
+    fn a_three_finger_tap_runs_look_up_or_falls_back_to_tap_three() {
+        let tap = discrete(GestureKind::Tap { fingers: 3 });
+        let copy = Action::system(mp_config::SystemAction::Copy);
+        let paste = Action::system(mp_config::SystemAction::Paste);
+        let mut s = Settings::default();
+        s.bindings.tap_three = copy.clone();
+        let mapped = ActionMapper::new(Arc::new(s.clone())).map(&tap, &ctx_dpi(96.0));
+        assert_eq!(mapped.binding_key, Some("tap_three"));
+        assert_eq!(mapped.action, Some(copy));
+        assert!(!mapped.commands.is_empty());
+
+        s.bindings.look_up = paste.clone();
+        let mapped = ActionMapper::new(Arc::new(s)).map(&tap, &ctx_dpi(96.0));
+        assert_eq!(mapped.binding_key, Some("look_up"));
+        assert_eq!(mapped.action, Some(paste));
     }
 
     #[test]

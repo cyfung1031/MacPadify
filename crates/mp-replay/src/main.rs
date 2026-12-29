@@ -2,71 +2,47 @@
 //!
 //! ```text
 //! macpadify-replay info   <file.mprec>                      header + report statistics
-//! macpadify-replay run    <file.mprec> [--settings s.toml]  print GestureEvents and OutputCommands
+//! macpadify-replay run    <file.mprec> [--settings s.toml] [--mode agent|raw] [--dpi n] [--app x.exe]
+//!                                                           print GestureEvents and OutputCommands
 //! macpadify-replay record <file.mprec> [--note text] [--seconds n]
 //!                                                           (Windows) capture raw reports
 //! ```
+//!
+//! The command line is parsed in `cli`; the settings file is only read, never rewritten.
 
 use std::path::Path;
-use std::sync::Arc;
 
-use mp_actions::{ActionMapper, MapContext};
 use mp_config::Settings;
 use mp_core::record::RecordReader;
+use mp_replay::cli::{self, Command};
+use mp_replay::{replay_commands, Mode, Options};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let result = match args.first().map(String::as_str) {
-        Some("info") => args
-            .get(1)
-            .ok_or("missing file".to_string())
-            .and_then(|f| info(Path::new(f))),
-        Some("run") => args
-            .get(1)
-            .ok_or("missing file".to_string())
-            .and_then(|f| run(Path::new(f), settings_arg(&args))),
-        Some("record") => args.get(1).ok_or("missing file".to_string()).and_then(|f| {
-            let seconds = record_seconds(&args)?;
-            record::record(Path::new(f), option(&args, "--note").unwrap_or(""), seconds)
-        }),
-        _ => Err(
-            "usage: macpadify-replay info|run <file.mprec> [--settings s.toml]\n       \
-                  macpadify-replay record <file.mprec> [--note text] [--seconds n]"
-                .into(),
-        ),
+    let result = match cli::parse(&args) {
+        Err(e) => {
+            eprintln!("{e}\n\n{}", cli::USAGE);
+            std::process::exit(2);
+        }
+        Ok(Command::Help) => {
+            println!("{}", cli::USAGE);
+            Ok(())
+        }
+        Ok(Command::Info(file)) => info(&file),
+        Ok(Command::Run {
+            file,
+            settings,
+            options,
+        }) => run(&file, settings.as_deref(), &options),
+        Ok(Command::Record {
+            file,
+            note,
+            seconds,
+        }) => record::record(&file, &note, seconds),
     };
     if let Err(e) = result {
         eprintln!("{e}");
         std::process::exit(1);
-    }
-}
-
-fn settings_arg(args: &[String]) -> Option<&str> {
-    option(args, "--settings")
-}
-
-/// The value after `name`, if given.
-fn option<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
-    args.iter()
-        .position(|a| a == name)
-        .and_then(|i| args.get(i + 1))
-        .map(String::as_str)
-}
-
-/// Default and longest recording, in seconds.
-const RECORD_DEFAULT_SECONDS: u64 = 20;
-const RECORD_MAX_SECONDS: u64 = 300;
-
-/// `--seconds n`: 1‥300, default 20.
-fn record_seconds(args: &[String]) -> Result<u64, String> {
-    match option(args, "--seconds") {
-        None => Ok(RECORD_DEFAULT_SECONDS),
-        Some(v) => match v.parse::<u64>() {
-            Ok(n) if (1..=RECORD_MAX_SECONDS).contains(&n) => Ok(n),
-            _ => Err(format!(
-                "--seconds takes 1 to {RECORD_MAX_SECONDS}, not {v:?}"
-            )),
-        },
     }
 }
 
@@ -85,56 +61,62 @@ mod record {
         use std::io::Write;
         use std::time::{Duration, Instant};
 
-        use mp_core::record::{write_header, write_report, RecordHeader, FORMAT_VERSION};
+        use mp_core::record::{encode_header, RecordHeader, FORMAT_VERSION};
         use mp_platform::{InputEvent, InputSource};
+        use mp_replay::capture::{capture, Source};
 
-        let (tx, rx) = crossbeam_channel::bounded(4096);
-        let handle = Box::new(mp_platform::windows::rawinput::RawInputSource::new())
-            .start(tx)
-            .map_err(|e| e.to_string())?;
+        let (tx, events) = crossbeam_channel::bounded(4096);
+        // Every return below drops `source`, which lets go of the queue before it stops the
+        // input thread.
+        let source = Source {
+            handle: Box::new(mp_platform::windows::rawinput::RawInputSource::new())
+                .start(tx)
+                .map_err(|e| e.to_string())?,
+            events,
+        };
         let wait_device = Instant::now() + Duration::from_secs(5);
         let device = loop {
-            let left = wait_device.saturating_duration_since(Instant::now());
-            match rx.recv_timeout(left) {
+            match source.events.recv_deadline(wait_device) {
                 Ok(InputEvent::DeviceAdded(d)) => break d,
-                Ok(_) => continue,
-                Err(_) => return Err("no Precision Touchpad found".into()),
+                Ok(_) if Instant::now() < wait_device => continue,
+                _ => return Err("no Precision Touchpad found".into()),
             }
         };
-        let file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(path)
-            .map_err(|e| format!("{}: {e}", path.display()))?;
-        let mut out = std::io::BufWriter::new(file);
         let created = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
-        let header = RecordHeader {
+        // Encoded before the file exists: a note that is too long leaves nothing behind.
+        let header = encode_header(&RecordHeader {
             mprec: FORMAT_VERSION,
             device: device.clone(),
             created: mp_core::record::utc_timestamp(created),
             note: note.to_owned(),
-        };
-        write_header(&mut out, &header).map_err(|e| e.to_string())?;
+        })
+        .map_err(|e| e.to_string())?;
+        let shown = path.display();
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .map_err(|e| format!("{shown}: {e}"))?;
+        let mut out = std::io::BufWriter::new(file);
         println!(
             "recording {} for {seconds} s: do the gesture now",
             device.display_name
         );
         let end = Instant::now() + Duration::from_secs(seconds);
-        let mut n = 0u64;
-        while let Ok(ev) = rx.recv_timeout(end.saturating_duration_since(Instant::now())) {
-            if let InputEvent::Report(r) = ev {
-                if r.device == device.id {
-                    write_report(&mut out, &r).map_err(|e| e.to_string())?;
-                    n += 1;
-                }
-            }
+        let got = out
+            .write_all(&header)
+            .map_err(|e| e.to_string())
+            .and_then(|()| capture(&source.events, device.id, end, &mut out))
+            .map_err(|e| format!("{shown}: {e}; the recording is incomplete"))?;
+        if got.cut_short {
+            return Err(format!(
+                "{shown}: the touchpad went away after {} reports; the recording is incomplete",
+                got.reports
+            ));
         }
-        drop(handle);
-        out.flush()
-            .map_err(|e| format!("{}: {e}", path.display()))?;
-        println!("saved {n} reports to {}", path.display());
+        println!("saved {} reports to {shown}", got.reports);
         Ok(())
     }
 }
@@ -181,24 +163,35 @@ fn info(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Replays the recording offline and prints each gesture event with the commands it maps to.
-fn run(path: &Path, settings: Option<&str>) -> Result<(), String> {
+/// Replays the recording offline and prints each gesture event with the commands it maps to,
+/// after a line with everything that was assumed.
+fn run(path: &Path, settings: Option<&Path>, options: &Options) -> Result<(), String> {
     let reader = open(path)?;
     let device = reader.header().device.clone();
-    let settings: Settings = match settings {
-        Some(p) => {
-            mp_config::disk::from_str(&std::fs::read_to_string(p).map_err(|e| e.to_string())?)?
-        }
-        None => Settings::default(),
+    let (settings, warnings) = match settings {
+        Some(p) => mp_config::read_settings(p)?,
+        None => (Settings::default(), Vec::new()),
     };
-    let events = mp_replay::replay(device, &settings, reader)?;
-    let mut mapper = ActionMapper::new(Arc::new(settings));
-    let ctx = MapContext {
-        dpi: 96.0,
-        ..Default::default()
-    };
-    for ev in &events {
-        let mapped = mapper.map(ev, &ctx);
+    for w in &warnings {
+        println!("# settings: {} {}", w.key, w.message_id);
+    }
+    let overrides = settings.devices.get(&device.key);
+    println!(
+        "# mode {}, {} DPI, foreground {}, touchpad overrides {}",
+        match options.mode {
+            Mode::Agent => "agent",
+            Mode::Raw => "raw (switched-off gestures are shown)",
+        },
+        options.dpi,
+        options.app.as_deref().unwrap_or("unknown (no app rule)"),
+        if overrides.is_some() { "yes" } else { "none" },
+    );
+    if options.mode == Mode::Agent
+        && !(settings.general.enabled && overrides.is_none_or(|o| o.enabled))
+    {
+        println!("# switched off in the settings: the agent does nothing (see --mode raw)");
+    }
+    for (ev, mapped) in replay_commands(device, settings, options, reader)? {
         println!(
             "{:>8.1} ms  {:?} {:?}  →  {:?}",
             ev.t.as_ms_f32(),
@@ -208,29 +201,4 @@ fn run(path: &Path, settings: Option<&str>) -> Result<(), String> {
         );
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn args(v: &[&str]) -> Vec<String> {
-        v.iter().map(|s| (*s).to_owned()).collect()
-    }
-
-    #[test]
-    fn record_seconds_defaults_and_bounds() {
-        assert_eq!(record_seconds(&args(&["record", "f"])), Ok(20));
-        assert_eq!(
-            record_seconds(&args(&["record", "f", "--seconds", "60"])),
-            Ok(60)
-        );
-        assert!(record_seconds(&args(&["record", "f", "--seconds", "0"])).is_err());
-        assert!(record_seconds(&args(&["record", "f", "--seconds", "301"])).is_err());
-        assert!(record_seconds(&args(&["record", "f", "--seconds", "x"])).is_err());
-        assert_eq!(
-            option(&args(&["record", "f", "--note", "drag"]), "--note"),
-            Some("drag")
-        );
-    }
 }

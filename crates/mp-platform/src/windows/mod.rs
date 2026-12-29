@@ -26,7 +26,7 @@ use crate::Platform;
 pub fn platform() -> Platform {
     Platform {
         input: Box::new(rawinput::RawInputSource::new()),
-        output: Box::new(sendinput::SendInputSink::new()),
+        output: Box::new(sendinput::sink()),
         suppressor: Box::new(hook::MouseHook::new()),
         system_touchpad: Box::new(system_touchpad::WindowsSystemTouchpad::new()),
         autostart: Box::new(autostart::WindowsAutostart::new()),

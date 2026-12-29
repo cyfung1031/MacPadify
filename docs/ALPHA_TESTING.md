@@ -11,7 +11,8 @@ Touchpad. Thank you: what you report decides what the first real release can pro
   pointer and scroll engines come later; their choices in Settings are shown as unavailable.
 - Not recognized yet, and marked "later version" in Settings: Launchpad and Show Desktop
   (thumb pinch), rotate, the three-finger click, force click for look up, and the bottom-left
-  right-click corner. If you pick the bottom-left corner, Windows' two-finger tap still
+  right-click corner, drag lock and strict palm rejection. A three-finger tap stays with Windows
+  until you give **Look up** or **Three-finger tap** an action. If you pick the bottom-left corner, Windows' two-finger tap still
   right-clicks.
 - While it runs, MacPadify turns off the Windows gestures that would clash with it (for example
   Windows' own three-finger swipes) and puts them back when you quit.
@@ -49,6 +50,9 @@ Use a mouse if needed, then in PowerShell in the MacPadify folder:
 - A mouse button that seems stuck: press and release that button on the touchpad or the mouse.
   Then please report it, with the log.
 - Pause gestures from the tray menu, or with **Ctrl+Alt+Shift+T**.
+- Going back to an older build: first run `--restore-windows` with the **newer** `macpadify.exe`, check that
+  `windows-originals.toml` is gone from the data folder, and only then start the older one, which may not read
+  a file the newer one wrote. If restoring fails, keep the file, the log and the newer build, and try again.
 - Removing MacPadify: run `--uninstall`, then delete the folder (and
   `%APPDATA%\MacPadify` if you did not use `MacPadifyData`).
 
@@ -80,7 +84,14 @@ started and after some use.
 - [ ] Focus an elevated window (Task Manager) during a drag, lift your fingers, then click
       elsewhere: no button is stuck.
 - [ ] Sign out and back in with **Launch at login** on: MacPadify starts by itself.
-- [ ] **Work with administrator apps** on: dragging works in Task Manager after a restart.
+- [ ] **Work with administrator apps** on: MacPadify restarts after one prompt, and dragging works in
+      Task Manager. Off again: it does not. Cancel the prompt: the switch goes back.
+- [ ] With two touchpads: click with the second one during a drag on the first; the drag holds. Again, but
+      switch the primary mouse button in Windows' settings during the drag: after the drag no button is stuck.
+- [ ] Move the MacPadify folder and start it there: **Launch at login** still works, from the new place.
+- [ ] With two other entries under MacPadify's name (a `Run` value and a `\MacPadify\Logon` task):
+      General asks about each one separately, and one answer changes only that one.
+- [ ] Unplug the touchpad while recording a gesture: the status line says that it was disconnected.
 
 ## What to report
 

@@ -21,13 +21,15 @@ export component TickSlider inherits HorizontalLayout {
     in property <float> minimum: 0;
     in property <float> maximum: 1;
     in-out property <float> value;
+    /// Off while the gesture this tunes is not recognized yet.
+    in property <bool> ready: true;
     spacing: 8px;
     min-width: 260px;
     Text { text: root.low; font-size: 11px; vertical-alignment: center; accessible-role: none; }
     Slider {
         accessible-label: root.label;
         accessible-description: root.low + " to " + root.high;
-        enabled: Bridge.loaded;
+        enabled: Bridge.loaded && root.ready;
         minimum: root.minimum;
         maximum: root.maximum;
         value <=> root.value;

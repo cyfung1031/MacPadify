@@ -8,7 +8,10 @@
 //! - Keys SPI does not cover, and every key on older Windows (SPI fails there), are registry
 //!   DWORDs. Registry writes are followed by a `WM_SETTINGCHANGE` broadcast and reported by
 //!   `apply` as possibly needing sign-out (**VERIFY** which apply live).
+//! - The caller names the backend of every write. A key read from one is never written to the
+//!   other because SPI came or went in between: that would leave a value nobody restores.
 
+use std::collections::BTreeMap;
 use std::ffi::c_void;
 
 use mp_config::{SystemPlan, SystemTouchpadKey};
@@ -22,7 +25,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use super::registry;
 use super::token::os_error;
-use crate::{Result, SystemCapabilities, SystemTouchpad};
+use crate::{Error, Reading, Result, SystemCapabilities, SystemTouchpad, TouchpadBackend};
 
 /// `SystemParametersInfoW` action that reads `TOUCHPAD_PARAMETERS`.
 pub const SPI_GETTOUCHPADPARAMETERS: u32 = 0x00AE;
@@ -56,7 +59,7 @@ pub struct TouchpadParameters {
     pub settings: u32,
     /// `sensitivityLevel` (enum).
     pub sensitivity_level: i32,
-    /// `cursorSpeed`, 0‥20.
+    /// `cursorSpeed`, 1‥20.
     pub cursor_speed: u32,
     /// `feedbackIntensity`, 0‥100.
     pub feedback_intensity: u32,
@@ -249,44 +252,57 @@ impl SystemTouchpad for WindowsSystemTouchpad {
         })
     }
 
-    fn read(&self, key: SystemTouchpadKey) -> Result<Option<u32>> {
-        if let Some(v) = spi_read().and_then(|p| p.get(key)) {
-            return Ok(Some(v));
-        }
-        registry::read_dword(self.key, Self::registry_value(key))
+    fn read(&self, keys: &[SystemTouchpadKey]) -> Result<BTreeMap<SystemTouchpadKey, Reading>> {
+        let spi = spi_read();
+        keys.iter()
+            .map(|&key| {
+                let reading = match spi.as_ref().and_then(|p| p.get(key)) {
+                    Some(v) => Reading {
+                        backend: TouchpadBackend::Live,
+                        value: Some(v),
+                    },
+                    None => Reading {
+                        backend: TouchpadBackend::Registry,
+                        value: registry::read_dword(self.key, Self::registry_value(key))?,
+                    },
+                };
+                Ok((key, reading))
+            })
+            .collect()
     }
 
-    fn apply(&mut self, plan: &SystemPlan) -> Result<Vec<SystemTouchpadKey>> {
-        let mut spi = spi_read();
-        let mut spi_changed = false;
-        let mut written = Vec::new();
-        for (&key, &value) in &plan.0 {
-            if let Some(p) = spi.as_mut() {
-                if p.set(key, value) {
-                    spi_changed = true;
-                    continue;
+    fn apply(
+        &mut self,
+        backend: TouchpadBackend,
+        plan: &SystemPlan,
+    ) -> Result<Vec<SystemTouchpadKey>> {
+        if plan.0.is_empty() {
+            return Ok(Vec::new());
+        }
+        match backend {
+            TouchpadBackend::Live => {
+                let current = spi_read().ok_or(Error::Os {
+                    api: "SystemParametersInfoW",
+                    detail: "the live touchpad settings are not available right now".into(),
+                })?;
+                let next = live_values(current, plan)?;
+                if next != current {
+                    spi_write(&next)?;
                 }
+                Ok(Vec::new())
             }
-            registry::write_dword(self.key, Self::registry_value(key), value)?;
-            written.push(key);
+            TouchpadBackend::Registry => {
+                for (&key, &value) in &plan.0 {
+                    registry::write_dword(self.key, Self::registry_value(key), value)?;
+                }
+                broadcast_change();
+                Ok(plan.0.keys().copied().collect())
+            }
         }
-        if let (true, Some(p)) = (spi_changed, spi.as_ref()) {
-            spi_write(p)?;
-        }
-        if !written.is_empty() {
-            broadcast_change();
-        }
-        Ok(written)
     }
 
     fn remove(&mut self, keys: &[SystemTouchpadKey]) -> Result<()> {
-        let spi = spi_read().is_some();
         for &key in keys {
-            if spi && spi_field(key).is_some() {
-                // SPI settings always have a value; an original read through SPI is never
-                // "absent", so there is nothing to delete.
-                continue;
-            }
             registry::delete_value(self.key, Self::registry_value(key))?;
         }
         if !keys.is_empty() {
@@ -294,6 +310,21 @@ impl SystemTouchpad for WindowsSystemTouchpad {
         }
         Ok(())
     }
+}
+
+/// `current` with every value of `plan` set, or an error when the plan holds a key SPI does not
+/// cover or a cursor speed outside the documented 1‥20. Nothing is written in that case.
+fn live_values(mut current: TouchpadParameters, plan: &SystemPlan) -> Result<TouchpadParameters> {
+    for (&key, &value) in &plan.0 {
+        let in_range = key != SystemTouchpadKey::CursorSpeed || (1..=20).contains(&value);
+        if !in_range || !current.set(key, value) {
+            return Err(Error::Os {
+                api: "SystemParametersInfoW",
+                detail: format!("{key:?} = {value} is not a live touchpad setting"),
+            });
+        }
+    }
+    Ok(current)
 }
 
 #[cfg(test)]
@@ -328,6 +359,22 @@ mod tests {
         assert_eq!(p.get(K::FourFingerTapEnabled), None);
     }
 
+    /// MP-13: one bad value refuses the whole write.
+    #[test]
+    fn live_values_refuse_what_the_struct_does_not_document() {
+        let plan = |pairs: &[(K, u32)]| SystemPlan(pairs.iter().copied().collect());
+        let now = TouchpadParameters::default();
+        let ok = live_values(now, &plan(&[(K::CursorSpeed, 1), (K::TapEnabled, 1)])).unwrap();
+        assert_eq!((ok.cursor_speed, ok.get(K::TapEnabled)), (1, Some(1)));
+        for bad in [
+            (K::CursorSpeed, 0),
+            (K::CursorSpeed, 21),
+            (K::FourFingerTapEnabled, 0),
+        ] {
+            assert!(live_values(now, &plan(&[(K::TapEnabled, 1), bad])).is_err());
+        }
+    }
+
     #[test]
     fn capability_bits_map_to_capabilities() {
         let p = TouchpadParameters {
@@ -346,13 +393,18 @@ mod tests {
         let mut plan = SystemPlan::default();
         plan.0.insert(K::ThreeFingerSlideEnabled, 0);
         plan.0.insert(K::FourFingerTapEnabled, 1);
-        let written = t.apply(&plan).unwrap();
+        let written = t.apply(TouchpadBackend::Registry, &plan).unwrap();
         assert!(written.contains(&K::ThreeFingerSlideEnabled));
-        assert_eq!(t.read(K::ThreeFingerSlideEnabled).unwrap(), Some(0));
-        assert_eq!(t.read(K::FourFingerTapEnabled).unwrap(), Some(1));
-        t.remove(&[K::ThreeFingerSlideEnabled, K::FourFingerTapEnabled])
-            .unwrap();
-        assert_eq!(t.read(K::ThreeFingerSlideEnabled).unwrap(), None);
+        let keys = [K::ThreeFingerSlideEnabled, K::FourFingerTapEnabled];
+        let registry = |value| Reading {
+            backend: TouchpadBackend::Registry,
+            value,
+        };
+        let read = t.read(&keys).unwrap();
+        assert_eq!(read[&keys[0]], registry(Some(0)));
+        assert_eq!(read[&keys[1]], registry(Some(1)));
+        t.remove(&keys).unwrap();
+        assert_eq!(t.read(&keys).unwrap()[&keys[0]], registry(None));
         // Reading never fails on this machine, SPI or not.
         t.capabilities().unwrap();
     }

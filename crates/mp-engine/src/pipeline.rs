@@ -169,7 +169,9 @@ mod tests {
 
     fn pipeline() -> DevicePipeline {
         let device = DeviceInfo::mock();
-        let cfg = EngineConfig::compile(&Settings::default(), &device);
+        let mut settings = Settings::default();
+        settings.bindings.tap_three = mp_config::Action::system(mp_config::SystemAction::Copy);
+        let cfg = EngineConfig::compile(&settings, &device);
         DevicePipeline::new(device, cfg)
     }
 

@@ -379,7 +379,7 @@ fn track_button(label: &str, held: &mut [bool; BUTTONS], cmd: &OutputCommand) ->
         OutputCommand::Move { .. }
         | OutputCommand::Wheel { .. }
         | OutputCommand::Keys(_)
-        | OutputCommand::Launch { .. } => false,
+        | OutputCommand::Launch(_) => false,
     }
 }
 
