@@ -179,6 +179,8 @@ pub struct App {
     /// A touchpad could be read since the agent started, so taking gestures from Windows makes
     /// sense. Never reset: touchpads re-enumerate on resume, and that must not write settings.
     pad_seen: bool,
+    /// A possible touchpad cannot be read now, also while another one works.
+    pad_unreadable: bool,
     /// The helper that changes the administrator mode was started and may stop this agent until
     /// then.
     admin_switch_until: Option<Instant>,
@@ -361,6 +363,7 @@ impl App {
             health,
             user_paused: false,
             pad_seen: false,
+            pad_unreadable: false,
             admin_switch_until: None,
             devices: Vec::new(),
             status,
@@ -442,9 +445,7 @@ impl App {
             AgentMsg::Tray(cmd) => return self.on_tray(cmd),
             AgentMsg::Devices(devices) => {
                 self.status.touchpad_present = !devices.is_empty();
-                if !devices.is_empty() {
-                    self.status.touchpad_unavailable = false;
-                }
+                self.status.touchpad_unavailable = self.pad_unreadable && devices.is_empty();
                 self.devices = devices.clone();
                 self.broadcast(|_| {
                     Some(AgentToUi::Devices {
@@ -460,6 +461,7 @@ impl App {
                 self.stop_recording_of_a_lost_touchpad();
             }
             AgentMsg::DeviceUnavailable(now) => {
+                self.pad_unreadable = now;
                 let now = now && self.devices.is_empty();
                 if self.status.touchpad_unavailable != now {
                     self.status.touchpad_unavailable = now;
@@ -1454,6 +1456,7 @@ mod tests {
             health: LoadHealth::Good,
             user_paused: false,
             pad_seen: true,
+            pad_unreadable: false,
             admin_switch_until: None,
             devices: Vec::new(),
             status: AgentStatus::default(),
@@ -2042,6 +2045,7 @@ mod tests {
         assert!(!app.status.touchpad_unavailable);
         let calls = state.lock().unwrap().calls.len();
         app.on_msg(AgentMsg::Devices(Vec::new()));
+        assert!(app.status.touchpad_unavailable, "the other one still fails");
         app.on_msg(AgentMsg::Devices(vec![DeviceInfo::mock()]));
         assert_eq!(state.lock().unwrap().calls.len(), calls);
     }
