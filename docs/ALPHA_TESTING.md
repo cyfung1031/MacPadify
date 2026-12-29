@@ -56,7 +56,9 @@ Run them as the user who uses MacPadify, not with another account's password.
   `windows-originals.toml` is gone from the data folder, and only then start the older one, which may not read
   a file the newer one wrote. If restoring fails, keep the file, the log and the newer build, and try again.
 - Removing MacPadify: run `--uninstall`, then delete the folder (and
-  `%APPDATA%\MacPadify` if you did not use `MacPadifyData`).
+  `%APPDATA%\MacPadify` if you did not use `MacPadifyData`). If other Windows accounts use the same folder,
+  run `--uninstall` in each of them first: `MacPadifyData` may hold the only copy of another account's
+  original touchpad settings. Do not delete it while `windows-originals.toml` is there.
 
 ## What to test
 

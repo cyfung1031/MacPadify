@@ -112,14 +112,7 @@ impl Originals {
         let path = paths.windows_originals();
         let quarantine = path.with_file_name(QUARANTINE_FILE);
         let (originals, blocked) = if quarantine.exists() {
-            (
-                BTreeMap::new(),
-                Some(format!(
-                    "{} is in place, so no Windows touchpad setting is changed: check the \
-                     Windows touchpad settings by hand, then delete that file",
-                    quarantine.display()
-                )),
-            )
+            (BTreeMap::new(), Some(quarantined(&quarantine)))
         } else {
             match std::fs::read_to_string(&path) {
                 Ok(text) => match parse(&text) {
@@ -223,6 +216,10 @@ impl Originals {
                 next.insert(key, original);
             }
             self.store(next)?;
+        } else if !plan.0.is_empty() && !self.path.exists() {
+            // Someone deleted the file. Without it a crash would lose the way back.
+            log::warn!("{} is gone; writing it again", self.path.display());
+            self.store(self.originals.clone())?;
         }
         if restore_removed {
             let leaving: Vec<SystemTouchpadKey> = self
@@ -347,9 +344,15 @@ impl Originals {
                 self.path.display()
             )
         };
+        // Another process found the file damaged and moved it.
+        let quarantine = self.path.with_file_name(QUARANTINE_FILE);
+        if quarantine.exists() {
+            return Ok(Some(quarantined(&quarantine)));
+        }
         let text = match std::fs::read_to_string(&self.path) {
             Ok(text) => text,
-            // This account's own values are still right when someone deleted the file. Values of
+            // This account's own values are still right when someone deleted the file, and
+            // `apply_plan` writes it again before it changes anything. Values of
             // unknown origin may have been another account's, which has restored them.
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 let lost = !self.originals.is_empty() && self.owner != self.me;
@@ -452,6 +455,15 @@ fn os_error(api: &'static str, detail: impl std::fmt::Display) -> Error {
         api,
         detail: detail.to_string(),
     }
+}
+
+/// Why nothing changes while the moved file at `quarantine` is there.
+fn quarantined(quarantine: &Path) -> String {
+    format!(
+        "{} is in place, so no Windows touchpad setting is changed: check the Windows touchpad \
+         settings by hand, then delete that file",
+        quarantine.display()
+    )
 }
 
 /// Why the file at `path` is left alone by any account but its own.
@@ -755,6 +767,59 @@ mod tests {
         alice.restore(&mut alices).unwrap();
         assert!(bob.restore(&mut bobs).is_err());
         assert_eq!(value(&bob_state, K::TapEnabled), Some(7));
+    }
+
+    /// Someone deletes the file while the agent runs. It is back before the next change of a key it
+    /// already recorded, and when it cannot be written nothing changes. Restoring needs no file.
+    #[test]
+    fn a_deleted_file_is_written_again_before_the_next_change() {
+        let paths = scratch_paths("deleted");
+        let file = paths.windows_originals();
+        let (inner, state) = touchpad(&[(K::TapEnabled, 0)]);
+        let mut mock = CheckingTouchpad {
+            inner,
+            file: file.clone(),
+            on_disk_before_write: Vec::new(),
+        };
+        let mut originals = Originals::load_as(&paths, sid(ALICE));
+        let to = |v| plan(&[(K::TapEnabled, v)]);
+        originals.apply_plan(&mut mock, &to(1), true).unwrap();
+        let saved = std::fs::read_to_string(&file).unwrap();
+
+        std::fs::remove_file(&file).unwrap();
+        originals.apply_plan(&mut mock, &to(2), true).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), saved);
+        let expected = Journal::from([(K::TapEnabled, Original::Registry(0))]);
+        assert_eq!(mock.on_disk_before_write.last(), Some(&Some(expected)));
+
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap(); // It can be neither read nor written.
+        assert!(originals.apply_plan(&mut mock, &to(3), true).is_err());
+        assert_eq!(value(&state, K::TapEnabled), Some(2));
+
+        std::fs::remove_dir(&file).unwrap();
+        originals.restore(&mut mock).unwrap();
+        assert_eq!(value(&state, K::TapEnabled), Some(0));
+        assert!(!file.exists());
+    }
+
+    /// Another process moved the damaged file aside after this one had started.
+    #[test]
+    fn a_quarantine_that_appears_later_stops_every_change() {
+        let paths = scratch_paths("late-quarantine");
+        let (mut mock, state) = touchpad(&[(K::TapEnabled, 0)]);
+        let mut originals = Originals::load_as(&paths, sid(ALICE));
+        let on = plan(&[(K::TapEnabled, 1)]);
+        originals.apply_plan(&mut mock, &on, true).unwrap();
+        let moved = paths.root.join(QUARANTINE_FILE);
+        std::fs::rename(paths.windows_originals(), &moved).unwrap();
+
+        let off = plan(&[(K::TapEnabled, 2)]);
+        assert!(originals.apply_plan(&mut mock, &off, true).is_err());
+        assert!(originals.blocked().unwrap().contains(QUARANTINE_FILE));
+        assert_eq!(value(&state, K::TapEnabled), Some(1));
+        assert!(!paths.windows_originals().exists());
+        assert!(moved.exists());
     }
 
     /// A process that is changing the file is waited for, and only for a while. That is a failure to
