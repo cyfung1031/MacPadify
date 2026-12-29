@@ -173,14 +173,15 @@ impl Originals {
     }
 
     /// What to tell the user after a failed restore. Only a failed write keeps the file for a
-    /// retry; a blocked file's reason already says what to do, and the file may have moved.
+    /// retry; a blocked file's reason already says what to do, and the file may have moved. A
+    /// deleted file that could not be written again is not kept either.
     pub fn restore_retry_hint(&self) -> Option<&'static str> {
         match self.blocked {
-            None => Some(
+            None if self.path.exists() => Some(
                 "windows-originals.toml is kept; run macpadify --restore-windows again once the \
                  cause is fixed.",
             ),
-            Some(_) => None,
+            _ => None,
         }
     }
 
@@ -351,9 +352,8 @@ impl Originals {
         }
         let text = match std::fs::read_to_string(&self.path) {
             Ok(text) => text,
-            // This account's own values are still right when someone deleted the file, and
-            // `apply_plan` writes it again before it changes anything. Values of
-            // unknown origin may have been another account's, which has restored them.
+            // This account's own values are still right when someone deleted the file, and it is
+            // written again before anything changes. Values of unknown origin may have been another account's, which has restored them.
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 let lost = !self.originals.is_empty() && self.owner != self.me;
                 return Ok(lost.then(changed));
@@ -371,7 +371,8 @@ impl Originals {
 
     /// Puts back the original of each key, deleting the ones that had no value, and drops what
     /// was put back from the file. One place failing does not stop the other; the first error
-    /// is returned and its keys stay recorded.
+    /// is returned and its keys stay recorded. A deleted file is written again first, because
+    /// what cannot be put back would otherwise be lost when this process ends.
     fn restore_keys(
         &mut self,
         touchpad: &mut dyn SystemTouchpad,
@@ -379,6 +380,13 @@ impl Originals {
     ) -> mp_platform::Result<()> {
         if keys.is_empty() {
             return Ok(());
+        }
+        if !self.path.exists() {
+            log::warn!("{} is gone; writing it again", self.path.display());
+            // Restoring matters more than the file: the values are still in memory.
+            if let Err(e) = self.store(self.originals.clone()) {
+                log::warn!("restoring without the file: {e}");
+            }
         }
         let backends = self.backends(touchpad, keys)?;
         let mut live = SystemPlan::default();
@@ -770,7 +778,7 @@ mod tests {
     }
 
     /// Someone deletes the file while the agent runs. It is back before the next change of a key it
-    /// already recorded, and when it cannot be written nothing changes. Restoring needs no file.
+    /// already recorded, and when it cannot be written nothing changes.
     #[test]
     fn a_deleted_file_is_written_again_before_the_next_change() {
         let paths = scratch_paths("deleted");
@@ -801,6 +809,63 @@ mod tests {
         originals.restore(&mut mock).unwrap();
         assert_eq!(value(&state, K::TapEnabled), Some(0));
         assert!(!file.exists());
+    }
+
+    /// Someone deletes the file, then Windows refuses the restore (quit, or MacPadify turned off).
+    /// The file is back, so the next start can finish the job.
+    #[test]
+    fn a_deleted_file_is_written_again_before_a_restore_that_fails() {
+        type Restore = fn(&mut Originals, &mut dyn SystemTouchpad) -> mp_platform::Result<()>;
+        let restore: Restore = |o, t| o.restore(t);
+        let turn_off: Restore = |o, t| o.apply_plan(t, &SystemPlan::default(), true);
+        for (name, put_back) in [("quit", restore), ("off", turn_off)] {
+            for failed_read in [false, true] {
+                let paths = scratch_paths(&format!("deleted-{name}-{failed_read}"));
+                let file = paths.windows_originals();
+                let (mut mock, state) = touchpad(&[(K::TapEnabled, 0)]);
+                let mut originals = Originals::load_as(&paths, sid(ALICE));
+                let on = plan(&[(K::TapEnabled, 1)]);
+                originals.apply_plan(&mut mock, &on, true).unwrap();
+                if failed_read {
+                    // An original of unknown origin is read before it is put back.
+                    let unknown = Original::Unknown(0);
+                    originals.originals.insert(K::TapEnabled, unknown);
+                    state.lock().unwrap().fail_reads = 1;
+                } else {
+                    state.lock().unwrap().fail_applies = 1;
+                }
+
+                std::fs::remove_file(&file).unwrap();
+                assert!(put_back(&mut originals, &mut mock).is_err());
+                assert_eq!(value(&state, K::TapEnabled), Some(1));
+                assert!(originals.restore_retry_hint().is_some());
+
+                let mut next_start = Originals::load_as(&paths, sid(ALICE));
+                next_start.restore(&mut mock).unwrap();
+                assert_eq!(value(&state, K::TapEnabled), Some(0));
+                assert!(!file.exists());
+            }
+        }
+    }
+
+    /// The deleted file cannot be written again. The values in memory are still put back.
+    #[test]
+    fn a_restore_goes_ahead_when_the_deleted_file_cannot_be_written() {
+        let paths = scratch_paths("deleted-unwritable");
+        let (mut mock, state) = touchpad(&[(K::TapEnabled, 0)]);
+        let mut originals = Originals::load_as(&paths, sid(ALICE));
+        let on = plan(&[(K::TapEnabled, 1)]);
+        originals.apply_plan(&mut mock, &on, true).unwrap();
+        std::fs::remove_file(paths.windows_originals()).unwrap();
+        // The longest file name there is, so the longer one of its temporary file is refused.
+        originals.path = paths.root.join("x".repeat(255));
+        assert!(atomic_write(&originals.path, b"").is_err());
+
+        state.lock().unwrap().fail_applies = 1;
+        assert!(originals.restore(&mut mock).is_err());
+        assert_eq!(originals.restore_retry_hint(), None);
+        originals.restore(&mut mock).unwrap();
+        assert_eq!(value(&state, K::TapEnabled), Some(0));
     }
 
     /// Another process moved the damaged file aside after this one had started.

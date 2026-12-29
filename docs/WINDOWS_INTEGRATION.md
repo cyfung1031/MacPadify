@@ -103,9 +103,10 @@ their values go to `[unknown]` and are restored to wherever the key lives then.
   keeps none until a restore deletes it, because nobody can tell whose it is.
 - Agents of two accounts can run at once. Every change locks `windows-originals.lock` (it stays, empty) until
   Windows and the file are written, and first reads the file again. If the file was deleted, this account's
-  values are written again before anything changes. When it is not the one this process
-  knows, or a damaged one was moved aside since, nothing changes until MacPadify is started again, and an open settings window is told. A lock that is
-  held for more than 2 s is a failure that is retried.
+  values are written again before anything changes. If that fails, no new setting is applied, but a restore
+  goes ahead from memory. When the file is not the one this process knows, or a damaged one was moved aside
+  since, nothing changes until MacPadify is started again, and an open settings window is told. A lock that
+  is held for more than 2 s is a failure that is retried.
 - A key is written and restored where its original was read, also when SPI comes or goes in between:
   a registry value MacPadify created is deleted from the registry even if SPI works by then. While
   that place is unavailable the operation fails, the original stays in the file, and it is retried.
