@@ -8,8 +8,8 @@ include breaking changes.
 
 ## [Unreleased]
 
-Windows input, output, the settings window and system integration are not implemented yet. See
-`docs/ROADMAP.md` for the phases.
+All features of the settings window are implemented. Nothing in this release has been verified on touchpad
+hardware yet. See `docs/ROADMAP.md` for the phases.
 
 ### Added
 
@@ -28,6 +28,16 @@ Windows input, output, the settings window and system integration are not implem
 - Synthetic end-to-end tests from raw reports to output commands, boundary tests, and
   deterministic fuzzing of the whole pipeline (#11).
 
+- Every gesture and option of the settings window (P5):
+  - MacPadify's own pointer (macOS-like acceleration, also per touchpad), scrolling with momentum, pinch
+    zoom and two-finger page swipe; Windows' engines stay the default;
+  - rotate, Launchpad and Show Desktop with thumb and three fingers, the three-finger click, force click,
+    the bottom-left right-click corner, drag lock and strict palm rejection;
+  - Look up: a three-finger tap opens a Bing search for the definition of the word under the pointer in the
+    default browser. The word is sent only on that gesture and never logged;
+  - an editor for actions of your own (a shortcut that can be recorded, a mouse click, or a program, file or
+    link), rules per app, and a Try it sheet with a card to drag, text to select and scroll, and a
+    picture to zoom.
 - Three-finger drag: a key press, or pointing with one or two fingers, ends the release delay.
 
 ### Changed
@@ -39,7 +49,11 @@ Windows input, output, the settings window and system integration are not implem
 - Settings load cannot fail. Unreadable or invalid content falls back to defaults (#11).
 - Protocol: the IPC wire shape is kept stable, and unknown app-rule fields are preserved.
 
-- A three-finger tap stays with Windows until Look up or `tap_three` has an action that does something.
+- A three-finger tap is Look up by default. It stays with Windows when neither Look up nor `tap_three` has
+  an action.
+- With smart zoom on, a two-finger tap right-clicks a moment later: MacPadify first waits for a second tap.
+- While paused, and in an app whose gestures are turned off, MacPadify's own pointer, scrolling, pinch and
+  secondary click go on, because Windows' are off.
 - Pause and resume do nothing while MacPadify is off in the settings.
 - `macpadify-replay run` applies per-touchpad settings and prints its assumptions; unknown, repeated or
   incomplete options are errors.
@@ -48,6 +62,16 @@ Windows input, output, the settings window and system integration are not implem
 
 ### Fixed
 
+- Smart zoom no longer opens a right-click menu on its first tap.
+- The touchpad is heard again after its input channel broke off; Windows has its gestures back meanwhile.
+- Quitting at sign-out has one deadline of 4 s, so Windows' touchpad settings are restored in time.
+- Haptic settings are written only for a touchpad that has the hardware.
+- The tray icon comes back after a slow restart of Explorer, and lock/unlock is registered again when
+  Windows refused it at first.
+- Notification Center opens the Action Center (Win+A) on Windows 10.
+- Windows has its three- and four-finger gestures back while every connected touchpad is switched off.
+- A setting that MacPadify cannot take over because its mouse hook is missing stays with Windows, and says so.
+- The first click on "Fine tuning" opens it.
 - Cursor jumps caused by wrong finger positions, swapped contacts and touchpads that multiply
   horizontal motion by 8.
 - Three-finger drags started by a palm during a two-finger scroll, or by a thumb resting on the

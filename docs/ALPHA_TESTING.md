@@ -7,13 +7,11 @@ Touchpad. Thank you: what you report decides what the first real release can pro
 
 - **Three-finger drag** (move windows, select text, drag files) is the feature under test.
 - Three- and four-finger swipes and taps, mapped to Windows actions (desktops, Task View).
-- Windows keeps doing the pointer, two-finger scrolling and pinch zoom. MacPadify's own
-  pointer and scroll engines come later; their choices in Settings are shown as unavailable.
-- Not recognized yet, and marked "later version" in Settings: Launchpad and Show Desktop
-  (thumb pinch), rotate, the three-finger click, force click for look up, and the bottom-left
-  right-click corner, drag lock and strict palm rejection. A three-finger tap stays with Windows
-  until you give **Look up** or **Three-finger tap** an action. If you pick the bottom-left corner, Windows' two-finger tap still
-  right-clicks.
+- Windows keeps doing the pointer, two-finger scrolling and pinch zoom by default. MacPadify's own
+  engines can be chosen under **Fine tuning**.
+- Also in: smart zoom, Look up (a three-finger tap opens a web search for the word under the pointer),
+  Launchpad and Show Desktop (thumb pinch), rotate, the three-finger click, force click, the
+  bottom-left right-click corner, drag lock, strict palm rejection, actions of your own and per app.
 - While it runs, MacPadify turns off the Windows gestures that would clash with it (for example
   Windows' own three-finger swipes) and puts them back when you quit.
 

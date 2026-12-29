@@ -29,7 +29,7 @@ Columns
 | `general.language` | `"system"` or BCP-47 | `"system"` | en-US, fr-FR, ja-JP, zh-CN, zh-TW at launch (reference parity). A value that is not `"system"` or a basic language tag (`en`, `en-US`, `zh-Hant-TW`) resets to `"system"`. |
 | `general.manage_windows_gestures` | bool | `true` | Let MacPadify switch off conflicting Windows gestures (§8). |
 | `general.restore_windows_gestures_on_exit` | bool | `true` | Restore originals on quit/disable. |
-| `general.pause_hotkey` | KeyChord or `"none"` | `Ctrl+Alt+Shift+T` | Pauses and resumes for now; `enabled` is not changed. Exactly one key besides Ctrl, Alt, Shift and Win. `"none"` (or an empty string) disables it. |
+| `general.pause_hotkey` | KeyChord or `"none"` | `Ctrl+Alt+Shift+T` | Pauses and resumes for now; `enabled` is not changed. While paused, Windows' settings stay as they are, so MacPadify goes on with what Windows left to it (pointer, scrolling, pinch zoom, the secondary click) and nothing else. Exactly one key besides Ctrl, Alt, Shift and Win. `"none"` (or an empty string) disables it. |
 | `general.log_level` | off/error/warn/info/debug/trace | `info` | |
 
 ## 2. `point_click` (macOS: Point & Click)
@@ -37,13 +37,13 @@ Columns
 | Key | Type / range | Default | macOS source | Strategy |
 |---|---|---|---|---|
 | `point_click.tracking_speed` | 0.0‥1.0 (10 ticks in UI) | 0.5 | Tracking speed | `OS` (`cursorSpeed` 1‥20, `max(1, round(speed × 20))`) or `ENG` when `pointer_engine = "macpadify"` |
-| `point_click.pointer_engine` | `"windows"` \| `"macpadify"` | `"windows"` | — | `macpadify` = our macOS-like acceleration curve (ENG+SUP). Takes effect only once `ENGINE_POINTER_READY` is set (ROADMAP P5); until then Windows moves the pointer, nothing is suppressed, and the settings window shows the choice as unavailable |
+| `point_click.pointer_engine` | `"windows"` \| `"macpadify"` | `"windows"` | — | `macpadify` = our macOS-like acceleration curve (ENG+SUP, `GESTURE_ENGINE.md` §4.5, §6) |
 | `point_click.acceleration` | 0.0‥1.0 | 0.5 | (implicit in macOS) | ENG only; hidden unless `pointer_engine = macpadify` |
 | `point_click.click_pressure` | light/medium/firm | medium | Click | `CAP` (`clickForceSensitivity`) |
 | `point_click.force_click_haptics` | bool | true | Force Click and haptic feedback | `CAP` (`feedbackEnabled`) |
 | `point_click.haptic_intensity` | 0.0‥1.0 | 0.5 | — | `CAP` (`feedbackIntensity`) |
-| `point_click.look_up` | off \| three_finger_tap \| force_click | three_finger_tap | Look up & data detectors | ENG; action from `bindings.look_up`. The default action has no Windows equivalent (ROADMAP open question 1), so until it is rebound the tap stays with Windows |
-| `point_click.secondary_click` | off \| two_finger \| bottom_right \| bottom_left | two_finger | Secondary click | two_finger/bottom_right: `OS`; bottom_left: `ENG+SUP` |
+| `point_click.look_up` | off \| three_finger_tap \| force_click | three_finger_tap | Look up & data detectors | ENG; action from `bindings.look_up`. The default action opens a web search for the definition of the word under the pointer (`WINDOWS_INTEGRATION.md` §2). `force_click` needs a touchpad that reports pressure; the window says when the picked one does not |
+| `point_click.secondary_click` | off \| two_finger \| bottom_right \| bottom_left | two_finger | Secondary click | two_finger: `OS`, or `ENG` for the tap while smart zoom is on (§9 rule 7); bottom_right: `OS`; bottom_left: `ENG+SUP` |
 | `point_click.tap_to_click` | bool | true | Tap to click | `OS` (`tapEnabled`) |
 | `point_click.ignore_when_mouse_present` | bool | false | Accessibility ▸ Ignore built-in trackpad when mouse… | `OS` (`allowActiveWhenMousePresent` inverted) |
 
@@ -52,10 +52,10 @@ Columns
 | Key | Type / range | Default | macOS source | Strategy |
 |---|---|---|---|---|
 | `scroll_zoom.natural_scrolling` | bool | true | Natural scrolling | `OS` (`scrollDirectionReversed`) or ENG |
-| `scroll_zoom.scroll_engine` | `"windows"` \| `"macpadify"` | `"windows"` | — | `macpadify` = our pan + macOS inertia (ENG+SUP, requires OS pan off). Takes effect only once `ENGINE_SCROLL_READY` is set (ROADMAP P5); until then Windows pan stays on, the wheel is not suppressed, and the choice is shown as unavailable |
+| `scroll_zoom.scroll_engine` | `"windows"` \| `"macpadify"` | `"windows"` | — | `macpadify` = our pan + macOS inertia (ENG+SUP; Windows pan is off). It also takes over pinch and the two-finger page swipe (§9 rule 4) |
 | `scroll_zoom.scroll_speed` | 0.0‥1.0 | 0.5 | Accessibility ▸ Scrolling speed | ENG (macpadify engine only) |
 | `scroll_zoom.momentum` | off \| short \| natural \| long | natural | Accessibility ▸ "with inertia" | ENG (macpadify engine only) |
-| `scroll_zoom.zoom_in_out` | bool | true | Zoom in or out (pinch) | `OS` (`zoomEnabled`). With `scroll_engine = macpadify`, Windows keeps pinch until the engine can pinch (`ENGINE_PINCH_READY`, ROADMAP P5); then the engine owns pinch and Windows zoom is off (§9 rule 4) |
+| `scroll_zoom.zoom_in_out` | bool | true | Zoom in or out (pinch) | `OS` (`zoomEnabled`), or ENG with `scroll_engine = macpadify` (§9 rule 4) |
 | `scroll_zoom.smart_zoom` | bool | true | Smart zoom (double-tap two fingers) | ENG → `bindings.smart_zoom` |
 | `scroll_zoom.rotate` | bool | false | Rotate | ENG → `bindings.rotate_cw/ccw` (default: none; many apps have no rotate) |
 
@@ -65,9 +65,9 @@ Columns
 
 | Key | Type | Default | macOS source | Windows action (default binding) |
 |---|---|---|---|---|
-| `gestures.swipe_between_pages` | PageSwipe | two_finger_scroll | Swipe between pages | Browser Back/Forward (`Alt+←/→`) |
+| `gestures.swipe_between_pages` | PageSwipe | two_finger_scroll | Swipe between pages | Browser Back/Forward (`Alt+←/→`). The two-finger swipe is MacPadify's only with `scroll_engine = macpadify`; under Windows' scroll engine browsers do it themselves |
 | `gestures.swipe_between_desktops` | FingerChoice | four¹ | Swipe between full-screen applications | `Ctrl+Win+←/→` |
-| `gestures.notification_center` | bool | true | Notification Center (2-finger from right edge) | `Win+N` |
+| `gestures.notification_center` | bool | true | Notification Center (2-finger from right edge) | `Win+N`; on Windows 10 the Action Center, `Win+A` |
 | `gestures.mission_control` | FingerChoice | four¹ | Mission Control (swipe up) | Task View `Win+Tab` |
 | `gestures.app_expose` | FingerChoice | four¹ | App Exposé (swipe down) | `show_app_windows`² |
 | `gestures.launchpad` | bool | true | Launchpad (pinch thumb + 3) | Start `Win` |
@@ -83,7 +83,7 @@ Columns
 
 | Key | Type / range | Default | Notes |
 |---|---|---|---|
-| `dragging.style` | off \| three_finger \| double_tap \| double_tap_lock | three_finger | macOS "Dragging style": Without Drag Lock / With Drag Lock / Three Finger Drag. `double_tap*` maps to OS `tapAndDragEnabled`. The lock is not built yet (`DRAG_LOCK_READY`): `double_tap_lock` behaves like `double_tap` and is labelled "(later version)". |
+| `dragging.style` | off \| three_finger \| double_tap \| double_tap_lock | three_finger | macOS "Dragging style": Without Drag Lock / With Drag Lock / Three Finger Drag. `double_tap` is Windows' own (`tapAndDragEnabled`). Windows has no drag lock, so MacPadify does `double_tap_lock` itself: the item stays held after lifting until a tap or a press (`GESTURE_ENGINE.md` §4.8). |
 | `dragging.button` | primary \| secondary \| middle | primary | Logical button (respects swapped buttons). `left`/`right` are also read. On the IPC wire (JSON) the button keeps its `MouseButton` spelling and `pause_hotkey = "none"` is `null`: the file spellings are disk-only (`mp_config::disk`). |
 | `dragging.release_delay_ms` | 0‥2000 | 500 | Grace period to lift and re-place fingers without dropping (reference: `ReleaseDelay`). 0 = drop immediately. Ends early on a key press or when one or two fingers point or scroll. |
 | `dragging.cursor_speed` | 0.0‥1.0 | 0.5 | Drag motion gain. |
@@ -98,7 +98,7 @@ Columns
 ## 6. `bindings` — gesture → action (advanced, but in the main UI as "Action" pickers)
 
 Every discrete gesture has an `Action`. The pickers in the UI default to the macOS-meaning
-action; "Custom…" opens the shortcut recorder.
+action; "Custom…" opens the action editor (`UI_DESIGN.md` §4).
 
 `Action` (tagged enum, `mp-config/src/action.rs`):
 - `none`
@@ -136,14 +136,17 @@ drag — are not rebindable): `look_up`, `smart_zoom`, `rotate_cw`, `rotate_ccw`
     acceleration apply to drags made on that touchpad. `three_finger_drag = false` turns the
     three-finger drag off on that touchpad only: three fingers swipe there, as with the drag style
     `off`. Windows' own three-finger gestures stay off, because they are global (§9).
-  - `tracking_speed` is stored and validated but not used yet: it needs MacPadify's pointer
-    engine, and under the Windows engine the cursor speed is one system-wide setting.
+  - `tracking_speed` needs MacPadify's pointer engine: under the Windows engine the cursor speed is one
+    system-wide setting, and the window does not show the row.
   - UI: General → DEVICES shows the touchpad picked at the top of the window. An entry is stored
     only while some value differs from its default.
 - `app_rules[]` — `{ process = "photoshop.exe", disable_all = false, bindings = { … overrides } }`
   First matching rule wins; evaluated by `mp-actions` via `ForegroundApp`. `disable_all`
-  suppresses every gesture in that app. A drag already in progress still releases its button;
+  suppresses every gesture in that app, but not what MacPadify does in Windows' place: pointer,
+  scrolling, pinch zoom and the secondary click. A drag already in progress still releases its button;
   its owed smoothing motion is dropped, not moved into the app.
+  - UI: General → APP RULES. An app is added by its program name; of a path only the file name is kept,
+    and `.exe` is added when it is missing. Each action is "Same as everywhere" (no override) or its own.
   - **Limitation:** Windows' touchpad gestures are global, and MacPadify cannot hand one back to
     Windows for a single app. A `disable_all` rule therefore cannot restore a Windows gesture in
     its app. If any binding (global, or in another rule) needs that finger count, Windows'
@@ -168,7 +171,7 @@ swipe_min_distance_mm 3‥50, swipe_direction_ratio 1‥5, edge_zone_mm 1‥20, 
 | `advanced.edge_zone_mm` | 6 | Right-edge zone for Notification Center |
 | `advanced.pinch_min_scale` | 0.12 | |Δscale| that commits a pinch |
 | `advanced.rotate_min_deg` | 20 | |
-| `advanced.palm_rejection` | normal | off \| normal \| strict — uses HID confidence bit + size + thumb zone. `strict` is not built yet (`STRICT_PALM_READY`): it behaves like `normal` and is labelled "(later version)" |
+| `advanced.palm_rejection` | normal | off \| normal \| strict — uses HID confidence bit + size + thumb zone. `strict` also takes contacts over 12 mm (normal: 15 mm) for palms, and contacts that land within 3 mm of the top or side edges while you type |
 | `advanced.thumb_zone_mm` | 15 | Bottom band where the lowest contact may latch as a resting thumb (landing with the hand or resting before it lands, ≥10 mm below ≥2 other fingers; GESTURE_ENGINE §3). Thumbs are not counted as fingers |
 | `advanced.gesture_cooldown_ms` | 350 | After a discrete gesture fires, ignore same-finger-count swipes |
 
@@ -205,42 +208,27 @@ whole rule (both logged only).
    count from Windows everywhere. A `disable_all` rule never fires, so its bindings claim
    nothing. A rule shadowed by an earlier rule for the same process never matches (first match
    wins, names compare case-insensitively, as in the action mapper), so it claims nothing either.
-   An action that does nothing on Windows (`look_up` until it is rebound) claims nothing. The
+   The action `none` claims nothing. The
    engine uses the same rule (`binding_in_use`), so a gesture taken from Windows is always recognized.
    Limitation: an app cannot get a Windows gesture back this way (§7).
 4. `scroll_engine = macpadify` ⇒ Windows pan is turned off (else double scrolling) and
-   `swipe_between_pages = two_finger_scroll` is recognized by our engine. Pinch is gated on
-   `ENGINE_PINCH_READY` (`mp-config::system_plan`), which is `false` until ROADMAP P5. Today Windows
-   keeps pinch zoom in both scroll engines until `ENGINE_PINCH_READY` is set in ROADMAP P5. Once
-   it is `true`, the engine's `Pinch` recognizer owns pinch in this mode (`GESTURE_ENGINE.md` §3):
-   Windows pinch zoom is turned off, so the two do not both zoom, `zoom_in_out` still reads On,
-   and `validate` shows `warn-zoom-macpadify-pinch` under the zoom row. Both apply only when the
-   master switch and `zoom_in_out` are on.
-5. `pointer_engine = macpadify` ⇒ requires the suppressor; if the hook fails to install the
-   agent falls back to `windows` and reports a warning.
-6. `secondary_click = bottom_left` ⇒ OS right-click zone off; ENG+SUP remaps. Until the engine's
-   `Click` recognizer works (`ENGINE_CLICK_READY`, ROADMAP P5) the engine cannot see the corner
-   click, so Windows' two-finger tap right-click stays on in its place and the choice reads
-   "(later version)".
-
-**Not recognized yet (ROADMAP P5).** These settings are kept in the file but do nothing until
-their recognizer works. The settings window says so, and greys out the toggles:
-- `Click` (`ENGINE_CLICK_READY`): the three-finger click (`bindings.click_three`),
-  `look_up = force_click` and `secondary_click = bottom_left` (both labelled "(later version)").
-- `Rotate` (`ENGINE_ROTATE_READY`): `scroll_zoom.rotate`, `bindings.rotate_cw/ccw` and
-  `advanced.rotate_min_deg`.
-- `ThumbPinch` (`ENGINE_THUMB_PINCH_READY`): `gestures.launchpad`, `gestures.show_desktop` and
-  their bindings.
-- `Pointer`, `Scroll` and `Pinch`: the engine choices, see rule 4 and `ENGINE_*_READY`, and
-  `advanced.pinch_min_scale`.
-- Drag lock and strict palm rejection (`DRAG_LOCK_READY`, `STRICT_PALM_READY`), see §5 and §8.
-- "Custom…" in the action pickers: a key, mouse or launch action is edited in `settings.toml` for now.
-  Picking the entry changes nothing, and the picker shows the stored action again.
-7. `smart_zoom` vs Windows two-finger tap: Windows emits a right-click for each two-finger
-   tap, so a two-finger double-tap would also right-click twice. Smart zoom therefore needs
-   MacPadify to own two-finger tap (OS `twoFingerTapEnabled = off`, engine emits the secondary
-   click after `double_tap_window_ms` when no second tap follows — exactly macOS's delay).
-   Until that lands (ROADMAP P5) the UI marks Smart zoom "Preview".
+   `swipe_between_pages = two_finger_scroll` is recognized by our engine. The engine's `Pinch`
+   recognizer owns pinch in this mode (`GESTURE_ENGINE.md` §4.4): Windows pinch zoom is turned off, so
+   the two do not both zoom, `zoom_in_out` still reads On, and `validate` shows
+   `warn-zoom-macpadify-pinch` under the zoom row. Both apply only when the master switch and
+   `zoom_in_out` are on.
+5. `pointer_engine = macpadify`, `scroll_engine = macpadify`, `secondary_click = bottom_left`,
+   `dragging.style = double_tap_lock` and `bindings.click_three` need the suppressor. If the hook
+   cannot be installed, the agent leaves these to Windows until it can, shows `warn-hook-missing`
+   under their rows, and keeps trying. The saved settings do not change.
+6. `secondary_click = bottom_left` ⇒ OS right-click zone and two-finger tap off; ENG+SUP turns a press in
+   that corner into the secondary click.
+7. `smart_zoom` vs Windows two-finger tap: Windows right-clicks on each two-finger tap, so a double tap
+   would open a menu on its first tap. While smart zoom is on (and has an action) and
+   `secondary_click = two_finger`, MacPadify therefore owns the two-finger tap: Windows'
+   `twoFingerTapEnabled` is off, and the engine emits the secondary click once no second tap can follow,
+   after `double_tap_window_ms` or as soon as the next touch is something else (macOS has the same
+   delay). The row says so. With smart zoom off, Windows makes that click at once.
 
 ---
 

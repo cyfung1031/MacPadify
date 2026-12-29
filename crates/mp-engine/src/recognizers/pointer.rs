@@ -1,9 +1,9 @@
 //! One-finger pointer motion, when `pointer_engine = macpadify`. GESTURE_ENGINE.md §4.5.
 //!
-//! - One settled finger moves the pointer, from [`START_MM`] on: a tap does not nudge it.
+//! - One settled finger moves the pointer, from `START_MM` on: a tap does not nudge it.
 //! - A second contact is allowed when it only holds the pad's button down, or is a thumb at rest
 //!   near the bottom edge. The finger that moves is then the pointer.
-//! - The finger left over from a bigger gesture must be alone for [`ALONE`] first. Fingers rarely
+//! - The finger left over from a bigger gesture must be alone for `ALONE` first. Fingers rarely
 //!   lift together, and the last one slides.
 
 use mp_core::{Micros, Vec2};

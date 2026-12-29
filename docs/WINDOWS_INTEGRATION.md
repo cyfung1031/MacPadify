@@ -30,6 +30,8 @@ confirmed on real hardware before relying on them (written on macOS without a Wi
 - A query that fails is not "not a touchpad" (`crate::probe`): it is repeated after 250 ms, doubling up
   to 30 s, driven by the device's own reports, and at once when Windows announces the device again.
   The settings window says that a touchpad cannot be read yet, and Windows keeps its gestures.
+- When the source ends by itself, the agent releases what is held, gives Windows its gestures back while no
+  touchpad can be heard, and starts it again after 1 s, doubling up to 60 s (`crate::backoff`).
 - The thread runs on the shared `windows/window_thread.rs` helper (hidden window + message
   loop, closed and joined when the handle drops), which the tray, hotkeys and hook reuse.
 
@@ -49,6 +51,18 @@ confirmed on real hardware before relying on them (written on macOS without a Wi
 - The rules for held buttons and keys are portable (`crate::inject`) and tested everywhere;
   `windows/sendinput.rs` only builds `INPUT`s.
 
+### Look up (`windows/lookup.rs`, `crate::lookup`)
+
+Windows has no system dictionary. `SystemAction::LookUp` finds the word under the pointer through UI
+Automation (`IUIAutomationTextPattern::RangeFromPoint`, expanded to a word; otherwise the element's own
+short name) and opens `https://www.bing.com/search?q=define+…` in the default browser.
+- **The word leaves the computer**: it goes to the search engine, and only when the user makes the gesture.
+  It is never logged. `bindings.look_up = none` or `look_up = off` turns this off.
+- More than three words or 60 characters, or no letters, is no word: nothing opens.
+- Selection, clipboard and keyboard are not touched. The app may answer slowly, so each look-up has a
+  thread of its own, one at a time.
+- An app that does not offer its text to UI Automation has no word to look up.
+
 ### Key presses during the release delay (`windows/keys.rs`) — `KeyWatch`
 
 Apps ignore Ctrl+C while a mouse button is held, so a key press ends a drag's release delay.
@@ -61,11 +75,23 @@ drop target.
 ## 3. Suppressor (`windows/hook.rs`) — `WH_MOUSE_LL`
 
 Only installed when a policy needs it (pointer_engine=macpadify, scroll_engine=macpadify,
-secondary_click=bottom_left). Dedicated thread with its own message loop. Callback must
-return in < 1 ms (Windows' `LowLevelHooksTimeout` silently removes slow hooks; re-install on
-detect). Decision = lookup in an atomic `SuppressPolicy` snapshot + "is this from the
-touchpad?" (not `LLMHF_INJECTED`, correlated with the last raw-input timestamp ±30 ms).
-**VERIFY** correlation accuracy on hardware.
+secondary_click=bottom_left, dragging.style=double_tap_lock, or an action for the three-finger click).
+Dedicated thread with its own message loop. Callback must return in < 1 ms. Decision = lookup in an
+atomic `SuppressPolicy` snapshot + "is this from the touchpad?" (not `LLMHF_INJECTED`, correlated with
+the last raw-input timestamp ±30 ms). **VERIFY** correlation accuracy on hardware.
+
+- Clicks (`crate::click_gate`): after every report the engine thread publishes whether the next press
+  belongs to a gesture (`claim`); the hook swallows a press only then, and always its release with it.
+- When the hook cannot be installed, the engine leaves those jobs to Windows and the rows say so
+  (`warn-hook-missing`, SETTINGS_SPEC §9 rule 5). It is retried like every side effect.
+
+Limits:
+- A click of a *mouse* within 30 ms of a touchpad report, while three fingers rest on the pad or one in the
+  click corner, is taken for the touchpad's and swallowed.
+- Windows removes a hook that was too slow (`LowLevelHooksTimeout`) without telling anyone. Until the next
+  change of the policy Windows then moves or scrolls as well.
+- Input for the window of an administrator's program does not reach a hook of a normal process, and output
+  does not reach the window: both need "Work with administrator apps" (§6).
 
 ## 4. System touchpad settings (`windows/system_touchpad.rs`) — `SystemTouchpad`
 
@@ -83,8 +109,11 @@ Two mechanisms:
    `FourFingerSlideEnabled`, `FourFingerTapEnabled` (and fallbacks for pre-24H2:
    `TapsEnabled`, `TwoFingerTapEnabled`, `PanEnabled`, `ZoomEnabled`, `ScrollDirection`,
    `RightClickZoneEnabled`, `TapAndDrag`, `CursorSpeed`, `AAPThreshold`, `LeaveOnWithMouse`).
-   **VERIFY**: which registry changes take effect live vs after sign-out; if not live,
-   broadcast `WM_SETTINGCHANGE` and, failing that, show "Takes effect after sign-out".
+   Every change broadcasts `WM_SETTINGCHANGE`. No Microsoft document says which of them Windows applies
+   at once, so the rows say that a change may need a sign-out (`warn-windows-signout`), and the values are
+   kept when the user signs out. **VERIFY** which ones need it.
+   Haptic values are written only for a touchpad that has the hardware; the capabilities are read again
+   when touchpads change.
    `cursorSpeed` is 1 to 20: `tracking_speed × 20`, rounded, at least 1. The live adapter refuses a
    plan with any other value before it writes anything.
    **VERIFY** exact value semantics of `*FingerSlideEnabled` (0 = nothing, other values map
@@ -141,16 +170,18 @@ their values go to `[unknown]` and are restored to wherever the key lives then.
 |---|---|
 | 3-finger drag or any 3-finger swipe bound (global, or in an app rule that can match and is not `disable_all`; SETTINGS_SPEC §9 rule 3) | ThreeFingerSlide = off |
 | any 4-finger swipe bound (same scope) | FourFingerSlide = off |
-| 3-finger tap with an action that does something: `look_up` when Look up is on that tap, or `tap_three` (same scope). The default Look up has no Windows equivalent, so Windows keeps this tap by default | ThreeFingerTap = off |
+| 3-finger tap with an action that does something: `look_up` when Look up is on that tap, or `tap_three` (same scope). The default Look up does (§2) | ThreeFingerTap = off |
 | 4-finger tap bound (same scope) | FourFingerTap = off |
 | scroll_engine=macpadify | pan = off |
-| scroll_engine=macpadify and zoom_in_out, once `ENGINE_PINCH_READY` is set (until ROADMAP P5, Windows keeps pinch) | ZoomEnabled = off (the engine's `Pinch` owns pinch) |
-| secondary_click=bottom_left | rightClickZone = off |
-| dragging.style=double_tap* | tapAndDrag = on (OS does it) |
-| dragging.style=three_finger | tapAndDrag = off (reference README asks users to do this manually) |
+| scroll_engine=macpadify and zoom_in_out | ZoomEnabled = off (the engine's `Pinch` owns pinch) |
+| secondary_click=bottom_left | rightClickZone = off, TwoFingerTap = off |
+| smart_zoom with an action, and secondary_click=two_finger | TwoFingerTap = off (the engine right-clicks; SETTINGS_SPEC §9 rule 7) |
+| dragging.style=double_tap | tapAndDrag = on (OS does it) |
+| dragging.style=three_finger or double_tap_lock | tapAndDrag = off (reference README asks users to do this manually) |
 
 The engine recognizes a tap or custom swipe exactly when the plan takes it
-(`mp_config::binding_in_use`). Nothing in the first four rows is taken before a touchpad could be read.
+(`mp_config::binding_in_use`). Nothing in this table is taken before a touchpad could be read, while the input
+source does not run, or while every connected touchpad is switched off in Settings.
 
 ## 6. Privileges (`windows/elevation.rs`, `windows/autostart.rs`)
 
@@ -256,8 +287,9 @@ window minimised, and behind another app, brings it to the front.
 - DPI: per-monitor v2 manifest; `MonitorFromPoint(GetCursorPos)` + `GetDpiForMonitor`.
 - Pause hotkey: `RegisterHotKey` on the tray's window. A new hotkey is registered under a second id
   before the old one is removed (`crate::hotkey_slot`), so one that is taken leaves the old one working.
-- Tray: `Shell_NotifyIconW` + `TrackPopupMenu`, re-add on `TaskbarCreated` message. The same
-  hidden window reports lock/unlock (`WTSRegisterSessionNotification`), suspend/resume
+- Tray: `Shell_NotifyIconW` + `TrackPopupMenu`, re-add on `TaskbarCreated` message, and again with a
+  growing delay when Explorer is not ready for it. The same
+  hidden window reports lock/unlock (`WTSRegisterSessionNotification`, retried in the same way), suspend/resume
   (`WM_POWERBROADCAST`) and sign-out (`WM_ENDSESSION`, answered only after the agent's
   shutdown has restored Windows settings), all as `TrayCommand`s (`windows/tray.rs`).
 - Build:

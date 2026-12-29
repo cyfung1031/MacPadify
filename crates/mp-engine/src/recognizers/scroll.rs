@@ -1,14 +1,14 @@
 //! Two-finger scrolling with momentum, and the two-finger page swipe, when
 //! `scroll_engine = macpadify`. GESTURE_ENGINE.md §4.3.
 //!
-//! - Begins once both settled fingers have gone the same way for [`START_MM`]. The motion until
+//! - Begins once both settled fingers have gone the same way for `START_MM`. The motion until
 //!   then is delivered with the first event, so nothing is lost.
-//! - The page swipe is a quick sideways flick: `swipe_min_distance_mm` within [`FLICK_MAX`].
+//! - The page swipe is a quick sideways flick: `swipe_min_distance_mm` within `FLICK_MAX`.
 //!   Sideways motion therefore waits that long, at most, before it scrolls.
 //! - The gesture belongs to the two fingers it began with. A palm that lands later is ignored.
 //! - When both fingers have lifted, momentum continues from the speed of the last
-//!   [`SPEED_WINDOW`]. It decays with `cfg.momentum_tau` and stops at a new touch, a key press
-//!   (`end_release_delay`), or below [`STOP_SPEED`].
+//!   `SPEED_WINDOW`. It decays with `cfg.momentum_tau` and stops at a new touch, a key press
+//!   (`end_release_delay`), or below `STOP_SPEED`.
 
 use arrayvec::ArrayVec;
 use mp_core::geom::Direction;

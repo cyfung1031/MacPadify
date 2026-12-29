@@ -86,16 +86,17 @@ max jump, smoothing.
 
 **General**: Enabled, Launch at login, Work with administrator apps (shows UAC shield),
 Manage Windows gestures, Restore on exit, Tray icon, Language, Pause shortcut, Devices list
-(rename, enable, per-device speed), App rules list (add process, disable / override actions),
+(rename, enable, per-device drag speed, and tracking speed with the MacPadify pointer engine), App rules (add a
+program, turn its gestures off, or give it actions of its own),
 Diagnostics: open logs folder, record a gesture (writes `.mprec` from the touchpad picked at the top;
 the result says when it is empty or incomplete), version.
 
 ## 4. Components
 
 Files: `ui/components/row.slint` (Row, Disclosure, Heading), `ui/panes/common.slint`
-(Toggle, Choice, TickSlider, Number), `ui/components/preview.slint` (GesturePreview,
-TouchpadLive), `ui/components/gesture_log.slint`, `ui/app.slint` (Header, StatusBar, Sandbox),
-`ui/panes/gestures.slint` (BindingPicker = ActionPicker v0). ShortcutRecorder is TODO [P3].
+(Toggle, Choice, TickSlider, Number, BindingPicker, ShortcutField), `ui/components/preview.slint` (GesturePreview,
+TouchpadLive), `ui/components/gesture_log.slint`, `ui/components/playground.slint` (Try it),
+`ui/components/action_editor.slint` (ActionEditor), `ui/app.slint` (Header, StatusBar, Sandbox).
 
 | Component | Purpose |
 |---|---|
@@ -105,8 +106,9 @@ TouchpadLive), `ui/components/gesture_log.slint`, `ui/app.slint` (Header, Status
 | `TickSlider` | slider with labelled ends and n ticks |
 | `Disclosure` | "▸ Fine tuning" expander |
 | `GesturePreview` | animated trackpad: draws finger dots from a `PreviewScript` (keyframes) |
-| `ActionPicker` | popup: system actions grouped, "Keyboard shortcut…", "Open app…", "None" |
-| `ShortcutRecorder` | captures a chord |
+| `BindingPicker` | dropdown: "None", the system actions, "Custom…"; for an app also "Same as everywhere". A custom action has "Edit…" beside it and its text under the title |
+| `ActionEditor` | sheet over the window for a custom action: keyboard shortcut, mouse click, or a program, file or link with arguments. It is saved only when it would do something; otherwise it says what is missing |
+| `ShortcutField` | a shortcut, recorded or typed. Windows keeps most shortcuts with the Windows key for itself, so those are typed |
 | `TouchpadLive` | live contacts (dots sized by contact size, colored by class finger/thumb/palm) |
 | `GestureLog` | last 20 recognized gestures with phase, fingers, resulting action |
 | `StatusBar` | agent connection, touchpad presence, elevation, warnings |

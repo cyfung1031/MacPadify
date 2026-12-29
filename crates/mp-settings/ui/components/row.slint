@@ -79,6 +79,8 @@ export component Disclosure inherits VerticalLayout {
         }
         // Space or Enter toggles it, like a button.
         focus := FocusScope {
+            // It lies over the TouchArea and would keep the first click for itself.
+            focus-on-click: false;
             key-pressed(event) => {
                 if event.text == " " || event.text == Key.Return {
                     root.open = !root.open;

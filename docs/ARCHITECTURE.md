@@ -362,9 +362,15 @@ that, the settings are held in the same way.
   `SendInput`, relaunches itself (`--background --restarts=n`, at most 3, keeping `--mock` and its
   options) and exits. The new instance waits for the old mutex to be released. An engine panic does
   not use it: its release goes through the output thread, in order with everything already queued.
+- Input source: when it ends by itself, the agent releases what is held, gives Windows its gestures back
+  and starts it again with a growing delay. The engine keeps its thread and gets the new channel
+  (`EngineCtl::Input`).
+- Run modes of the engine (`RunMode`): `Full`; `Basics` while paused, which goes on with what Windows
+  left to MacPadify (pointer, scrolling, pinch, secondary click); `Off` when Windows has its gestures back.
 - Orderly shutdown: flush the pending save, drop the input source, stop the engine and join it
   (it sends a final release-all), join the output thread (its own `release_all`), then restore
-  Windows settings, remove the hook and the tray icon.
+  Windows settings, remove the hook and the tray icon. All of it shares one deadline of 4 s, because Windows
+  waits 5 s at sign-out: a step that hangs is left behind so that Windows' settings are still restored.
 - Session and power: lock screen, sleep and resume reset the engine (all fingers lifted,
   buttons released). On sign-out or shutdown, `WM_ENDSESSION` waits for the orderly shutdown,
   so Windows settings are restored before the session ends.

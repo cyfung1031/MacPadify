@@ -3,6 +3,7 @@ import { Bridge, BindingRow, LiveContact, LogRow, PreviewSpec } from "bridge.sli
 import { Button, ComboBox, Palette, Switch, TabWidget, VerticalBox, HorizontalBox, CheckBox } from "std-widgets.slint";
 import { GesturePreview, TouchpadLive } from "components/preview.slint";
 import { ActionEditor } from "components/action_editor.slint";
+import { Playground } from "components/playground.slint";
 import { GestureLog } from "components/gesture_log.slint";
 import { PointClickPane } from "panes/point_click.slint";
 import { ScrollZoomPane } from "panes/scroll_zoom.slint";
@@ -92,6 +93,8 @@ component StatusBar inherits HorizontalBox {
 // Try-it sheet — UI_DESIGN.md §5.
 component Sandbox inherits Rectangle {
     background: Palette.background;
+    // Keeps clicks from the panes behind it.
+    TouchArea { }
     VerticalBox {
         HorizontalLayout {
             alignment: space-between;
@@ -108,17 +111,8 @@ component Sandbox inherits Rectangle {
         }
         HorizontalLayout {
             spacing: 16px;
-            TouchpadLive { min-width: 280px; min-height: 190px; }
-            // TODO [P3]: draggable card, selectable paragraph, scrollable text, zoomable image.
-            Rectangle {
-                border-radius: 12px;
-                border-width: 1px;
-                border-color: Palette.border;
-                Text {
-                    text: "Drag me with three fingers, select this text, scroll, pinch.";
-                    wrap: word-wrap;
-                }
-            }
+            TouchpadLive { min-width: 220px; max-width: 260px; min-height: 190px; }
+            Playground { horizontal-stretch: 1; }
         }
         GestureLog { min-height: 160px; }
     }
