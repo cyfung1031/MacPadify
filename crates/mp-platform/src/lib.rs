@@ -10,10 +10,12 @@ use mp_config::{KeyChord, SystemPlan, SystemTouchpadKey};
 use mp_core::{DeviceId, DeviceInfo, OutputCommand, RawReport};
 
 pub mod backoff;
+pub mod click_gate;
 pub mod hid;
 pub mod hotkey_slot;
 pub mod inject;
 pub mod ipc;
+pub mod lookup;
 pub mod mock;
 pub mod perf;
 pub mod probe;
@@ -202,8 +204,9 @@ pub struct SuppressPolicy {
     pub pointer_motion: bool,
     /// Swallow wheel events the OS generates from the touchpad (MacPadify scrolls).
     pub wheel: bool,
-    /// Swallow the OS left-click while the finger is in the bottom-left zone (we emit right-click).
-    pub bottom_left_click: bool,
+    /// Swallow the clicks the OS makes of the touchpad's button while the engine claims them
+    /// ([`click_gate`]): a bottom-left press, a three-finger press, a drag with drag lock.
+    pub clicks: bool,
 }
 
 impl SuppressPolicy {

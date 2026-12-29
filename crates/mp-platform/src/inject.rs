@@ -86,7 +86,12 @@ pub trait RawInject: Send {
     fn buttons_swapped(&self) -> bool;
     /// Opens a program, document or link.
     fn launch(&mut self, path: &str, args: &[String]) -> Result<()>;
+    /// Opens the definition of the word under the pointer. Must not wait for other programs.
+    fn look_up(&mut self) -> Result<()>;
 }
+
+/// The Ctrl key a zoom holds: the right one, which a hand on the touchpad rarely holds itself.
+const ZOOM_CTRL: u16 = 0xA3;
 
 /// The physical buttons held down, one bit per [`Physical`]. Outside the sink so a panic hook can
 /// release them without a lock or an allocation.
@@ -186,7 +191,7 @@ impl<R: RawInject> Injector<R> {
         }
     }
 
-    /// Queues the events for one command. `Launch` and `ReleaseAll` are handled by `send`.
+    /// Queues the events for one command. `Launch`, `LookUp` and `ReleaseAll` are handled by `send`.
     fn queue(&mut self, cmd: &OutputCommand, swapped: &mut Option<bool>) {
         match cmd {
             OutputCommand::Button { button, down } => self.queue_logical(*button, *down, swapped),
@@ -206,12 +211,19 @@ impl<R: RawInject> Injector<R> {
                     self.buf.push(RawEvent::HWheel(*horizontal));
                 }
             }
+            OutputCommand::Zoom { delta } => {
+                if *delta != 0 {
+                    self.queue_key(ZOOM_CTRL, true);
+                    self.buf.push(RawEvent::Wheel(*delta));
+                    self.queue_key(ZOOM_CTRL, false);
+                }
+            }
             OutputCommand::Keys(strokes) => {
                 for s in strokes {
                     self.queue_key(s.vk.0, s.down);
                 }
             }
-            OutputCommand::Launch(_) | OutputCommand::ReleaseAll => {}
+            OutputCommand::Launch(_) | OutputCommand::LookUp | OutputCommand::ReleaseAll => {}
         }
     }
 
@@ -367,6 +379,7 @@ impl<R: RawInject> OutputSink for Injector<R> {
                             .and_then(|()| self.raw.launch(&l.path, &l.args)),
                     );
                 }
+                OutputCommand::LookUp => note(self.flush().and_then(|()| self.raw.look_up())),
                 OutputCommand::ReleaseAll => {
                     // Attempted whatever happened to the events before it.
                     note(self.flush());
@@ -429,6 +442,10 @@ mod tests {
         fn buttons_swapped(&self) -> bool {
             self.0.lock().unwrap().swapped
         }
+        fn look_up(&mut self) -> Result<()> {
+            Ok(())
+        }
+
         fn launch(&mut self, _: &str, _: &[String]) -> Result<()> {
             Ok(())
         }
@@ -496,6 +513,28 @@ mod tests {
                 RawEvent::HWheel(30)
             ]
         );
+    }
+
+    /// Ctrl never stays down: not when a zoom fails, and not in the next batch.
+    #[test]
+    fn a_zoom_is_the_wheel_with_ctrl_held() {
+        let (mut s, fake, _) = sink();
+        let ctrl = |down| {
+            RawEvent::Key(KeyStroke {
+                vk: VirtualKey(ZOOM_CTRL),
+                down,
+            })
+        };
+        s.send(&[
+            OutputCommand::Zoom { delta: 0 },
+            OutputCommand::Zoom { delta: 12 },
+        ])
+        .unwrap();
+        assert_eq!(fake.take(), [ctrl(true), RawEvent::Wheel(12), ctrl(false)]);
+        fake.fail(1);
+        assert!(s.send(&[OutputCommand::Zoom { delta: -5 }]).is_err());
+        s.send(&[]).unwrap();
+        assert_eq!(fake.take(), [ctrl(false)]);
     }
 
     #[test]
@@ -618,6 +657,10 @@ mod tests {
             fn buttons_swapped(&self) -> bool {
                 false
             }
+            fn look_up(&mut self) -> Result<()> {
+                Ok(())
+            }
+
             fn launch(&mut self, _: &str, _: &[String]) -> Result<()> {
                 Ok(())
             }

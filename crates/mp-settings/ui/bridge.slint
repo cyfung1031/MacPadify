@@ -6,7 +6,8 @@ export struct BindingRow {
     key: string,          // Bindings field name, e.g. "mission_control"
     title: string,
     action: int,          // index into Bridge.action-options
-    note: string,         // row subtitle, e.g. that the gesture comes in a later version
+    custom: bool,         // a key, mouse or launch action: it can be edited
+    note: string,         // row subtitle, e.g. what a custom action does
 }
 
 export struct LiveContact {
@@ -63,6 +64,8 @@ export global Bridge {
     in-out property <string> device-name;
     in-out property <bool> device-enabled: true;
     in-out property <bool> device-three-finger-drag: true;
+    in-out property <bool> device-custom-tracking-speed;
+    in-out property <float> device-tracking-speed: 0.5;
     in-out property <bool> device-custom-drag-speed;
     in-out property <float> device-drag-speed: 0.5;
     in-out property <bool> device-custom-drag-acceleration;
@@ -71,6 +74,8 @@ export global Bridge {
     // ── capabilities (CAP rows) ──
     in property <bool> cap-haptics;
     in property <bool> cap-click-force;
+    // The picked touchpad does not say how hard a finger presses, so it knows no force click.
+    in property <bool> no-pressure;
 
     // ── option lists (from vm.rs) ──
     in property <[string]> look-up-options;
@@ -85,6 +90,9 @@ export global Bridge {
     in property <[string]> palm-options;
     in property <[string]> log-level-options;
     in property <[string]> action-options;
+    in property <[string]> app-action-options;     // the same, after "Same as everywhere"
+    in property <[string]> action-kind-options;
+    in property <[string]> mouse-options;
 
     // ── general ──
     in-out property <bool> enabled;
@@ -100,9 +108,6 @@ export global Bridge {
     // ── point & click ──
     in-out property <float> tracking-speed;
     in-out property <int> pointer-engine;
-    /// Whether the MacPadify pointer engine works (`ENGINE_POINTER_READY`); until then the
-    /// choice is shown but cannot be changed.
-    in property <bool> pointer-engine-ready;
     in-out property <float> acceleration;
     in-out property <int> click-pressure;
     in-out property <bool> force-click-haptics;
@@ -115,15 +120,6 @@ export global Bridge {
     // ── scroll & zoom ──
     in-out property <bool> natural-scrolling;
     in-out property <int> scroll-engine;
-    /// Whether the MacPadify scroll engine works (`ENGINE_SCROLL_READY`).
-    in property <bool> scroll-engine-ready;
-    /// Whether the engine recognizes pinches (`ENGINE_PINCH_READY`).
-    in property <bool> pinch-ready;
-    /// Whether the engine recognizes rotation (`ENGINE_ROTATE_READY`).
-    in property <bool> rotate-ready;
-    /// Whether the engine recognizes thumb pinches (`ENGINE_THUMB_PINCH_READY`): Launchpad and
-    /// Show Desktop.
-    in property <bool> thumb-pinch-ready;
     in-out property <float> scroll-speed;
     in-out property <int> momentum;
     in-out property <bool> zoom-in-out;
@@ -153,6 +149,23 @@ export global Bridge {
     in-out property <bool> drag-move-cursor-only;
     in-out property <float> drag-max-jump-mm;
     in-out property <int> drag-smoothing-frames;
+
+    // ── app rules (SETTINGS_SPEC.md §7) ──
+    in property <[string]> app-rules;           // program names
+    in-out property <int> app-rule-index;       // the rule the rows below it show
+    in-out property <bool> app-disable-all;
+    in property <[BindingRow]> app-bindings;    // `action` indexes app-action-options
+
+    // ── action editor ──
+    in property <bool> editor-open;
+    in property <string> editor-title;
+    in-out property <int> editor-kind;          // index into action-kind-options
+    in-out property <string> editor-chord;
+    in-out property <int> editor-button;        // index into mouse-options
+    in-out property <bool> editor-double;
+    in-out property <string> editor-path;
+    in-out property <string> editor-args;
+    in property <string> editor-error;          // why it cannot be saved
 
     // ── advanced (Fine tuning) ──
     in-out property <int> tap-max-duration-ms;
@@ -187,6 +200,16 @@ export global Bridge {
     callback retry-settings();
     callback reset-settings();
     callback set-binding(string, int);          // key, action index
+    callback edit-action(bool, string);         // of the picked app?, key: opens the editor
+    callback editor-save();
+    callback editor-cancel();
+    // Key text and Ctrl, Alt, Shift, Win. The shortcut, or "" while there is none yet.
+    pure callback record-key(string, bool, bool, bool, bool) -> string;
+    callback add-app-rule(string) -> bool;      // false: not a program name
+    callback remove-app-rule();
+    callback pick-app-rule();
+    callback set-app-disabled(bool);
+    callback set-app-binding(string, int);      // key, index into app-action-options
     callback set-device(int);
     callback open-sandbox(bool);
     callback toggle-paused();

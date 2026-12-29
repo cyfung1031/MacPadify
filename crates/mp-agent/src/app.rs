@@ -24,7 +24,7 @@ use mp_platform::{
 use crate::autostart::Registration;
 use crate::engine_thread::EngineThread;
 use crate::ipc_server::{Closer, LINGER};
-use crate::msg::{AgentMsg, ClientId, EngineCtl};
+use crate::msg::{AgentMsg, ClientId, EngineCtl, RunMode};
 use crate::system::Originals;
 
 /// Bursts of edits (a slider drag) become one disk write.
@@ -128,7 +128,6 @@ struct Desired {
     autostart: AutostartMode,
     hotkey: Option<KeyChord>,
     tray: bool,
-    policy: SuppressPolicy,
 }
 
 /// What was last pushed to the OS, part by part, so an edit only touches the parts it changed
@@ -144,6 +143,9 @@ struct Applied {
     tray: Option<bool>,
     policy: Option<SuppressPolicy>,
     activity: Option<TrayState>,
+    /// What the engine was told to do, and the settings it was told to go by.
+    mode: Option<RunMode>,
+    engine: Option<Arc<Settings>>,
 }
 
 /// The earlier of two wake-up times, or the one that is set; `None` when neither is.
@@ -210,6 +212,8 @@ pub struct App {
     approved_startup: Option<Conflict>,
     elevation: Box<dyn Elevation>,
     suppressor: Box<dyn Suppressor>,
+    /// The mouse hook could not be installed, so what needs it is left to Windows until it can.
+    hook_failed: bool,
     hotkeys: Box<dyn Hotkeys>,
     tray: Box<dyn Tray>,
     input_source: Box<dyn InputSource>,
@@ -352,7 +356,7 @@ impl App {
         let (ctl_tx, ctl_rx) = unbounded();
         let engine_thread = EngineThread::spawn(
             settings.clone(),
-            paused,
+            if paused { RunMode::Off } else { RunMode::Full },
             in_rx,
             ctl_rx,
             out_tx,
@@ -425,6 +429,7 @@ impl App {
             approved_startup: None,
             elevation,
             suppressor,
+            hook_failed: false,
             hotkeys,
             tray,
             input_source,
@@ -941,7 +946,6 @@ impl App {
         }
         self.settings = Arc::new(s);
         self.save_due = Some(Instant::now() + SAVE_DEBOUNCE);
-        let _ = self.engine.send(EngineCtl::Settings(self.settings.clone()));
         self.apply_side_effects();
         self.broadcast_settings(seq);
     }
@@ -974,7 +978,6 @@ impl App {
         self.warnings = loaded.warnings;
         self.health = loaded.health;
         self.status.settings_held = !self.health.intent_known();
-        let _ = self.engine.send(EngineCtl::Settings(self.settings.clone()));
         self.apply_side_effects();
         // The window shows new settings only when none are held, and its status line needs both.
         self.broadcast_status();
@@ -1148,19 +1151,28 @@ impl App {
     /// portable exe's autostart). While the settings are only a stand-in, nothing outside this
     /// process is changed.
     fn apply_side_effects(&mut self) {
-        let g = &self.settings.general;
         // `MACPADIFY_LOG` in the environment wins, so a level set for a bug report sticks.
         if std::env::var_os("MACPADIFY_LOG").is_none() {
-            log::set_max_level(crate::level_filter(g.log_level));
+            log::set_max_level(crate::level_filter(self.settings.general.log_level));
         }
         let ownership = self.ownership();
-        let plan = SystemPlan::from_settings(&self.settings)
+        let policy = if ownership == Ownership::MacPadify {
+            crate::suppress_policy(&self.settings)
+        } else {
+            SuppressPolicy::default()
+        };
+        // First, because it decides what MacPadify can take over at all.
+        let mut failed = !self.apply_policy(policy);
+        let blocked = self.originals.blocked().is_some();
+        let effective = crate::effective_settings(&self.settings, self.hook_failed, blocked);
+        let g = &self.settings.general;
+        let plan = SystemPlan::from_settings(&effective)
             .without_unsupported(self.capabilities.haptics, self.capabilities.click_force);
         let want = Desired {
             plan: if ownership == Ownership::MacPadify {
                 plan
             } else {
-                plan.without_gesture_ownership()
+                plan.without_gesture_ownership(&effective)
             },
             autostart: match (g.launch_at_login, g.work_with_admin_apps) {
                 (false, _) => AutostartMode::Off,
@@ -1169,19 +1181,14 @@ impl App {
             },
             hotkey: g.pause_hotkey.clone(),
             tray: g.show_tray_icon,
-            policy: if ownership == Ownership::MacPadify {
-                crate::suppress_policy(&self.settings)
-            } else {
-                SuppressPolicy::default()
-            },
         };
         // Before a touchpad was seen the plan is incomplete: a key an earlier run still holds is
         // not leaving it, unless MacPadify is off.
         let restore_removed =
             g.restore_windows_gestures_on_exit && (ownership != Ownership::Undecided || !g.enabled);
         let admin_pending = g.work_with_admin_apps && !self.status.elevated;
-        let mut failed = false;
         self.effect_warnings.clear();
+        self.effect_warnings.extend(self.hook_warnings());
         if self.health.intent_known() {
             if admin_pending {
                 self.effect_warnings
@@ -1209,18 +1216,14 @@ impl App {
                 }
             }
         }
-        if self.applied.policy != Some(want.policy) {
-            self.applied.policy = None;
-            match self.suppressor.set_policy(want.policy) {
-                Ok(()) => self.applied.policy = Some(want.policy),
-                Err(e) => {
-                    log::warn!(
-                        "suppressor: {e} (falls back to Windows engines, SETTINGS_SPEC.md §9.5)"
-                    );
-                    failed = true;
-                }
-            }
-            self.status.hook_active = self.suppressor.is_active();
+        if self.applied.engine.as_deref() != Some(&effective) {
+            let effective = Arc::new(effective);
+            let _ = self.engine.send(EngineCtl::Settings(effective.clone()));
+            self.applied.engine = Some(effective);
+        }
+        if self.originals.blocked().is_some() != blocked {
+            // Found out only now: no Windows setting can be changed, so MacPadify does less.
+            return self.apply_side_effects();
         }
 
         if failed {
@@ -1231,6 +1234,63 @@ impl App {
             self.side_backoff.reset();
         }
         self.update_activity();
+    }
+
+    /// Returns false when it has to be tried again. Until then `hook_failed` says that Windows
+    /// keeps what needed the hook.
+    fn apply_policy(&mut self, want: SuppressPolicy) -> bool {
+        if self.applied.policy == Some(want) {
+            return true;
+        }
+        self.applied.policy = None;
+        let result = self.suppressor.set_policy(want);
+        self.hook_failed = result.is_err();
+        self.status.hook_active = self.suppressor.is_active();
+        match result {
+            Ok(()) => {
+                self.applied.policy = Some(want);
+                true
+            }
+            Err(e) => {
+                log::warn!("suppressor: {e}; Windows keeps the pointer, scrolling and clicks");
+                // Nothing may be held back that MacPadify does not do.
+                let _ = self.suppressor.set_policy(SuppressPolicy::default());
+                false
+            }
+        }
+    }
+
+    /// Notes under each setting that is not in effect because the mouse hook is missing.
+    fn hook_warnings(&self) -> Vec<(&'static str, &'static str)> {
+        use mp_config::{DragStyle, Engine, SecondaryClick};
+        if !self.hook_failed {
+            return Vec::new();
+        }
+        let s = &self.settings;
+        let clicks = mp_config::binding_in_use(s, "click_three", &s.bindings.click_three);
+        [
+            (
+                "point_click.pointer_engine",
+                s.point_click.pointer_engine == Engine::Macpadify,
+            ),
+            (
+                "scroll_zoom.scroll_engine",
+                s.scroll_zoom.scroll_engine == Engine::Macpadify,
+            ),
+            (
+                "point_click.secondary_click",
+                s.point_click.secondary_click == SecondaryClick::BottomLeft,
+            ),
+            (
+                "dragging.style",
+                s.dragging.style == DragStyle::DoubleTapLock,
+            ),
+            ("bindings.click_three", clicks),
+        ]
+        .into_iter()
+        .filter(|(_, wanted)| *wanted)
+        .map(|(row, _)| (row, "warn-hook-missing"))
+        .collect()
     }
 
     /// Returns false when it has to be tried again.
@@ -1397,13 +1457,22 @@ impl App {
             self.user_paused = false;
         }
         let now = self.activity();
+        let mode = match now {
+            TrayState::Off => RunMode::Off,
+            // Windows has everything back, scrolling and clicks included.
+            _ if self.ownership() == Ownership::Windows => RunMode::Off,
+            TrayState::Paused => RunMode::Basics,
+            TrayState::Active => RunMode::Full,
+        };
+        if self.applied.mode != Some(mode) {
+            self.applied.mode = Some(mode);
+            let _ = self.engine.send(EngineCtl::Run(mode));
+        }
         if self.applied.activity == Some(now) {
             return;
         }
         self.applied.activity = Some(now);
-        let paused = now != TrayState::Active;
-        self.status.paused = paused;
-        let _ = self.engine.send(EngineCtl::Paused(paused));
+        self.status.paused = now != TrayState::Active;
         let _ = self.tray.set_state(now);
         self.broadcast_status();
     }
@@ -1763,6 +1832,7 @@ mod tests {
             approved_startup: None,
             elevation: p.elevation,
             suppressor: p.suppressor,
+            hook_failed: false,
             hotkeys: Box::new(hotkeys),
             tray: (p.tray_factory)(tray_tx).unwrap(),
             input_source: p.input,
@@ -2067,10 +2137,99 @@ mod tests {
     fn pauses(rx: &Receiver<EngineCtl>) -> Vec<bool> {
         rx.try_iter()
             .filter_map(|c| match c {
-                EngineCtl::Paused(p) => Some(p),
+                EngineCtl::Run(m) => Some(m != RunMode::Full),
                 _ => None,
             })
             .collect()
+    }
+
+    /// What the engine was last told: mode and settings.
+    fn told(rx: &Receiver<EngineCtl>) -> (Option<RunMode>, Option<Arc<Settings>>) {
+        let mut last = (None, None);
+        for c in rx.try_iter() {
+            match c {
+                EngineCtl::Run(m) => last.0 = Some(m),
+                EngineCtl::Settings(s) => last.1 = Some(s),
+                _ => {}
+            }
+        }
+        last
+    }
+
+    /// Fails while the flag is set, unless nothing is to be held back.
+    struct FlakySuppressor(Arc<std::sync::atomic::AtomicBool>, SuppressPolicy);
+
+    impl Suppressor for FlakySuppressor {
+        fn set_policy(&mut self, policy: SuppressPolicy) -> mp_platform::Result<()> {
+            if !policy.is_empty() && self.0.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err(mp_platform::Error::Unsupported("hook"));
+            }
+            self.1 = policy;
+            Ok(())
+        }
+        fn is_active(&self) -> bool {
+            !self.1.is_empty()
+        }
+    }
+
+    /// SETTINGS_SPEC.md §9 rule 5. Without the hook Windows would move the pointer as well, so
+    /// the engine and the plan both leave it to Windows until the hook works.
+    #[test]
+    fn a_missing_hook_gives_the_engines_back_to_windows_until_it_works() {
+        use mp_config::{Engine, SystemTouchpadKey as K};
+        let touchpad = MemorySystemTouchpad::default();
+        let state = touchpad.shared();
+        let paths = scratch_paths("no-hook");
+        let mut app = test_app(&paths, Box::new(touchpad), FlakyHotkeys::default());
+        let broken = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        app.suppressor = Box::new(FlakySuppressor(broken.clone(), SuppressPolicy::default()));
+        let engine = engine_probe(&mut app);
+        app.on_msg(AgentMsg::Devices(vec![DeviceInfo::mock()]));
+        let mut s = Settings::default();
+        s.point_click.pointer_engine = Engine::Macpadify;
+        s.scroll_zoom.scroll_engine = Engine::Macpadify;
+        app.set_settings(s, None);
+
+        let used = told(&engine).1.unwrap();
+        assert_eq!(used.point_click.pointer_engine, Engine::Windows);
+        assert_eq!(used.scroll_zoom.scroll_engine, Engine::Windows);
+        assert_eq!(state.lock().unwrap().values[&K::PanEnabled], 1);
+        assert_eq!(
+            app.effect_warnings["scroll_zoom.scroll_engine"],
+            "warn-hook-missing"
+        );
+        assert_eq!(app.settings.scroll_zoom.scroll_engine, Engine::Macpadify);
+        assert!(app.retry_due.is_some());
+
+        broken.store(false, std::sync::atomic::Ordering::Relaxed);
+        app.apply_side_effects();
+        let used = told(&engine).1.unwrap();
+        assert_eq!(used.point_click.pointer_engine, Engine::Macpadify);
+        assert_eq!(state.lock().unwrap().values[&K::PanEnabled], 0);
+        assert!(app.effect_warnings.is_empty() && app.retry_due.is_none());
+    }
+
+    /// With every touchpad disabled Windows has scrolling and the secondary click back, so the
+    /// engine must not do them as well. A pause leaves them to the engine.
+    #[test]
+    fn the_engine_runs_exactly_what_windows_does_not() {
+        let mut app = ui_test_app("run-modes");
+        let engine = engine_probe(&mut app);
+        app.on_msg(AgentMsg::Devices(vec![DeviceInfo::mock()]));
+        assert_eq!(told(&engine).0, Some(RunMode::Full));
+        app.on_msg(AgentMsg::Tray(TrayCommand::TogglePaused));
+        assert_eq!(told(&engine).0, Some(RunMode::Basics));
+        app.on_msg(AgentMsg::Tray(TrayCommand::TogglePaused));
+        let mut s = Settings::default();
+        let off = mp_config::DeviceOverrides {
+            enabled: false,
+            ..Default::default()
+        };
+        s.devices.insert(DeviceInfo::mock().key, off);
+        app.set_settings(s, None);
+        assert_eq!(told(&engine).0, Some(RunMode::Off));
+        app.set_settings(Settings::default(), None);
+        assert_eq!(told(&engine).0, Some(RunMode::Full));
     }
 
     /// MP-05: tray, hotkey (both `TogglePaused`) and IPC cannot resume what is switched off.
@@ -2900,7 +3059,7 @@ mod tests {
             let (out, _out_rx) = unbounded();
             let engine = EngineThread::spawn(
                 app.settings.clone(),
-                false,
+                RunMode::Full,
                 input_rx,
                 ctl_rx,
                 out,

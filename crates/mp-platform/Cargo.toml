@@ -35,6 +35,7 @@ features = [
     "Win32_UI_Input_KeyboardAndMouse",      # SendInput (sendinput.rs)
     "Win32_UI_WindowsAndMessaging",         # message-only window, hooks, SPI, tray menu
     "Win32_UI_Shell",                       # Shell_NotifyIconW, ShellExecuteExW
+    "Win32_UI_Accessibility",               # UI Automation (lookup.rs)
     "Win32_UI_HiDpi",                       # GetDpiForMonitor
     "Win32_Graphics_Gdi",
     "Win32_Media",                          # timeBeginPeriod / timeEndPeriod (perf.rs)                   # MonitorFromPoint

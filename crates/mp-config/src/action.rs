@@ -37,16 +37,11 @@ pub enum Action {
 }
 
 impl Action {
-    /// Whether this action does anything when its gesture fires: not `None`, and not a system
-    /// action Windows has no equivalent for ([`SystemAction::is_available`]). The system plan,
-    /// the engine configuration and the mapper all use this, so a gesture is taken from Windows
-    /// only when MacPadify has something to do with it.
+    /// Whether this action does anything when its gesture fires. The system plan, the engine
+    /// configuration and the mapper all use this, so a gesture is taken from Windows only when
+    /// MacPadify has something to do with it.
     pub fn is_effective(&self) -> bool {
-        match self {
-            Action::None => false,
-            Action::System { name } => name.is_available(),
-            _ => true,
-        }
+        *self != Action::None
     }
 
     /// `Action::System` for `name`.
@@ -103,7 +98,8 @@ pub enum SystemAction {
     Paste,
     /// Undo (Ctrl+Z).
     Undo,
-    /// Look up the word under the pointer. No Windows equivalent yet, so it sends nothing.
+    /// Look up the word under the pointer: its definition opens in the default browser. MacPadify
+    /// does this itself, Windows has no shortcut for it.
     LookUp,
     /// Media play or pause.
     MediaPlayPause,
@@ -189,8 +185,8 @@ impl SystemAction {
         }
     }
 
-    /// The Windows 11 shortcut implementing this action, or `None` when Windows has no
-    /// equivalent yet (ROADMAP.md "Open questions"). Shown in the UI as "Task View (Win+Tab)".
+    /// The Windows 11 shortcut implementing this action, or `None` for `LookUp`, which is no
+    /// shortcut. Shown in the UI as "Task View (Win+Tab)".
     pub fn chord(self) -> Option<&'static str> {
         use SystemAction::*;
         Some(match self {
@@ -229,12 +225,6 @@ impl SystemAction {
         })
     }
 
-    /// Whether running this action sends anything. `LookUp` has no Windows equivalent yet, so a
-    /// gesture bound to it must stay with Windows.
-    pub fn is_available(self) -> bool {
-        self.chord().is_some()
-    }
-
     /// Actions that change focus/desktop. The Try-it sandbox only logs these (UI_DESIGN.md §5).
     pub fn is_system_level(self) -> bool {
         matches!(
@@ -249,6 +239,7 @@ impl SystemAction {
                 | Self::AppSwitcher
                 | Self::Search
                 | Self::ShowAppWindows
+                | Self::LookUp
         )
     }
 }

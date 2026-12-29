@@ -105,6 +105,66 @@ pub fn drag_px(
     Vec2::new(sanitize_px(delta_mm.x * k), sanitize_px(delta_mm.y * k))
 }
 
+/// Pointer speed relative to the finger at the slowest: at the middle of the slider a finger moves
+/// the pointer twice as far as it moves itself, on a screen of true size.
+const POINTER_BASE: f32 = 2.0;
+/// Below this finger speed (mm/ms) the pointer is not accelerated: aiming stays exact.
+const POINTER_SLOW: f32 = 0.03;
+/// From this finger speed on, acceleration is complete, mm/ms.
+const POINTER_FAST: f32 = 0.4;
+/// Acceleration adds up to this many times the slow speed, with the slider at its end.
+const POINTER_MAX_BOOST: f32 = 4.0;
+
+/// Pointer acceleration: 1 for a slow finger, rising smoothly to `1 + 4 × acceleration` for a fast
+/// one. Monotonic in both. Non-finite speed counts as standing still.
+pub fn pointer_acceleration(speed_mm_per_ms: f32, acceleration: f32) -> f32 {
+    let v = if speed_mm_per_ms.is_finite() {
+        speed_mm_per_ms
+    } else {
+        0.0
+    };
+    let x = ((v - POINTER_SLOW) / (POINTER_FAST - POINTER_SLOW)).clamp(0.0, 1.0);
+    1.0 + POINTER_MAX_BOOST * slider(acceleration, 0.5) * x * x * (3.0 - 2.0 * x)
+}
+
+/// One pointer frame: finger delta (mm) → pixel delta (sub-pixel, not yet rounded).
+/// `px = mm × dpi/25.4 × 2 × gain(tracking_speed) × pointer_acceleration(speed, acceleration)`,
+/// within ±`MAX_FRAME_PX` per axis.
+pub fn pointer_px(
+    delta_mm: Vec2,
+    speed_mm_per_ms: f32,
+    tracking_speed: f32,
+    acceleration: f32,
+    dpi: f32,
+) -> Vec2 {
+    let k = px_per_mm(dpi)
+        * POINTER_BASE
+        * gain(tracking_speed)
+        * pointer_acceleration(speed_mm_per_ms, acceleration);
+    Vec2::new(sanitize_px(delta_mm.x * k), sanitize_px(delta_mm.y * k))
+}
+
+/// One scroll frame: finger delta (mm) → wheel units (1/120 notch): `x` for the horizontal wheel
+/// (+ scrolls right), `y` for the vertical one (+ scrolls up). `natural`: the content follows the
+/// fingers.
+pub fn wheel_units(delta_mm: Vec2, scroll_speed: f32, natural: bool) -> Vec2 {
+    let k = 120.0 / mm_per_notch(scroll_speed) * if natural { 1.0 } else { -1.0 };
+    Vec2::new(sanitize_px(-delta_mm.x * k), sanitize_px(delta_mm.y * k))
+}
+
+/// A zoom by this factor is one notch of the wheel.
+const ZOOM_PER_NOTCH: f32 = 1.2;
+
+/// A pinch's scale change → wheel units (1/120 notch) with Ctrl, + zooms in. The logarithm makes
+/// a pinch and its reverse cancel out. A scale that is not a positive number gives zero.
+pub fn zoom_units(scale: f32) -> f32 {
+    if scale.is_finite() && scale > 0.0 {
+        sanitize_px(120.0 * scale.ln() / ZOOM_PER_NOTCH.ln())
+    } else {
+        0.0
+    }
+}
+
 /// Pixels per millimetre at `dpi`; non-finite or non-positive DPI falls back to `DEFAULT_DPI`.
 fn px_per_mm(dpi: f32) -> f32 {
     let dpi = if dpi.is_finite() && dpi > 0.0 {

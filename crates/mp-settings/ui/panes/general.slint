@@ -1,8 +1,8 @@
 // General — SETTINGS_SPEC.md §1, §7 and diagnostics.
 import { Bridge } from "../bridge.slint";
-import { Button, LineEdit, ScrollView, Switch, VerticalBox } from "std-widgets.slint";
+import { Button, ComboBox, LineEdit, ScrollView, Switch, VerticalBox } from "std-widgets.slint";
 import { Row, Disclosure, Heading } from "../components/row.slint";
-import { Toggle, Choice, TickSlider } from "common.slint";
+import { Toggle, Choice, TickSlider, BindingPicker, ShortcutField } from "common.slint";
 
 export component GeneralPane inherits ScrollView {
     VerticalBox {
@@ -55,12 +55,10 @@ export component GeneralPane inherits ScrollView {
         Row {
             title: "Pause shortcut";
             key: "general.pause_hotkey";
-            // TODO [P3]: ShortcutRecorder component (UI_DESIGN.md §4).
-            LineEdit {
-                accessible-label: "Pause shortcut";
-                width: 220px;
-                enabled: Bridge.loaded;
-                text <=> Bridge.pause-hotkey;
+            ShortcutField {
+                label: "Pause shortcut";
+                ready: Bridge.loaded;
+                chord <=> Bridge.pause-hotkey;
                 accepted => { Bridge.edited(); }
             }
         }
@@ -99,6 +97,15 @@ export component GeneralPane inherits ScrollView {
             subtitle: "Off: MacPadify ignores its gestures";
             Toggle { accessible-label: "Use this touchpad"; checked <=> Bridge.device-enabled; }
         }
+        if Bridge.devices.length > 0 && Bridge.pointer-engine == 1: Row {
+            title: "Own tracking speed";
+            subtitle: "Off: the tracking speed from Point & Click";
+            Toggle { accessible-label: "Own tracking speed"; checked <=> Bridge.device-custom-tracking-speed; }
+        }
+        if Bridge.devices.length > 0 && Bridge.pointer-engine == 1 && Bridge.device-custom-tracking-speed: Row {
+            title: "Tracking speed on this touchpad";
+            TickSlider { label: "Tracking speed on this touchpad"; low: "Slow"; high: "Fast"; value <=> Bridge.device-tracking-speed; }
+        }
         if Bridge.devices.length > 0 && Bridge.drag-style == 1: Row {
             title: "Three-finger drag on this touchpad";
             subtitle: "Off: three fingers swipe here instead";
@@ -124,8 +131,74 @@ export component GeneralPane inherits ScrollView {
         }
 
         Heading { text: "APP RULES"; }
-        // TODO [P5]: list + add/remove app rules (SETTINGS_SPEC.md §7).
-        Row { title: "Per-app overrides"; subtitle: "Coming soon"; }
+        Row {
+            title: "Add an app";
+            subtitle: new-app.refused
+                ? "Not a program name. Type it as Task Manager shows it under Details, such as photoshop.exe"
+                : "The program's file name, such as photoshop.exe. Its gestures can then differ";
+            new-app := HorizontalLayout {
+                property <bool> refused;
+                spacing: 8px;
+                function add() {
+                    self.refused = !Bridge.add-app-rule(app-name.text);
+                    if !self.refused {
+                        app-name.text = "";
+                    }
+                }
+                app-name := LineEdit {
+                    accessible-label: "Program to add";
+                    placeholder-text: "photoshop.exe";
+                    width: 170px;
+                    enabled: Bridge.loaded;
+                    accepted => { new-app.add(); }
+                }
+                Button {
+                    text: "Add";
+                    accessible-label: "Add the app";
+                    enabled: Bridge.loaded && app-name.text != "";
+                    clicked => { new-app.add(); }
+                }
+            }
+        }
+        if Bridge.app-rules.length > 0: Row {
+            title: "App";
+            subtitle: "The rows below apply to this app only";
+            HorizontalLayout {
+                spacing: 8px;
+                ComboBox {
+                    accessible-label: "App";
+                    model: Bridge.app-rules;
+                    current-index <=> Bridge.app-rule-index;
+                    min-width: 200px;
+                    enabled: Bridge.loaded;
+                    selected => { Bridge.pick-app-rule(); }
+                }
+                Button {
+                    text: "Remove";
+                    accessible-label: "Remove the app";
+                    enabled: Bridge.loaded;
+                    clicked => { Bridge.remove-app-rule(); }
+                }
+            }
+        }
+        if Bridge.app-rules.length > 0: Row {
+            title: "Turn gestures off in this app";
+            subtitle: "Pointer, scrolling, zoom and the secondary click go on";
+            Switch {
+                accessible-label: "Turn gestures off in this app";
+                enabled: Bridge.loaded;
+                checked <=> Bridge.app-disable-all;
+                toggled => { Bridge.set-app-disabled(self.checked); }
+            }
+        }
+        if Bridge.app-rules.length > 0 && !Bridge.app-disable-all: Disclosure {
+            title: "Actions in this app";
+            for b in Bridge.app-bindings: Row {
+                title: b.title;
+                subtitle: b.note;
+                BindingPicker { app: true; label: b.title; binding-key: b.key; action: b.action; custom: b.custom; }
+            }
+        }
 
         Disclosure {
             title: "Diagnostics";

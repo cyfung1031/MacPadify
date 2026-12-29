@@ -9,12 +9,18 @@ export component PointClickPane inherits ScrollView {
         alignment: start;
         Row {
             title: "Look up & data detectors";
+            subtitle: Bridge.look-up == 2 && Bridge.no-pressure
+                ? "This touchpad does not report how hard you press, so it has no force click. Pick another way"
+                : "";
             key: "point_click.look_up";
             preview: "tap3";
             Choice { accessible-label: "Look up & data detectors"; model: Bridge.look-up-options; current-index <=> Bridge.look-up; }
         }
         Row {
             title: "Secondary click";
+            subtitle: Bridge.secondary-click == 1 && Bridge.smart-zoom
+                ? "A two-finger tap waits a moment for the second tap of smart zoom"
+                : "";
             key: "point_click.secondary_click";
             preview: "twofinger-tap";
             Choice { accessible-label: "Secondary click"; model: Bridge.secondary-click-options; current-index <=> Bridge.secondary-click; }
@@ -49,18 +55,15 @@ export component PointClickPane inherits ScrollView {
         Disclosure {
             Row {
                 title: "Pointer engine";
-                subtitle: Bridge.pointer-engine-ready
-                    ? "MacPadify uses a macOS-like acceleration curve"
-                    : "MacPadify's own pointer engine comes in a later version; Windows moves the pointer";
+                subtitle: "MacPadify uses a macOS-like acceleration curve";
                 key: "point_click.pointer_engine";
                 Choice {
                     accessible-label: "Pointer engine";
-                    enabled: Bridge.loaded && Bridge.pointer-engine-ready;
                     model: Bridge.engine-options;
                     current-index <=> Bridge.pointer-engine;
                 }
             }
-            if Bridge.pointer-engine-ready && Bridge.pointer-engine == 1: Row {
+            if Bridge.pointer-engine == 1: Row {
                 title: "Acceleration";
                 key: "point_click.acceleration";
                 TickSlider { label: "Acceleration"; low: "Linear"; high: "Strong"; value <=> Bridge.acceleration; }
@@ -82,6 +85,7 @@ export component PointClickPane inherits ScrollView {
             }
             Row {
                 title: "Palm rejection";
+                subtitle: "Strict also ignores touches near the edges while you type";
                 key: "advanced.palm_rejection";
                 Choice { accessible-label: "Palm rejection"; model: Bridge.palm-options; current-index <=> Bridge.palm-rejection; }
             }

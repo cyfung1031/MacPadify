@@ -14,6 +14,7 @@ pub fn contact(id: u32, x: i32, y: i32, tip: bool) -> RawContact {
         confidence: true,
         width: None,
         height: None,
+        pressure: None,
     }
 }
 

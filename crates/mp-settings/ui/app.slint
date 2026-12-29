@@ -2,6 +2,7 @@
 import { Bridge, BindingRow, LiveContact, LogRow, PreviewSpec } from "bridge.slint";
 import { Button, ComboBox, Palette, Switch, TabWidget, VerticalBox, HorizontalBox, CheckBox } from "std-widgets.slint";
 import { GesturePreview, TouchpadLive } from "components/preview.slint";
+import { ActionEditor } from "components/action_editor.slint";
 import { GestureLog } from "components/gesture_log.slint";
 import { PointClickPane } from "panes/point_click.slint";
 import { ScrollZoomPane } from "panes/scroll_zoom.slint";
@@ -152,6 +153,10 @@ export component AppWindow inherits Window {
     }
 
     if Bridge.sandbox-open: Sandbox {
+        width: parent.width;
+        height: parent.height;
+    }
+    if Bridge.editor-open: ActionEditor {
         width: parent.width;
         height: parent.height;
     }

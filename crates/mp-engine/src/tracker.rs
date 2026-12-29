@@ -19,6 +19,11 @@ const SENSOR_JITTER_MM: f32 = 0.05;
 const VELOCITY_MIN_DT_MS: f32 = SENSOR_JITTER_MM / PINCH_MIN_SPEED;
 /// A contact wider or taller than this is a palm when the device reports its size.
 const PALM_SIZE_MM: f32 = 15.0;
+/// The same with strict palm rejection. A fingertip is about 8 to 11 mm wide.
+const STRICT_PALM_SIZE_MM: f32 = 12.0;
+/// Width of the band along the top and side edges where a contact is a palm while the user types
+/// (strict palm rejection), mm.
+const TYPING_EDGE_MM: f32 = 3.0;
 /// Positions farther than this from the pad origin on either axis are corrupt input.
 const SANE_POS_MM: f32 = 1000.0;
 /// Speed below which a contact is not "moving" for the thumb-pinch test, mm/ms.
@@ -110,6 +115,8 @@ pub struct TrackedContact {
     pub settled: bool,
     /// True on the frame this contact lifted; it is removed on the next frame.
     pub lifted: bool,
+    /// How hard it presses, 0‥1 of the pad's range, when the pad reports it.
+    pub pressure: Option<f32>,
 }
 
 /// Snapshot recognizers consume. Palms are excluded from `contacts`.
@@ -203,6 +210,8 @@ enum Thumbness {
 #[derive(Debug, Clone, Copy)]
 struct Slot {
     c: TrackedContact,
+    /// Judged a palm for good: it lay at an edge of the pad while the user typed.
+    typing_palm: bool,
     /// Reported in the current frame. Slots still unset after pass 1 vanished without a lift.
     seen: bool,
     /// Touching (non-palm, not lifted) at the end of the previous frame.
@@ -309,6 +318,7 @@ pub struct ContactTracker {
     slots: Vec<Slot>,
     last_t: Option<Micros>,
     x_burst: XBurst,
+    typing: bool,
     snapshot: TouchState,
 }
 
@@ -327,11 +337,22 @@ impl ContactTracker {
             slots: Vec::with_capacity(2 * MAX_CONTACTS),
             last_t: None,
             x_burst: XBurst::default(),
+            typing: false,
             snapshot: TouchState {
                 contacts: Vec::with_capacity(2 * MAX_CONTACTS),
                 ..TouchState::default()
             },
         }
+    }
+
+    /// Whether the user is typing, for strict palm rejection. Holds until it is set again.
+    pub fn set_typing(&mut self, typing: bool) {
+        self.typing = typing;
+    }
+
+    /// Whether any contact, a palm included, is on the pad.
+    pub fn is_touched(&self) -> bool {
+        self.slots.iter().any(|s| !s.c.lifted)
     }
 
     /// Fold a frame into the tracker and return the snapshot for recognizers. The snapshot is
@@ -342,7 +363,9 @@ impl ContactTracker {
     ///   non-monotonic clock never yields negative or inflated time. A zero `dt` moves positions but leaves
     ///   velocity unchanged.
     /// - A contact is a palm when palm rejection is on and its HID confidence is off or its
-    ///   reported size exceeds 15 mm. Palms are tracked but not counted.
+    ///   reported size exceeds 15 mm (12 mm when strict). When strict, a contact that landed at
+    ///   the top or a side edge and is still there while the user types is a palm until it lifts.
+    ///   Palms are tracked but not counted.
     /// - A palm that turns into a finger starts a new lifetime at its current position, so the
     ///   jump is not treated as motion and the settle quarantine applies again.
     /// - Thumb: latched per contact lifetime, never re-decided per frame. A lowest contact in
@@ -385,21 +408,37 @@ impl ContactTracker {
             if frame.contacts[..idx].iter().any(|c| c.id == contact.id) {
                 continue;
             }
+            let pos = sane_pos(contact.pos);
+            let known = self.slots.iter().position(|s| s.c.id == contact.id);
+            let strict = cfg.palm_rejection == PalmRejection::Strict;
+            let typing_palm = strict && known.is_some_and(|i| self.slots[i].typing_palm)
+                || strict
+                    && self.typing
+                    && pos.is_some_and(|p| {
+                        let landed = known.map_or(p, |i| self.slots[i].c.start_pos);
+                        in_typing_band(cfg, landed) && in_typing_band(cfg, p)
+                    });
+            let limit = if strict {
+                STRICT_PALM_SIZE_MM
+            } else {
+                PALM_SIZE_MM
+            };
             let palm = cfg.palm_rejection != PalmRejection::Off
-                && (!contact.confidence || oversized(contact.size));
+                && (!contact.confidence || oversized(contact.size, limit) || typing_palm);
             let class = if palm {
                 ContactClass::Palm
             } else {
                 ContactClass::Finger
             };
-            let pos = sane_pos(contact.pos);
             let lifting = contact.phase == ContactPhase::Up;
 
-            match self.slots.iter().position(|s| s.c.id == contact.id) {
+            match known {
                 Some(i) => {
                     let s = &mut self.slots[i];
                     s.seen = true;
                     s.c.class = class;
+                    s.c.pressure = contact.pressure;
+                    s.typing_palm = typing_palm;
                     let reanchor = !palm && !s.was_touching;
                     let raw = pos.unwrap_or(s.raw);
                     if reanchor {
@@ -444,7 +483,9 @@ impl ContactTracker {
                             class,
                             settled: false,
                             lifted: false,
+                            pressure: contact.pressure,
                         },
+                        typing_palm,
                         seen: true,
                         was_touching: false,
                         was_finger: false,
@@ -875,11 +916,16 @@ fn sane_pos(p: Vec2) -> Option<Vec2> {
     ok.then_some(p)
 }
 
-/// True when a reported size is finite and larger than the palm threshold on either axis.
-fn oversized(size: Option<Vec2>) -> bool {
-    size.is_some_and(|s| {
-        s.x.is_finite() && s.y.is_finite() && (s.x > PALM_SIZE_MM || s.y > PALM_SIZE_MM)
-    })
+/// Whether `pos` is in the band at the top or a side edge where a typing hand may touch the pad.
+fn in_typing_band(cfg: &EngineConfig, pos: Vec2) -> bool {
+    pos.y <= TYPING_EDGE_MM
+        || pos.x <= TYPING_EDGE_MM
+        || pos.x >= cfg.pad_size_mm.x - TYPING_EDGE_MM
+}
+
+/// True when a reported size is finite and larger than `limit` on either axis.
+fn oversized(size: Option<Vec2>, limit: f32) -> bool {
+    size.is_some_and(|s| s.x.is_finite() && s.y.is_finite() && (s.x > limit || s.y > limit))
 }
 
 #[cfg(test)]
@@ -900,6 +946,7 @@ mod tests {
             phase: ContactPhase::Move,
             confidence: true,
             size: None,
+            pressure: None,
         }
     }
 
@@ -1250,54 +1297,77 @@ mod tests {
         assert!(s.contacts.iter().all(|c| c.class == ContactClass::Finger));
     }
 
-    /// MP-30: strict palm rejection is labelled "later version" exactly as long as it sees every
-    /// contact like normal does.
-    #[test]
-    fn strict_palm_rejection_differs_from_normal_only_once_it_is_ready() {
-        let classes = |mode| {
-            let mut cfg = cfg();
-            cfg.palm_rejection = mode;
-            let mut seen = Vec::new();
-            // Every corner and the middle of the pad, sure and unsure, small to palm-sized.
-            for (x, y) in [
-                (1.0, 1.0),
-                (99.0, 1.0),
-                (1.0, 64.0),
-                (99.0, 64.0),
-                (50.0, 30.0),
-            ] {
-                for confidence in [true, false] {
-                    for size in [None, Some(5.0), Some(12.0), Some(14.9), Some(20.0)] {
-                        let mut tr = ContactTracker::new();
-                        let c = Contact {
-                            confidence,
-                            size: size.map(|s| Vec2::new(s, s)),
-                            ..down(1, x, y)
-                        };
-                        seen.push(tr.update(&frame(0, &[c]), &cfg).count);
-                    }
-                }
-            }
-            seen
-        };
-        let differs = classes(PalmRejection::Strict) != classes(PalmRejection::Normal);
-        assert_eq!(differs, mp_config::system_plan::STRICT_PALM_READY);
-        assert_ne!(classes(PalmRejection::Off), classes(PalmRejection::Normal));
+    fn strict() -> EngineConfig {
+        EngineConfig {
+            palm_rejection: PalmRejection::Strict,
+            ..cfg()
+        }
     }
 
     #[test]
-    fn palm_rejection_strict_still_rejects_palms() {
-        // Strict's edge-band rejection needs a typing signal the engine does not have yet
-        // (GESTURE_ENGINE.md §3), so Strict currently rejects exactly what Normal does.
-        let mut cfg = cfg();
-        cfg.palm_rejection = PalmRejection::Strict;
-        let mut tr = ContactTracker::new();
-        let palm = Contact {
+    fn strict_palm_rejection_takes_a_smaller_contact_for_a_palm() {
+        for (size, normal, strictly) in [(11.0, 1, 1), (13.0, 1, 0), (16.0, 0, 0)] {
+            let c = Contact {
+                size: Some(Vec2::new(size, size)),
+                ..down(1, 50.0, 30.0)
+            };
+            let count = |cfg| ContactTracker::new().update(&frame(0, &[c]), &cfg).count;
+            assert_eq!(count(cfg()), normal, "{size} mm, normal");
+            assert_eq!(count(strict()), strictly, "{size} mm, strict");
+        }
+        let unsure = Contact {
             confidence: false,
-            ..down(2, 60.0, 50.0)
+            ..down(1, 50.0, 30.0)
         };
-        let s = tr.update(&frame(0, &[down(1, 10.0, 10.0), palm]), &cfg);
-        assert_eq!(s.count, 1);
+        let s = ContactTracker::new()
+            .update(&frame(0, &[unsure]), &strict())
+            .count;
+        assert_eq!(s, 0);
+    }
+
+    #[test]
+    fn strict_ignores_the_top_and_side_edges_while_the_user_types() {
+        let at = |cfg: &EngineConfig, typing, x, y| {
+            let mut tr = ContactTracker::new();
+            tr.set_typing(typing);
+            tr.update(&frame(0, &[down(1, x, y)]), cfg).count
+        };
+        for (x, y, edge) in [
+            (50.0, 1.0, true),
+            (1.0, 30.0, true),
+            (99.0, 30.0, true),
+            (50.0, 30.0, false),
+            (50.0, 64.0, false),
+        ] {
+            assert_eq!(at(&strict(), true, x, y), u8::from(!edge), "{x}, {y}");
+            assert_eq!(at(&strict(), false, x, y), 1, "{x}, {y}: not typing");
+            assert_eq!(at(&cfg(), true, x, y), 1, "{x}, {y}: normal");
+        }
+    }
+
+    #[test]
+    fn a_hand_resting_at_the_edge_is_a_palm_from_the_first_key_until_it_lifts() {
+        let mut tr = ContactTracker::new();
+        let cfg = strict();
+        assert_eq!(tr.update(&frame(0, &[down(1, 1.0, 30.0)]), &cfg).count, 1);
+        tr.set_typing(true);
+        assert_eq!(tr.update(&frame(8, &[mv(1, 1.0, 30.0)]), &cfg).count, 0);
+        tr.set_typing(false);
+        assert_eq!(tr.update(&frame(16, &[mv(1, 20.0, 30.0)]), &cfg).count, 0);
+        tr.update(&frame(24, &[]), &cfg);
+        assert_eq!(tr.update(&frame(32, &[down(1, 1.0, 30.0)]), &cfg).count, 1);
+    }
+
+    #[test]
+    fn a_finger_that_came_to_the_edge_from_the_middle_stays_a_finger() {
+        let mut tr = ContactTracker::new();
+        let cfg = strict();
+        tr.update(&frame(0, &[down(1, 10.0, 30.0)]), &cfg);
+        tr.set_typing(true);
+        for i in 1..=5 {
+            let s = tr.update(&frame(8 * i, &[mv(1, 10.0 - 1.8 * i as f32, 30.0)]), &cfg);
+            assert_eq!(s.count, 1);
+        }
     }
 
     #[test]

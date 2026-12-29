@@ -192,6 +192,7 @@ impl Pipeline {
                 confidence: true,
                 width: None,
                 height: None,
+                pressure: None,
             });
             self.next_id += 1;
         }
@@ -497,22 +498,21 @@ fn three_finger_motion_with_drag_enabled_is_a_drag_never_a_swipe() {
 
 // ───────────────────────────────── taps ─────────────────────────────────
 
-/// Three-finger tap with default settings: look up has no keystroke on Windows, so MacPadify
-/// leaves the tap to Windows (`SystemPlan`) and does not recognize it either.
+/// Three-finger tap with default settings: Look up, once, and Windows leaves the tap alone.
 #[test]
-fn three_finger_tap_with_default_look_up_is_left_to_windows() {
+fn three_finger_tap_looks_up_by_default() {
     let mut p = Pipeline::new(Settings::default());
     p.place(&[(200, 300), (300, 300), (400, 300)]);
     p.hold(40);
     p.lift_all();
     p.idle(10);
 
-    assert!(p.events.is_empty(), "{:?}", p.events);
-    assert!(p.commands().is_empty());
+    assert_eq!(p.commands(), [OutputCommand::LookUp]);
     let plan = mp_config::SystemPlan::from_settings(&Settings::default());
-    assert!(!plan
-        .0
-        .contains_key(&mp_config::SystemTouchpadKey::ThreeFingerTapEnabled));
+    assert_eq!(
+        plan.0[&mp_config::SystemTouchpadKey::ThreeFingerTapEnabled],
+        0
+    );
 }
 
 /// The same tap with a custom look up action runs it once.
@@ -833,18 +833,36 @@ fn two_finger_pan_in_the_middle_produces_no_output_left_to_windows() {
     assert!(p.out.is_empty(), "no output: {:?}", p.out);
 }
 
-/// A lone two-finger tap is tap-to-click territory for Windows. It stays pending for the double-tap
-/// window and then emits nothing.
+/// The secondary click of a lone two-finger tap. While smart zoom waits for a second tap Windows
+/// must not click on the first one, so MacPadify does, once no second tap can come any more
+/// (review finding 1).
 #[test]
-fn lone_two_finger_tap_emits_nothing_even_after_the_double_tap_window() {
-    let mut p = Pipeline::new(Settings::default());
-    p.place(&[(400, 300), (600, 300)]);
-    p.hold(40);
-    p.lift_all();
-    p.idle(600); // double_tap_window_ms default is 300
-
-    assert!(p.events.is_empty(), "{:?}", p.events);
-    assert!(p.out.is_empty(), "{:?}", p.out);
+fn a_lone_two_finger_tap_is_one_secondary_click_after_the_double_tap_window() {
+    let click = [true, false].map(|down| OutputCommand::Button {
+        button: Button::Secondary,
+        down,
+    });
+    let tap = |s: &Settings, idle| {
+        let mut p = Pipeline::new(s.clone());
+        p.place(&[(400, 300), (600, 300)]);
+        p.hold(40);
+        p.lift_all();
+        p.idle(idle);
+        p.commands()
+    };
+    let windows_clicks = |s: &Settings| {
+        mp_config::SystemPlan::from_settings(s).0
+            [&mp_config::SystemTouchpadKey::TwoFingerTapEnabled]
+            == 1
+    };
+    let mut s = Settings::default();
+    assert!(!windows_clicks(&s));
+    assert!(tap(&s, 200).is_empty()); // double_tap_window_ms default is 300
+    assert_eq!(tap(&s, 600), click);
+    // Without smart zoom Windows clicks, at once, and MacPadify does not.
+    s.scroll_zoom.smart_zoom = false;
+    assert!(windows_clicks(&s));
+    assert!(tap(&s, 600).is_empty());
 }
 
 /// Two quick two-finger taps: `DoubleTap{2}`, which smart zoom (on by default) maps to Ctrl+0.

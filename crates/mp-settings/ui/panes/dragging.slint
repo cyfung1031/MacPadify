@@ -9,12 +9,15 @@ export component DraggingPane inherits ScrollView {
         alignment: start;
         Row {
             title: "Dragging style";
+            subtitle: Bridge.drag-style == 3
+                ? "Tap, then touch and move. The item stays held when you lift; tap once to drop it"
+                : "";
             key: "dragging.style";
             preview: "drag3";
             // TODO [P6]: three illustrated cards (UI_DESIGN.md §3) instead of a dropdown.
             Choice { accessible-label: "Dragging style"; model: Bridge.drag-style-options; current-index <=> Bridge.drag-style; }
         }
-        if Bridge.drag-style == 1: Row {
+        if Bridge.drag-style == 1 || Bridge.drag-style == 3: Row {
             title: "Drag button";
             key: "dragging.button";
             Choice { accessible-label: "Drag button"; model: Bridge.drag-button-options; current-index <=> Bridge.drag-button; }

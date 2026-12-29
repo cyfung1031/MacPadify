@@ -51,11 +51,53 @@ struct State {
     devices: Vec<mp_core::DeviceInfo>,
     /// The change at sign-in that General offers (`StartupConflict::id`), and since when.
     startup_conflict: Option<(u64, Instant)>,
+    /// What the action editor edits, while it is open.
+    editing: Option<EditTarget>,
     /// The agent records the touchpad it is told to (`Capabilities::record_device`).
     record_device: bool,
     /// Bound once to the Bridge and updated in place (no new model per frame).
     live_contacts: Rc<VecModel<LiveContact>>,
     gesture_log: Rc<VecModel<LogRow>>,
+}
+
+/// The binding the action editor is open for.
+#[derive(Debug, Clone, PartialEq)]
+struct EditTarget {
+    /// `Bindings` field name.
+    key: String,
+    /// The app whose rule holds it; `None` for the binding used everywhere.
+    app: Option<String>,
+}
+
+impl EditTarget {
+    /// The action it has now.
+    fn action(&self, s: &Settings) -> mp_config::Action {
+        let own = self.app.as_deref().and_then(|app| {
+            mp_config::matching_rule(&s.app_rules, app).and_then(|r| r.bindings.get(&self.key))
+        });
+        own.cloned().unwrap_or_else(|| {
+            vm::binding_mut(&mut s.bindings.clone(), &self.key)
+                .cloned()
+                .unwrap_or_default()
+        })
+    }
+
+    /// Stores `action` in `s`. Does nothing when the app's rule is gone.
+    fn store(&self, s: &mut Settings, action: mp_config::Action) {
+        match &self.app {
+            Some(app) => {
+                let same = |r: &&mut mp_config::AppRule| r.process.eq_ignore_ascii_case(app);
+                if let Some(rule) = s.app_rules.iter_mut().find(same) {
+                    rule.bindings.insert(self.key.clone(), action);
+                }
+            }
+            None => {
+                if let Some(slot) = vm::binding_mut(&mut s.bindings, &self.key) {
+                    *slot = action;
+                }
+            }
+        }
+    }
 }
 
 impl State {
@@ -130,27 +172,8 @@ fn run_window() -> Result<(), slint::PlatformError> {
             });
         });
     }
-    {
-        let weak = ui.as_weak();
-        bridge.on_set_binding(move |key, index| {
-            let Some(ui) = weak.upgrade() else { return };
-            let Some(action) = vm::action_from_index(index) else {
-                // There is no editor yet [P3]: the picker shows the stored action again.
-                STATE.with(|s| refresh(&ui.global::<Bridge<'_>>(), &s.borrow()));
-                return;
-            };
-            STATE.with(|s| {
-                let st = &mut *s.borrow_mut();
-                // Read the window's values too: a slider moved just before the pick is not in
-                // `st.settings` until the agent replies.
-                let mut settings = read_window(&ui.global::<Bridge<'_>>(), st);
-                if let Some(slot) = vm::binding_mut(&mut settings.bindings, &key) {
-                    *slot = action;
-                }
-                send_edit(&ui, st, settings);
-            });
-        });
-    }
+    connect_actions(&ui, &bridge);
+    connect_app_rules(&ui, &bridge);
     bridge.on_warning_for(|key, _serial| {
         STATE.with(|s| {
             s.borrow()
@@ -236,6 +259,171 @@ fn run_window() -> Result<(), slint::PlatformError> {
     bridge.on_start_agent(start_agent);
 
     ui.run()
+}
+
+/// Sends the window's settings after `change`. The other controls are read too: a slider moved
+/// just before is not in `st.settings` until the agent replies.
+fn edit(ui: &AppWindow, change: impl FnOnce(&mut Settings)) {
+    STATE.with(|s| {
+        let st = &mut *s.borrow_mut();
+        let b = ui.global::<Bridge<'_>>();
+        let mut settings = read_window(&b, st);
+        change(&mut settings);
+        send_edit(ui, st, settings);
+        // Rows whose number or text depends on what changed.
+        refresh(&b, st);
+    });
+}
+
+/// The rule picked in General, by its app.
+fn picked_app(b: &Bridge<'_>) -> Option<String> {
+    let i = usize::try_from(b.get_app_rule_index()).ok()?;
+    b.get_app_rules().row_data(i).map(Into::into)
+}
+
+/// Opens the action editor for binding `key`, of the picked app when `app` is set.
+fn open_editor(ui: &AppWindow, app: bool, key: &str) {
+    let b = ui.global::<Bridge<'_>>();
+    let target = EditTarget {
+        key: key.to_owned(),
+        app: if app { picked_app(&b) } else { None },
+    };
+    let title = vm::MAIN_BINDINGS
+        .iter()
+        .chain(vm::EXTRA_BINDINGS)
+        .find(|(k, _)| *k == key)
+        .map_or(key, |(_, title)| title);
+    b.set_editor_title(match &target.app {
+        Some(app) => format!("{title} in {app}").into(),
+        None => title.into(),
+    });
+    b.set_editor_error("".into());
+    STATE.with(|s| {
+        let st = &mut *s.borrow_mut();
+        vm::write_editor(&b, &vm::EditorView::of(&target.action(&st.settings)));
+        st.editing = Some(target);
+        // The picker says "Custom…"; until something is saved the stored action stands.
+        refresh(&b, st);
+    });
+    b.set_editor_open(true);
+}
+
+/// The action pickers, the action editor and the shortcut recorder.
+fn connect_actions(ui: &AppWindow, bridge: &Bridge<'_>) {
+    let weak = ui.as_weak();
+    bridge.on_set_binding(move |key, index| {
+        let Some(ui) = weak.upgrade() else { return };
+        match vm::action_from_index(index) {
+            Some(action) => edit(&ui, |s| {
+                if let Some(slot) = vm::binding_mut(&mut s.bindings, &key) {
+                    *slot = action;
+                }
+            }),
+            None => open_editor(&ui, false, &key),
+        }
+    });
+    let weak = ui.as_weak();
+    bridge.on_edit_action(move |app, key| {
+        if let Some(ui) = weak.upgrade() {
+            open_editor(&ui, app, &key);
+        }
+    });
+    let weak = ui.as_weak();
+    bridge.on_editor_save(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        let b = ui.global::<Bridge<'_>>();
+        match vm::read_editor(&b).action() {
+            Ok(action) => {
+                b.set_editor_open(false);
+                if let Some(target) = STATE.with(|s| s.borrow_mut().editing.take()) {
+                    edit(&ui, |s| target.store(s, action));
+                }
+            }
+            Err(why) => b.set_editor_error(why.into()),
+        }
+    });
+    let weak = ui.as_weak();
+    bridge.on_editor_cancel(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        ui.global::<Bridge<'_>>().set_editor_open(false);
+        STATE.with(|s| s.borrow_mut().editing = None);
+    });
+    bridge.on_record_key(|text, ctrl, alt, shift, win| {
+        let held = vm::Held {
+            ctrl,
+            alt,
+            shift,
+            win,
+        };
+        vm::recorded_chord(&text, held).unwrap_or_default().into()
+    });
+}
+
+/// The app rules in General.
+fn connect_app_rules(ui: &AppWindow, bridge: &Bridge<'_>) {
+    let weak = ui.as_weak();
+    bridge.on_add_app_rule(move |text| {
+        let Some(ui) = weak.upgrade() else {
+            return false;
+        };
+        let Some(process) = vm::process_name(&text) else {
+            return false;
+        };
+        let b = ui.global::<Bridge<'_>>();
+        edit(&ui, |s| {
+            let i = vm::add_app_rule(&mut s.app_rules, &process);
+            b.set_app_rule_index(i as i32);
+        });
+        true
+    });
+    // Each change names its rule by the app, not by its place: the list may have changed.
+    let weak = ui.as_weak();
+    bridge.on_remove_app_rule(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        if let Some(app) = picked_app(&ui.global::<Bridge<'_>>()) {
+            edit(&ui, |s| s.app_rules.retain(|r| r.process != app));
+        }
+    });
+    let weak = ui.as_weak();
+    bridge.on_pick_app_rule(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        STATE.with(|s| {
+            vm::write_app_rules(&ui.global::<Bridge<'_>>(), &s.borrow().settings.app_rules)
+        });
+    });
+    let weak = ui.as_weak();
+    bridge.on_set_app_disabled(move |off| {
+        let Some(ui) = weak.upgrade() else { return };
+        if let Some(app) = picked_app(&ui.global::<Bridge<'_>>()) {
+            edit(&ui, |s| {
+                for r in s.app_rules.iter_mut().filter(|r| r.process == app) {
+                    r.disable_all = off;
+                }
+            });
+        }
+    });
+    let weak = ui.as_weak();
+    bridge.on_set_app_binding(move |key, index| {
+        let Some(ui) = weak.upgrade() else { return };
+        let pick = vm::AppPick::from_index(index);
+        if pick == vm::AppPick::Custom {
+            return open_editor(&ui, true, &key);
+        }
+        if let Some(app) = picked_app(&ui.global::<Bridge<'_>>()) {
+            edit(&ui, |s| {
+                for r in s.app_rules.iter_mut().filter(|r| r.process == app) {
+                    match &pick {
+                        vm::AppPick::Own(a) => {
+                            r.bindings.insert(key.to_string(), a.clone());
+                        }
+                        _ => {
+                            r.bindings.remove(key.as_str());
+                        }
+                    }
+                }
+            });
+        }
+    });
 }
 
 /// Whether an agent `Error` closes this window. The agent sends `SETTINGS_OPEN_ERROR` when it
@@ -447,6 +635,7 @@ fn refresh(b: &Bridge<'_>, st: &State) {
         // Stand-in settings say "on", but the agent is off until the file is sorted out.
         b.set_enabled(false);
     }
+    vm::write_app_rules(b, &st.settings.app_rules);
     refresh_devices(b, st);
     b.set_banner(banner_text(&st.warnings).into());
     b.set_warnings_serial(b.get_warnings_serial().wrapping_add(1));
@@ -512,8 +701,7 @@ fn recording_text(
 fn read_window(b: &Bridge<'_>, st: &State) -> Settings {
     let mut settings = vm::read(b, &st.settings);
     if let Some(key) = picked_device(b, st).map(|d| &d.key) {
-        let base = settings.devices.get(key).cloned();
-        match vm::read_device(b).overrides(base.as_ref()) {
+        match vm::read_device(b).overrides() {
             Some(o) => {
                 settings.devices.insert(key.clone(), o);
             }
@@ -572,8 +760,10 @@ fn refresh_devices(b: &Bridge<'_>, st: &State) {
         })
         .collect();
     b.set_devices(ModelRc::new(VecModel::from(names)));
-    let overrides = picked_device(b, st).and_then(|d| st.settings.devices.get(&d.key));
-    vm::write_device(b, &vm::DeviceView::of(overrides, &st.settings.dragging));
+    let picked = picked_device(b, st);
+    b.set_no_pressure(picked.is_some_and(|d| !d.reports_pressure));
+    let overrides = picked.and_then(|d| st.settings.devices.get(&d.key));
+    vm::write_device(b, &vm::DeviceView::of(overrides, &st.settings));
 }
 
 fn apply_status(b: &Bridge<'_>, st: &mut State, s: &mp_ipc::AgentStatus) {
@@ -770,6 +960,31 @@ mod tests {
 
         assert!(!ok);
         assert!(sent.is_empty());
+    }
+
+    #[test]
+    fn the_editor_stores_into_the_app_it_was_opened_for() {
+        let custom = mp_config::Action::Keys {
+            chord: mp_config::KeyChord::new("Ctrl+K"),
+        };
+        let target = |app: Option<&str>| EditTarget {
+            key: "tap_four".into(),
+            app: app.map(Into::into),
+        };
+        let mut s = Settings::default();
+        vm::add_app_rule(&mut s.app_rules, "a.exe");
+        vm::add_app_rule(&mut s.app_rules, "b.exe");
+        let everywhere = s.bindings.tap_four.clone();
+        assert_eq!(target(Some("b.exe")).action(&s), everywhere);
+        target(Some("b.exe")).store(&mut s, custom.clone());
+        assert_eq!(target(Some("b.exe")).action(&s), custom);
+        assert!(s.app_rules[0].bindings.is_empty());
+        assert_eq!(s.bindings.tap_four, everywhere);
+        target(None).store(&mut s, custom.clone());
+        assert_eq!(s.bindings.tap_four, custom);
+        let before = s.clone();
+        target(Some("gone.exe")).store(&mut s, custom);
+        assert_eq!(s, before);
     }
 
     #[test]

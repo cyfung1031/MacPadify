@@ -1,22 +1,17 @@
 // More Gestures — SETTINGS_SPEC.md §4 and §6 (action pickers).
 import { Bridge } from "../bridge.slint";
-import { ComboBox, ScrollView, VerticalBox } from "std-widgets.slint";
+import { ScrollView, VerticalBox } from "std-widgets.slint";
 import { Row, Disclosure, Heading } from "../components/row.slint";
-import { Toggle, Choice, TickSlider, Number } from "common.slint";
-
-component BindingPicker inherits ComboBox {
-    in property <string> binding-key;
-    model: Bridge.action-options;
-    min-width: 220px;
-    enabled: Bridge.loaded;
-    selected => { Bridge.set-binding(root.binding-key, self.current-index); }
-}
+import { Toggle, Choice, TickSlider, Number, BindingPicker } from "common.slint";
 
 export component GesturesPane inherits ScrollView {
     VerticalBox {
         alignment: start;
         Row {
             title: "Swipe between pages";
+            subtitle: (Bridge.swipe-between-pages == 1 || Bridge.swipe-between-pages == 3) && Bridge.scroll-engine == 0
+                ? "While Windows scrolls, browsers do the two-finger swipe themselves"
+                : "";
             key: "gestures.swipe_between_pages";
             preview: "swipe2-h";
             Choice { accessible-label: "Swipe between pages"; model: Bridge.page-swipe-options; current-index <=> Bridge.swipe-between-pages; }
@@ -51,27 +46,21 @@ export component GesturesPane inherits ScrollView {
         }
         Row {
             title: "Launchpad";
-            subtitle: Bridge.thumb-pinch-ready
-                ? "Pinch with thumb and three fingers — opens Start"
-                : "Comes in a later version: MacPadify does not recognize this gesture yet";
+            subtitle: "Pinch with thumb and three fingers — opens Start";
             key: "gestures.launchpad";
             preview: "thumb-pinch-in";
             Toggle {
                 accessible-label: "Launchpad";
-                enabled: Bridge.loaded && Bridge.thumb-pinch-ready;
                 checked <=> Bridge.launchpad;
             }
         }
         Row {
             title: "Show Desktop";
-            subtitle: Bridge.thumb-pinch-ready
-                ? "Spread with thumb and three fingers"
-                : "Comes in a later version: MacPadify does not recognize this gesture yet";
+            subtitle: "Spread with thumb and three fingers";
             key: "gestures.show_desktop";
             preview: "thumb-spread";
             Toggle {
                 accessible-label: "Show Desktop";
-                enabled: Bridge.loaded && Bridge.thumb-pinch-ready;
                 checked <=> Bridge.show-desktop;
             }
         }
@@ -81,7 +70,7 @@ export component GesturesPane inherits ScrollView {
             title: b.title;
             subtitle: b.note;
             key: "bindings." + b.key;
-            BindingPicker { accessible-label: b.title; binding-key: b.key; current-index: b.action; }
+            BindingPicker { label: b.title; binding-key: b.key; action: b.action; custom: b.custom; }
         }
 
         Disclosure {
@@ -89,7 +78,7 @@ export component GesturesPane inherits ScrollView {
                 title: b.title;
                 subtitle: b.note;
                 key: "bindings." + b.key;
-                BindingPicker { accessible-label: b.title; binding-key: b.key; current-index: b.action; }
+                BindingPicker { label: b.title; binding-key: b.key; action: b.action; custom: b.custom; }
             }
             Row {
                 title: "Swipe distance (mm)";

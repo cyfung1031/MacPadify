@@ -20,6 +20,7 @@
 use mp_core::geom::Direction;
 use mp_core::Vec2;
 
+use super::thumb_pinch::hand_opposes;
 use super::{Proposal, Recognizer, RecognizerId};
 use crate::config::EngineConfig;
 use crate::event::{EventBuf, GestureEvent, GestureKind, Phase};
@@ -93,6 +94,7 @@ impl SwipeRecognizer {
         if !(major > 0.0
             && major >= cfg.swipe_min_distance_mm
             && major >= cfg.swipe_direction_ratio * minor)
+            || (cfg.thumb_pinch && hand_opposes(s))
         {
             return Proposal::Possible;
         }
@@ -206,6 +208,7 @@ mod tests {
             class: ContactClass::Finger,
             settled,
             lifted: false,
+            pressure: None,
         }
     }
 

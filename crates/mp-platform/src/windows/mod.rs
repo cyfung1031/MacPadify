@@ -11,6 +11,7 @@ pub mod hook;
 pub mod hotkeys;
 pub mod instance;
 pub mod keys;
+pub mod lookup;
 pub mod perf;
 pub mod pipe;
 pub mod rawinput;

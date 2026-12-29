@@ -5,7 +5,8 @@
 //! smoothing history, sub-pixel remainders. So at most one device may run a continuous gesture
 //! at a time. The first device whose `Begin` arrives owns it until its own `End` or `Cancel`;
 //! continuous events of any other device are dropped meanwhile, so it can neither move nor
-//! release the owner's gesture. Discrete gestures (taps, swipes) are never filtered.
+//! release the owner's gesture. A scroll that only coasts is no gesture of a hand any more: another
+//! device's `Begin` takes over from it. Discrete gestures (taps, swipes) are never filtered.
 
 use mp_core::DeviceId;
 use mp_engine::{GestureEvent, GestureKind, Phase};
@@ -13,6 +14,8 @@ use mp_engine::{GestureEvent, GestureKind, Phase};
 #[derive(Debug, Default)]
 pub struct ContinuousOwner {
     owner: Option<DeviceId>,
+    /// The owner's fingers have lifted and its scroll coasts.
+    coasting: bool,
 }
 
 impl ContinuousOwner {
@@ -22,8 +25,11 @@ impl ContinuousOwner {
             return true;
         }
         match (ev.phase, self.owner) {
-            (Phase::Begin, None) => {
+            (Phase::Begin, owner)
+                if owner.is_none() || (self.coasting && owner != Some(source)) =>
+            {
                 self.owner = Some(source);
+                self.coasting = false;
                 true
             }
             (_, Some(o)) if o != source => {
@@ -34,10 +40,13 @@ impl ContinuousOwner {
                 false
             }
             (Phase::End | Phase::Cancel, Some(_)) => {
-                self.owner = None;
+                self.clear();
                 true
             }
-            (Phase::Begin | Phase::Change | Phase::Discrete, Some(_)) => true,
+            (Phase::Begin | Phase::Change | Phase::Discrete, Some(_)) => {
+                self.coasting = matches!(ev.kind, GestureKind::Scroll { momentum: true, .. });
+                true
+            }
             // No owner: a Change/End/Cancel of a gesture that never began here (or that lost
             // the race for ownership). The mapper ignores these without a held button; letting
             // them through keeps its own stuck-button guards in charge.
@@ -52,7 +61,7 @@ impl ContinuousOwner {
 
     /// Forget the owner (everything was released).
     pub fn clear(&mut self) {
-        self.owner = None;
+        *self = ContinuousOwner::default();
     }
 }
 
@@ -164,6 +173,45 @@ mod tests {
         );
         assert_eq!(presses(&out), vec![true, false, true, false]);
         assert_eq!(owner.owner(), None);
+    }
+
+    /// The first touchpad's scroll coasts for a second; the second one works meanwhile, and the
+    /// rest of the coasting goes nowhere.
+    #[test]
+    fn a_coasting_scroll_gives_way_to_another_device() {
+        let scroll = |phase, ms, dy, momentum| GestureEvent {
+            t: Micros::from_ms(ms),
+            phase,
+            kind: GestureKind::Scroll {
+                delta: Vec2::new(0.0, dy),
+                momentum,
+            },
+        };
+        let mut owner = ContinuousOwner::default();
+        let mut events = vec![
+            (1, scroll(Phase::Begin, 0, 0.0, false)),
+            (2, drag(Phase::Begin, 1, 0.0)),
+            (1, scroll(Phase::Change, 8, 9.0, false)),
+            (1, scroll(Phase::Change, 16, 9.0, true)),
+            (2, drag(Phase::Begin, 20, 0.0)),
+            (1, scroll(Phase::Change, 24, 9.0, true)),
+            (2, drag(Phase::Change, 30, 5.0)),
+            (2, drag(Phase::End, 40, 0.0)),
+            (1, scroll(Phase::Change, 48, 9.0, true)),
+        ];
+        let out = run(&mut owner, &events);
+        assert_eq!(presses(&out), vec![true, false]);
+        let wheels = |out: &[OutputCommand]| {
+            out.iter()
+                .filter(|c| matches!(c, OutputCommand::Wheel { .. }))
+                .count()
+        };
+        assert_eq!(wheels(&out), 2, "{out:?}");
+        assert_eq!(owner.owner(), None);
+        // Fingers on the pad are not taken over from.
+        events.remove(3);
+        let out = run(&mut ContinuousOwner::default(), &events[..4]);
+        assert!(presses(&out).is_empty());
     }
 
     #[test]

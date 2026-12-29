@@ -8,13 +8,13 @@ use std::time::Duration;
 
 use crossbeam_channel::{Receiver, Select, Sender, TryRecvError, TrySendError};
 use mp_actions::{ActionMapper, MapContext};
-use mp_config::{Settings, Shell};
+use mp_config::{PalmRejection, Settings, Shell};
 use mp_core::{CommandBatch, DeviceId, DeviceInfo, Frame, Micros, OutputCommand};
 use mp_engine::{DevicePipeline, EngineConfig, GestureEvent, Phase};
 use mp_ipc::GestureLogEntry;
 use mp_platform::{Displays, ForegroundApp, InputEvent, KeyWatch};
 
-use crate::msg::{AgentMsg, EngineCtl};
+use crate::msg::{AgentMsg, EngineCtl, RunMode};
 use crate::ownership::ContinuousOwner;
 use crate::recorder::RecordTap;
 
@@ -65,6 +65,11 @@ enum Turn {
 /// the C of Ctrl+C, so the button is up in time.
 const KEY_POLL: Micros = Micros(10_000);
 
+/// How often the keyboard is looked at while strict palm rejection waits for typing.
+const TYPING_POLL: Micros = Micros(20_000);
+/// Typing goes on for this long after a key went down.
+const TYPING_TAIL: Micros = Micros(500_000);
+
 /// Fires `p`'s deadlines up to `until` in the shared order (`DevicePipeline::run_due`). A
 /// deadline that never clears is logged and left pending; the engine thread carries on.
 fn run_due(
@@ -91,9 +96,9 @@ pub struct EngineThread {
     devices: HashMap<DeviceId, DevicePipeline>,
     infos: Vec<DeviceInfo>,
     mapper: ActionMapper,
-    /// Paused by the user or held back by the agent. The master switch (`general.enabled`) is
-    /// checked separately, from the settings themselves ([`EngineThread::idle`]).
-    paused: bool,
+    /// What the agent wants. The master switch (`general.enabled`) is checked separately, from
+    /// the settings themselves ([`EngineThread::idle`]).
+    mode: RunMode,
     /// The next input event, taken off the queue so its time can be compared with the deadlines.
     staged: Option<InputEvent>,
     /// An overdue deadline that a tick did not clear: input goes first until it changes.
@@ -111,8 +116,10 @@ pub struct EngineThread {
     displays: Box<dyn Displays>,
     keys: Box<dyn KeyWatch>,
     shell: Shell,
-    /// `keys` has been started for the release delay in progress.
+    /// `keys` has been started for the release delay, coasting scroll or touch in progress.
     watching_keys: bool,
+    /// The user is typing until then, as far as strict palm rejection is concerned.
+    typing_until: Micros,
     output: Sender<CommandBatch>,
     /// The agent's bounded inbox. The engine never blocks on it: the visualizer and the gesture
     /// log are dropped when it is full, everything else waits in `notices`.
@@ -129,19 +136,19 @@ pub struct EngineThread {
 }
 
 impl EngineThread {
-    /// Starts the engine thread. `paused` is the state before the first control message, so no
+    /// Starts the engine thread. `mode` is the state before the first control message, so no
     /// input is acted on while the agent is still starting up.
     #[allow(clippy::too_many_arguments)]
     pub fn spawn(
         settings: Arc<Settings>,
-        paused: bool,
+        mode: RunMode,
         input: Receiver<InputEvent>,
         ctl: Receiver<EngineCtl>,
         output: Sender<CommandBatch>,
         agent: Sender<AgentMsg>,
         sensors: Sensors,
     ) -> std::thread::JoinHandle<()> {
-        let mut t = EngineThread::new(settings, paused, output, agent, sensors);
+        let mut t = EngineThread::new(settings, mode, output, agent, sensors);
         std::thread::Builder::new()
             .name("engine".into())
             .spawn(move || {
@@ -153,7 +160,7 @@ impl EngineThread {
 
     fn new(
         settings: Arc<Settings>,
-        paused: bool,
+        mode: RunMode,
         output: Sender<CommandBatch>,
         agent: Sender<AgentMsg>,
         sensors: Sensors,
@@ -169,7 +176,7 @@ impl EngineThread {
             settings,
             devices: HashMap::new(),
             infos: Vec::new(),
-            paused,
+            mode,
             staged: None,
             stuck: None,
             sandbox: false,
@@ -184,6 +191,7 @@ impl EngineThread {
             keys,
             shell,
             watching_keys: false,
+            typing_until: Micros::ZERO,
             output,
             agent,
             notices: Notices::default(),
@@ -226,12 +234,15 @@ impl EngineThread {
                 Some(match self.turn(&input, now) {
                     // Only here is everything that arrived by `now` processed, so the engine's
                     // state is current when the keyboard is looked at.
-                    Turn::Wait(wait) if self.watch_keys(now) => {
-                        Turn::Wait(Some(wait.map_or(KEY_POLL, |w| w.min(KEY_POLL))))
-                    }
+                    Turn::Wait(wait) => Turn::Wait(match (wait, self.watch_keys(now)) {
+                        (Some(a), Some(b)) => Some(a.min(b)),
+                        (a, b) => a.or(b),
+                    }),
                     turn => turn,
                 })
             }));
+            // The hook goes by this for the next press, so it is told before the thread sleeps.
+            mp_platform::click_gate::claim(self.claims_click());
             let wait = match step {
                 Ok(Some(Turn::Worked)) => continue,
                 Ok(Some(Turn::Wait(wait))) => self.wait_for(wait),
@@ -275,6 +286,7 @@ impl EngineThread {
         if self.precise_timers {
             mp_platform::perf::precise_timers(false);
         }
+        mp_platform::click_gate::claim(false);
         let cmds = self.mapper.release_all();
         let _ = self.output.send(cmds);
     }
@@ -323,22 +335,38 @@ impl EngineThread {
         }
     }
 
-    /// During a drag's release delay, releases the button as soon as a key is pressed. Returns
-    /// whether such a delay is running, so the caller keeps looking.
-    fn watch_keys(&mut self, now: Micros) -> bool {
-        let waiting = self.devices.values().any(|p| p.engine.in_release_delay());
-        if !waiting {
+    /// Whether a press of any touchpad now belongs to a gesture, so that the hook must swallow the
+    /// click Windows makes of it.
+    fn claims_click(&self) -> bool {
+        self.devices.values().any(|p| p.engine.claims_click())
+    }
+
+    /// Looks at the keyboard where a key press matters: during a drag's release delay and while a
+    /// scroll coasts it ends both at once, and during a touch strict palm rejection wants to know
+    /// about typing. One place, because looking consumes the key press. Returns when to look
+    /// again, or `None` when nothing needs it.
+    fn watch_keys(&mut self, now: Micros) -> Option<Micros> {
+        let engines = || self.devices.values().map(|p| &p.engine);
+        let waiting = engines().any(|e| e.in_release_delay());
+        let palms = self.settings.advanced.palm_rejection == PalmRejection::Strict
+            && !self.idle()
+            && engines().any(|e| e.is_touched());
+        self.set_typing(now);
+        if !waiting && !palms {
             self.watching_keys = false;
-            return false;
+            return None;
         }
+        let again = Some(if waiting { KEY_POLL } else { TYPING_POLL });
         if !self.watching_keys {
             self.watching_keys = true;
             self.keys.start();
-            return true;
+            return again;
         }
         if !self.keys.pressed() {
-            return true;
+            return again;
         }
+        self.typing_until = Micros(now.0.saturating_add(TYPING_TAIL.0));
+        self.set_typing(now);
         let ids: Vec<DeviceId> = self.devices.keys().copied().collect();
         for id in ids {
             let mut events = Vec::new();
@@ -347,8 +375,45 @@ impl EngineThread {
             }
             self.dispatch(id, &events);
         }
-        self.watching_keys = false;
-        false
+        self.watching_keys = palms;
+        palms.then_some(TYPING_POLL)
+    }
+
+    /// Tells the engines whether the user is typing at `now`.
+    fn set_typing(&mut self, now: Micros) {
+        let typing = now < self.typing_until;
+        for p in self.devices.values_mut() {
+            p.engine.set_typing(typing);
+        }
+    }
+
+    /// What the engine of `info` should recognize now.
+    fn config_for(&self, info: &DeviceInfo) -> EngineConfig {
+        let cfg = EngineConfig::compile(&self.settings, info);
+        if self.mode == RunMode::Full && self.device_enabled(info.id) {
+            cfg
+        } else {
+            cfg.basics()
+        }
+    }
+
+    /// Engine, assembler and mapper switch together (review INT-02): the engine cancels its
+    /// gesture and forgets its contacts, so the assembler drops its contact set and partial frame
+    /// too (its lift silences are the fixed `LIFT_SILENCE` and `LIFT_SILENCE_PROVEN`, not a
+    /// setting). The same physical input then behaves exactly as after a replug. Call it with the
+    /// new settings or mode in place; what is cancelled is still released by the mapper.
+    fn reconfigure(&mut self) {
+        let now = mp_platform::now();
+        for info in self.infos.clone() {
+            let cfg = self.config_for(&info);
+            let Some(p) = self.devices.get_mut(&info.id) else {
+                continue;
+            };
+            let mut events = Vec::new();
+            p.assembler.reset();
+            p.engine.set_config(cfg, now, &mut events);
+            self.dispatch(info.id, &events);
+        }
     }
 
     fn next_deadline(&self) -> Option<Micros> {
@@ -403,11 +468,10 @@ impl EngineThread {
                     return;
                 }
                 self.teardown_device(info.id);
-                let cfg = EngineConfig::compile(&self.settings, &info);
-                self.devices
-                    .insert(info.id, DevicePipeline::new(info.clone(), cfg));
                 self.infos.retain(|d| d.id != info.id);
-                self.infos.push(info);
+                self.infos.push(info.clone());
+                let cfg = self.config_for(&info);
+                self.devices.insert(info.id, DevicePipeline::new(info, cfg));
                 self.notices.devices = true;
                 self.flush_notices();
             }
@@ -426,8 +490,11 @@ impl EngineThread {
                 if let Some(tap) = self.record.as_mut() {
                     tap.offer(&report);
                 }
-                if self.idle() || !self.device_enabled(report.device) {
+                if self.idle() {
                     return;
+                }
+                if self.typing_until > Micros::ZERO {
+                    self.set_typing(report.t);
                 }
                 let Some(p) = self.devices.get_mut(&report.device) else {
                     return;
@@ -465,9 +532,9 @@ impl EngineThread {
         }
     }
 
-    /// Whether gestures are off as a whole: switched off in the settings, or paused.
+    /// Whether nothing at all is done: switched off in the settings, or by the agent.
     fn idle(&self) -> bool {
-        self.paused || !self.settings.general.enabled
+        self.mode == RunMode::Off || !self.settings.general.enabled
     }
 
     fn device_enabled(&self, id: DeviceId) -> bool {
@@ -510,36 +577,22 @@ impl EngineThread {
     fn on_ctl(&mut self, c: EngineCtl) {
         match c {
             EngineCtl::Settings(s) => {
-                // Engine, assembler and mapper switch together (review INT-02): the engine
-                // cancels its gesture and forgets its contacts, so the assembler drops its
-                // contact set and partial frame too (its lift silences are the fixed
-                // `LIFT_SILENCE` and `LIFT_SILENCE_PROVEN`, not a setting). The same physical input then behaves exactly as after a replug.
-                let now = mp_platform::now();
-                let ids: Vec<DeviceId> = self.devices.keys().copied().collect();
-                for id in ids {
-                    let Some(info) = self.infos.iter().find(|d| d.id == id).cloned() else {
-                        continue;
-                    };
-                    let Some(p) = self.devices.get_mut(&id) else {
-                        continue;
-                    };
-                    let cfg = EngineConfig::compile(&s, &info);
-                    let mut events = Vec::new();
-                    p.assembler.reset();
-                    p.engine.set_config(cfg, now, &mut events);
-                    self.dispatch(id, &events);
-                }
-                self.mapper.set_settings(s.clone());
-                self.settings = s;
+                self.settings = s.clone();
+                self.reconfigure();
+                self.mapper.set_settings(s);
                 if !self.settings.general.enabled {
                     self.reset_all();
                 }
             }
-            EngineCtl::Paused(paused) => {
-                if paused {
+            EngineCtl::Run(mode) => {
+                if self.mode == mode {
+                    return;
+                }
+                self.mode = mode;
+                self.reconfigure();
+                if mode == RunMode::Off {
                     self.reset_all();
                 }
-                self.paused = paused;
             }
             EngineCtl::Reset => self.reset_all(),
             EngineCtl::Sandbox {
@@ -690,7 +743,7 @@ impl EngineThread {
         let _ = self.output.send(release);
         // A panicking pipeline is rebuilt from scratch; the device stays registered.
         for info in &self.infos {
-            let cfg = EngineConfig::compile(&self.settings, info);
+            let cfg = self.config_for(info);
             self.devices
                 .insert(info.id, DevicePipeline::new(info.clone(), cfg));
         }
@@ -729,7 +782,13 @@ mod tests {
     fn thread(settings: Settings) -> (EngineThread, Receiver<CommandBatch>) {
         let (out_tx, out_rx) = unbounded();
         let (agent_tx, _agent_rx) = unbounded();
-        let t = EngineThread::new(Arc::new(settings), false, out_tx, agent_tx, mock_sensors());
+        let t = EngineThread::new(
+            Arc::new(settings),
+            RunMode::Full,
+            out_tx,
+            agent_tx,
+            mock_sensors(),
+        );
         (t, out_rx)
     }
 
@@ -753,6 +812,7 @@ mod tests {
                 confidence: true,
                 width: None,
                 height: None,
+                pressure: None,
             });
         }
         InputEvent::Report(RawReport {
@@ -790,7 +850,7 @@ mod tests {
         let (agent_tx, agent_rx) = unbounded();
         let mut t = EngineThread::new(
             Arc::new(linear_drag()),
-            false,
+            RunMode::Full,
             out_tx,
             agent_tx,
             mock_sensors(),
@@ -816,7 +876,7 @@ mod tests {
         let (agent_tx, agent_rx) = unbounded();
         let engine = EngineThread::spawn(
             Arc::new(Settings::default()),
-            false,
+            RunMode::Full,
             input_rx,
             ctl_rx,
             out,
@@ -1014,7 +1074,7 @@ mod tests {
         off.general.enabled = false;
         let (mut t, rx) = thread(off);
         t.on_input(InputEvent::DeviceAdded(device(1)));
-        t.on_ctl(EngineCtl::Paused(false));
+        t.on_ctl(EngineCtl::Run(RunMode::Full));
         start_drag(&mut t, 1, 1_000 * MS, 10);
         assert!(buttons(&rx).is_empty(), "off, although not paused");
 
@@ -1035,7 +1095,7 @@ mod tests {
         let (agent_tx, _agent_rx) = unbounded();
         let mut t = EngineThread::new(
             Arc::new(linear_drag()),
-            true,
+            RunMode::Basics,
             out_tx,
             agent_tx,
             mock_sensors(),
@@ -1043,7 +1103,7 @@ mod tests {
         t.on_input(InputEvent::DeviceAdded(device(1)));
         start_drag(&mut t, 1, 1_000 * MS, 10);
         assert!(buttons(&rx).is_empty());
-        t.on_ctl(EngineCtl::Paused(false));
+        t.on_ctl(EngineCtl::Run(RunMode::Full));
         start_drag(&mut t, 1, 5_000 * MS, 10);
         assert_eq!(buttons(&rx), vec![true]);
     }
@@ -1143,7 +1203,7 @@ mod tests {
         let (agent_tx, _agent_rx) = unbounded();
         let t = EngineThread::new(
             Arc::new(settings),
-            false,
+            RunMode::Full,
             out_tx,
             agent_tx,
             Sensors {
@@ -1450,6 +1510,142 @@ mod tests {
         assert!(t.devices[&DeviceId(1)].engine.next_deadline().is_none());
     }
 
+    /// `n` fingers 10 mm apart at `x`, y 30 mm, all touching unless `lift`.
+    fn fingers(n: u32, t: u64, x: i32, lift: bool) -> InputEvent {
+        let InputEvent::Report(mut r) = hand(1, t, x, lift) else {
+            unreachable!()
+        };
+        r.contacts.truncate(n as usize);
+        r.contact_count = Some(n);
+        InputEvent::Report(r)
+    }
+
+    fn commands(rx: &Receiver<CommandBatch>) -> Vec<OutputCommand> {
+        rx.try_iter()
+            .flatten()
+            .filter(|c| *c != OutputCommand::ReleaseAll)
+            .collect()
+    }
+
+    /// One finger pointing, then two scrolling, then a two-finger tap.
+    fn point_scroll_tap(t: &mut EngineThread, t0: u64) {
+        let mut now = t0;
+        for n in [1, 2] {
+            for i in 0..40 {
+                t.on_input(fingers(n, now, 200 + 5 * i, false));
+                now += 8 * MS;
+            }
+            t.on_input(fingers(n, now, 200 + 5 * 39, true));
+            settle(t, now);
+            now += 3_000 * MS;
+        }
+        for _ in 0..6 {
+            t.on_input(fingers(2, now, 300, false));
+            now += 8 * MS;
+        }
+        t.on_input(fingers(2, now, 300, true));
+        settle(t, now);
+    }
+
+    /// Windows does not move the pointer, scroll or right-click while MacPadify is set to, and a
+    /// pause does not change that: so MacPadify goes on with these, and with nothing else.
+    #[test]
+    fn a_pause_keeps_what_windows_was_told_to_leave() {
+        let mut s = linear_drag();
+        s.point_click.pointer_engine = mp_config::Engine::Macpadify;
+        s.scroll_zoom.scroll_engine = mp_config::Engine::Macpadify;
+        let (mut t, rx) = thread(s);
+        t.on_input(InputEvent::DeviceAdded(device(1)));
+        let kinds = |rx: &Receiver<CommandBatch>| {
+            let out = commands(rx);
+            let any = |f: fn(&OutputCommand) -> bool| out.iter().any(f);
+            (
+                any(|c| matches!(c, OutputCommand::Move { .. })),
+                any(|c| matches!(c, OutputCommand::Wheel { .. })),
+                out.iter()
+                    .filter(|c| {
+                        matches!(
+                            c,
+                            OutputCommand::Button {
+                                button: Button::Secondary,
+                                ..
+                            }
+                        )
+                    })
+                    .count(),
+            )
+        };
+        t.on_ctl(EngineCtl::Run(RunMode::Basics));
+        point_scroll_tap(&mut t, 1_000 * MS);
+        assert_eq!(kinds(&rx), (true, true, 2));
+        start_drag(&mut t, 1, 20_000 * MS, 10);
+        assert!(buttons(&rx).is_empty(), "no three-finger drag");
+
+        t.on_ctl(EngineCtl::Run(RunMode::Off));
+        point_scroll_tap(&mut t, 40_000 * MS);
+        assert_eq!(kinds(&rx), (false, false, 0), "Windows has it all back");
+    }
+
+    /// The other touchpad keeps Windows' settings changed, so a disabled one still needs them.
+    #[test]
+    fn a_disabled_touchpad_keeps_the_secondary_click() {
+        let mut s = linear_drag();
+        let o = mp_config::DeviceOverrides {
+            enabled: false,
+            ..Default::default()
+        };
+        s.devices.insert(device(1).key, o);
+        let (mut t, rx) = thread(s);
+        t.on_input(InputEvent::DeviceAdded(device(1)));
+        point_scroll_tap(&mut t, 1_000 * MS);
+        let click = [true, false].map(|down| OutputCommand::Button {
+            button: Button::Secondary,
+            down,
+        });
+        assert_eq!(commands(&rx), click);
+        start_drag(&mut t, 1, 20_000 * MS, 10);
+        assert!(buttons(&rx).is_empty());
+    }
+
+    /// The hook has to know before the press: three resting fingers claim it.
+    #[test]
+    fn three_resting_fingers_claim_the_click() {
+        let (mut t, _rx) = thread(linear_drag());
+        t.on_input(InputEvent::DeviceAdded(device(1)));
+        let mut now = 1_000 * MS;
+        for _ in 0..12 {
+            t.on_input(fingers(3, now, 300, false));
+            now += 8 * MS;
+        }
+        assert!(t.claims_click());
+        t.on_ctl(EngineCtl::Run(RunMode::Off));
+        assert!(!t.claims_click());
+    }
+
+    /// Strict palm rejection watches the keyboard only while the pad is touched, and forgets the
+    /// typing half a second after the last key.
+    #[test]
+    fn typing_is_noticed_during_a_touch_with_strict_palms_only() {
+        for strict in [true, false] {
+            let mut s = linear_drag();
+            if strict {
+                s.advanced.palm_rejection = PalmRejection::Strict;
+            }
+            let (mut t, _rx) = thread(s);
+            let key = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            t.keys = Box::new(MockKeyWatch(key.clone()));
+            t.on_input(InputEvent::DeviceAdded(device(1)));
+            let now = 1_000 * MS;
+            assert_eq!(t.watch_keys(Micros(now)), None, "nothing touches");
+            t.on_input(fingers(1, now, 300, false));
+            assert_eq!(t.watch_keys(Micros(now)), strict.then_some(TYPING_POLL));
+            key.store(true, std::sync::atomic::Ordering::Relaxed);
+            let _ = t.watch_keys(Micros(now + 20 * MS));
+            let until = if strict { now + 520 * MS } else { 0 };
+            assert_eq!(t.typing_until, Micros(until));
+        }
+    }
+
     /// ThreeFingerDragOnWindows issue #86: a key pressed during the release delay (Ctrl+C right
     /// after selecting text) releases the button at once. Keys before the lift do nothing.
     #[test]
@@ -1461,15 +1657,21 @@ mod tests {
         t.on_input(InputEvent::DeviceAdded(device(1)));
         let (now, x) = start_drag(&mut t, 1, 1_000 * MS, 10);
         press();
-        assert!(!t.watch_keys(Micros(now)), "not watched while dragging");
+        assert!(
+            t.watch_keys(Micros(now)).is_none(),
+            "not watched while dragging"
+        );
         assert_eq!(buttons(&rx), vec![true]);
 
         t.on_input(hand(1, now, x, true));
-        assert!(t.watch_keys(Micros(now)), "watched during the delay");
-        assert!(t.watch_keys(Micros(now + 10 * MS)));
+        assert!(
+            t.watch_keys(Micros(now)).is_some(),
+            "watched during the delay"
+        );
+        assert!(t.watch_keys(Micros(now + 10 * MS)).is_some());
         assert!(buttons(&rx).is_empty(), "no key yet");
         press();
-        assert!(!t.watch_keys(Micros(now + 20 * MS)));
+        assert!(t.watch_keys(Micros(now + 20 * MS)).is_none());
         assert_eq!(buttons(&rx), vec![false]);
         assert_eq!(t.continuous.owner(), None);
         settle(&mut t, now);

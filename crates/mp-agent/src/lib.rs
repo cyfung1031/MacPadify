@@ -348,11 +348,45 @@ pub fn suppress_policy(s: &Settings) -> SuppressPolicy {
         return SuppressPolicy::default();
     }
     SuppressPolicy {
-        // Only an engine that works may take input away from Windows (ENGINE_*_READY).
         pointer_motion: mp_config::runs_macpadify_pointer(s),
         wheel: mp_config::runs_macpadify_scroll(s),
-        bottom_left_click: s.point_click.secondary_click == SecondaryClick::BottomLeft,
+        clicks: s.point_click.secondary_click == SecondaryClick::BottomLeft
+            || s.dragging.style == mp_config::DragStyle::DoubleTapLock
+            || mp_config::binding_in_use(s, "click_three", &s.bindings.click_three),
     }
+}
+
+/// The settings the engine and the Windows plan go by: `s`, except where MacPadify could not take
+/// something from Windows. There Windows keeps doing it, and MacPadify must not do it as well.
+///
+/// - `hook_failed`: no mouse hook, so Windows' own pointer motion, scrolling and clicks cannot be
+///   held back (SETTINGS_SPEC.md §9 rule 5).
+/// - `plan_blocked`: no Windows touchpad setting may be changed (`Originals::blocked`), so Windows
+///   goes on scrolling and making the secondary click of a two-finger tap.
+pub fn effective_settings(s: &Settings, hook_failed: bool, plan_blocked: bool) -> Settings {
+    use mp_config::{DragStyle, Engine};
+    let mut s = s.clone();
+    if hook_failed {
+        s.point_click.pointer_engine = Engine::Windows;
+        if s.point_click.secondary_click == SecondaryClick::BottomLeft {
+            s.point_click.secondary_click = SecondaryClick::TwoFinger;
+        }
+        if s.dragging.style == DragStyle::DoubleTapLock {
+            s.dragging.style = DragStyle::DoubleTap;
+        }
+        // Windows' left click would come with every middle click.
+        s.bindings.click_three = mp_config::Action::None;
+        for rule in &mut s.app_rules {
+            rule.bindings.remove("click_three");
+        }
+    }
+    if hook_failed || plan_blocked {
+        s.scroll_zoom.scroll_engine = Engine::Windows;
+    }
+    if plan_blocked {
+        s.scroll_zoom.smart_zoom = false;
+    }
+    s
 }
 
 #[cfg(test)]
@@ -361,16 +395,75 @@ mod tests {
     use mp_config::{SystemPlan, SystemTouchpadKey as K};
     use mp_platform::mock::MemorySystemTouchpad;
 
-    /// The unfinished MacPadify pointer and scroll engines never take input away from Windows:
-    /// choosing them suppresses nothing until they work (ROADMAP P5).
+    /// The hook holds back exactly what the engine does itself, and nothing needs it otherwise.
     #[test]
-    fn unfinished_engines_suppress_no_windows_input() {
+    fn windows_input_is_held_back_exactly_where_macpadify_replaces_it() {
+        use mp_config::{Action, DragStyle, Engine};
         let mut s = Settings::default();
-        s.point_click.pointer_engine = mp_config::Engine::Macpadify;
-        s.scroll_zoom.scroll_engine = mp_config::Engine::Macpadify;
-        let policy = suppress_policy(&s);
-        assert!(!policy.pointer_motion && !policy.wheel);
-        assert_eq!(policy, SuppressPolicy::default());
+        s.bindings.click_three = Action::None;
+        assert!(suppress_policy(&s).is_empty());
+        let with = |f: fn(&mut Settings)| {
+            let mut s = s.clone();
+            f(&mut s);
+            suppress_policy(&s)
+        };
+        let none = SuppressPolicy::default();
+        assert_eq!(
+            with(|s| s.point_click.pointer_engine = Engine::Macpadify),
+            SuppressPolicy {
+                pointer_motion: true,
+                ..none
+            }
+        );
+        assert_eq!(
+            with(|s| s.scroll_zoom.scroll_engine = Engine::Macpadify),
+            SuppressPolicy {
+                wheel: true,
+                ..none
+            }
+        );
+        let clicks = SuppressPolicy {
+            clicks: true,
+            ..none
+        };
+        assert_eq!(
+            with(|s| s.point_click.secondary_click = SecondaryClick::BottomLeft),
+            clicks
+        );
+        assert_eq!(
+            with(|s| s.dragging.style = DragStyle::DoubleTapLock),
+            clicks
+        );
+        assert_eq!(
+            suppress_policy(&Settings::default()),
+            clicks,
+            "middle click"
+        );
+        assert!(with(|s| {
+            s.point_click.pointer_engine = Engine::Macpadify;
+            s.general.enabled = false;
+        })
+        .is_empty());
+    }
+
+    /// SETTINGS_SPEC.md §9 rule 5: what cannot be taken from Windows is left to it altogether.
+    #[test]
+    fn without_the_hook_or_the_plan_nothing_is_done_twice() {
+        use mp_config::{DragStyle, Engine};
+        let mut s = Settings::default();
+        s.point_click.pointer_engine = Engine::Macpadify;
+        s.scroll_zoom.scroll_engine = Engine::Macpadify;
+        s.point_click.secondary_click = SecondaryClick::BottomLeft;
+        s.dragging.style = DragStyle::DoubleTapLock;
+        assert_eq!(effective_settings(&s, false, false), s);
+        let e = effective_settings(&s, true, false);
+        assert!(suppress_policy(&e).is_empty(), "{e:?}");
+        let plan = SystemPlan::from_settings(&e).0;
+        assert_eq!(plan[&K::PanEnabled], 1);
+        assert_eq!(plan[&K::ZoomEnabled], 1);
+        assert_eq!(plan[&K::TapAndDragEnabled], 1);
+        let e = effective_settings(&Settings::default(), false, true);
+        assert!(!mp_config::owns_two_finger_tap(&e));
     }
 
     /// MP-01: a whole mock run on a data folder with a real recovery file leaves the file alone.

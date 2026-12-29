@@ -13,6 +13,7 @@ warn-windows-pending = Windows' touchpad settings are not all changed yet. MacPa
 warn-windows-signout = Sign out of Windows and in again if a gesture still does what Windows set: some touchpad changes only take effect then.
 warn-autostart-pending = The entry that starts MacPadify at sign-in could not be fully changed. MacPadify keeps trying; an entry made with administrator rights can only be removed with them.
 warn-autostart-conflict = Something else starts at sign-in under MacPadify's name, so MacPadify left it alone.
+warn-hook-missing = Not in effect: Windows did not let MacPadify watch the mouse, so Windows keeps doing this itself. MacPadify keeps trying.
 warn-hotkey-invalid = Not used: a shortcut needs exactly one key besides Ctrl, Alt, Shift and Win.
 warn-hotkey-taken = Another program already uses this shortcut. The previous one still works.
 warn-hotkey-failed = Windows did not accept this shortcut yet. MacPadify keeps trying.

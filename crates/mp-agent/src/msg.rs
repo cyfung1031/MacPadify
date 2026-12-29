@@ -49,10 +49,23 @@ pub enum AgentMsg {
     },
 }
 
+/// What the engine thread does with touchpad input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunMode {
+    /// Nothing: Windows has all its gestures.
+    Off,
+    /// Paused by the user. Windows' settings stay as they are, so MacPadify goes on with what
+    /// Windows leaves to it: pointer, scrolling, pinch zoom and the secondary click
+    /// (`EngineConfig::basics`).
+    Basics,
+    /// Everything.
+    Full,
+}
+
 /// Main thread → engine thread.
 pub enum EngineCtl {
     Settings(Arc<Settings>),
-    Paused(bool),
+    Run(RunMode),
     /// Read touchpad input from here from now on: the source was started again.
     Input(Receiver<InputEvent>),
     /// Lift everything and release held buttons (lock screen, sleep, resume).

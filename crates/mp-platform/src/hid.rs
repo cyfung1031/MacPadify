@@ -16,6 +16,8 @@ pub const PAGE_BUTTON: u16 = 0x09;
 pub const USAGE_X: u16 = 0x30;
 /// Generic Desktop usage: contact Y position.
 pub const USAGE_Y: u16 = 0x31;
+/// Digitizer usage: how hard the contact presses.
+pub const USAGE_TIP_PRESSURE: u16 = 0x30;
 /// Digitizer usage: the contact is touching the surface.
 pub const USAGE_TIP_SWITCH: u16 = 0x42;
 /// Digitizer usage: the device believes the contact is a finger, not a palm.
@@ -97,6 +99,17 @@ pub struct FingerSlot {
     pub link: u16,
     /// The slot reports Width and Height.
     pub has_size: bool,
+    /// Lowest and highest Tip Pressure, when the slot reports it.
+    pub pressure: Option<(i32, i32)>,
+}
+
+impl FingerSlot {
+    /// A reported Tip Pressure in thousandths of the slot's range. `None` without one.
+    pub fn pressure_permille(&self, raw: i32) -> Option<u16> {
+        let (lo, hi) = self.pressure?;
+        let (raw, lo, hi) = (i64::from(raw), i64::from(lo), i64::from(hi));
+        Some(((raw.clamp(lo, hi) - lo) * 1000 / (hi - lo)) as u16)
+    }
 }
 
 /// How to read a touchpad's reports, built once per device.
@@ -126,6 +139,8 @@ pub struct Layout {
     pub reports_confidence: bool,
     /// Every finger slot has Width and Height.
     pub reports_contact_size: bool,
+    /// Every finger slot has Tip Pressure.
+    pub reports_pressure: bool,
 }
 
 /// A HID unit exponent as a signed power of ten. Descriptors store it as a 4-bit two's
@@ -194,6 +209,9 @@ pub fn layout(values: &[ValueCap], buttons: &[ButtonCap]) -> Option<Layout> {
             link,
             has_size: find_value(values, PAGE_DIGITIZER, USAGE_WIDTH, link).is_some()
                 && find_value(values, PAGE_DIGITIZER, USAGE_HEIGHT, link).is_some(),
+            pressure: find_value(values, PAGE_DIGITIZER, USAGE_TIP_PRESSURE, link)
+                .map(|v| (v.logical_min, v.logical_max))
+                .filter(|(lo, hi)| hi > lo),
         })
         .collect();
     let all = |page, usage| links.iter().all(|&l| has_button(buttons, page, usage, l));
@@ -230,6 +248,7 @@ pub fn layout(values: &[ValueCap], buttons: &[ButtonCap]) -> Option<Layout> {
 
     Some(Layout {
         reports_contact_size: fingers.iter().all(|f| f.has_size),
+        reports_pressure: fingers.iter().all(|f| f.pressure.is_some()),
         fingers,
         dropped_fingers,
         x: axis(x_cap, x_mm),
@@ -387,6 +406,27 @@ mod tests {
         );
         assert!(l.reports_tip_switch && l.reports_confidence);
         assert!(!l.reports_contact_size);
+    }
+
+    /// Force click goes by the pressure in per mille of the pad's own range.
+    #[test]
+    fn finger_pressure_is_read_when_the_pad_has_it() {
+        let (mut v, b) = pad(2);
+        assert!(!layout(&v, &b).unwrap().reports_pressure);
+        for link in 1..=2 {
+            v.push(ValueCap {
+                logical_min: 100,
+                logical_max: 1100,
+                ..value(PAGE_DIGITIZER, USAGE_TIP_PRESSURE, link)
+            });
+        }
+        let l = layout(&v, &b).unwrap();
+        assert!(l.reports_pressure);
+        for f in &l.fingers {
+            for (raw, want) in [(100, 0), (600, 500), (1100, 1000), (0, 0), (5000, 1000)] {
+                assert_eq!(f.pressure_permille(raw), Some(want), "{raw}");
+            }
+        }
     }
 
     #[test]

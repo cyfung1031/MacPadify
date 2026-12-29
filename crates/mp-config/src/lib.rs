@@ -17,7 +17,7 @@ pub use paths::{atomic_write, Paths};
 pub use schema::*;
 pub use store::{read_settings, LoadHealth, Loaded, SettingsStore, StoreError};
 pub use system_plan::{
-    binding_in_use, runs_macpadify_pointer, runs_macpadify_scroll, uses_tap_four, uses_tap_three,
-    SystemPlan, SystemTouchpadKey,
+    binding_in_use, owns_two_finger_tap, runs_macpadify_pointer, runs_macpadify_scroll,
+    uses_smart_zoom, uses_tap_four, uses_tap_three, SystemPlan, SystemTouchpadKey,
 };
 pub use validate::{normalize, Warning};

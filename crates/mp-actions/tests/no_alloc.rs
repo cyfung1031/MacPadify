@@ -106,6 +106,8 @@ struct Rig {
     moves: usize,
     buttons: usize,
     keys: usize,
+    wheels: usize,
+    zooms: usize,
 }
 
 impl Rig {
@@ -134,6 +136,8 @@ impl Rig {
             moves: 0,
             buttons: 0,
             keys: 0,
+            wheels: 0,
+            zooms: 0,
         }
     }
 
@@ -176,6 +180,8 @@ impl Rig {
                     OutputCommand::Move { .. } => self.moves += 1,
                     OutputCommand::Button { .. } => self.buttons += 1,
                     OutputCommand::Keys(_) => self.keys += 1,
+                    OutputCommand::Wheel { .. } => self.wheels += 1,
+                    OutputCommand::Zoom { .. } => self.zooms += 1,
                     _ => {}
                 }
             }
@@ -244,6 +250,7 @@ impl Rig {
                 confidence: true,
                 width: None,
                 height: None,
+                pressure: None,
             });
             self.next_id += 1;
         }
@@ -262,6 +269,15 @@ impl Rig {
                 c.x += dx / steps;
                 c.y += dy / steps;
             }
+            self.report_hand();
+        }
+    }
+
+    /// The first finger goes left and the second right, by `step` each per report.
+    fn spread(&mut self, step: i32, steps: i32) {
+        for _ in 0..steps {
+            self.hand[0].x -= step;
+            self.hand[1].x += step;
             self.report_hand();
         }
     }
@@ -298,6 +314,34 @@ fn three_finger_drag_does_not_allocate_per_frame() {
     assert_eq!(r.discrete_steps, 0, "a drag emits no discrete event");
     assert!(r.moves > 0, "the drag moved the cursor");
     assert_eq!(r.buttons, 2, "one press and one release");
+}
+
+/// Pointing, scrolling with momentum and pinching run on every report, so none may allocate.
+#[test]
+fn macpadifys_own_pointer_scroll_and_pinch_do_not_allocate() {
+    assert_counter_is_live();
+    let mut s = Settings::default();
+    s.point_click.pointer_engine = mp_config::Engine::Macpadify;
+    s.scroll_zoom.scroll_engine = mp_config::Engine::Macpadify;
+    let mut r = Rig::new(s);
+    r.place(&[(400, 300)]);
+    r.slide(200, 50, 50);
+    r.lift_all();
+    assert!(r.moves > 0, "the pointer moved");
+    r.idle(1_000);
+    r.place(&[(400, 200), (600, 200)]);
+    r.slide(0, 200, 25);
+    r.lift_all();
+    r.idle(3_000);
+    let scrolled = r.wheels;
+    assert!(scrolled > 25, "it scrolled and coasted: {scrolled}");
+    r.place(&[(450, 300), (550, 300)]);
+    r.hold(40);
+    r.spread(2, 100);
+    r.lift_all();
+    r.idle(1_000);
+    assert!(r.zooms > 0, "it zoomed");
+    assert_eq!(r.discrete_steps, 0);
 }
 
 /// Four-finger swipe left (desktop switch by default). The touch frames before and after the

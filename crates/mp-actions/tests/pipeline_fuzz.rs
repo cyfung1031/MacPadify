@@ -173,6 +173,7 @@ fn gen_report(rng: &mut Rng, t: u64, scan: &mut u16, hand: Option<&mut Hand>) ->
                     confidence: rng.chance(95),
                     width: None,
                     height: None,
+                    pressure: None,
                 });
             }
         }
@@ -191,6 +192,7 @@ fn gen_report(rng: &mut Rng, t: u64, scan: &mut u16, hand: Option<&mut Hand>) ->
                     confidence: rng.chance(90),
                     width: rng.chance(40).then(|| rng.coord(0, 300)),
                     height: rng.chance(40).then(|| rng.coord(0, 300)),
+                    pressure: rng.chance(40).then(|| rng.coord(0, 1000) as u16),
                 });
             }
         }
@@ -379,6 +381,8 @@ fn track_button(label: &str, held: &mut [bool; BUTTONS], cmd: &OutputCommand) ->
         }
         OutputCommand::Move { .. }
         | OutputCommand::Wheel { .. }
+        | OutputCommand::Zoom { .. }
+        | OutputCommand::LookUp
         | OutputCommand::Keys(_)
         | OutputCommand::Launch(_) => false,
     }
@@ -457,8 +461,11 @@ struct Pipeline {
     cov: Coverage,
     last_frame_t: Option<Micros>,
     last_event_t: Option<Micros>,
-    /// Frame-driven discrete gestures since the last frame with no contact touching.
+    /// Frame-driven discrete gestures, but for clicks, since the last frame with no contact
+    /// touching.
     touch_discretes: usize,
+    /// Tap-and-drag with drag lock is on.
+    drag_lock: bool,
 }
 
 /// Next timer to fire.
@@ -470,6 +477,7 @@ enum Due {
 impl Pipeline {
     fn new(label: String, device: &DeviceInfo, settings: Settings) -> Self {
         let cfg = EngineConfig::compile(&settings, device);
+        let drag_lock = settings.dragging.style == DragStyle::DoubleTapLock;
         Pipeline {
             label,
             asm: FrameAssembler::new(device.clone(), LIFT_SILENCE),
@@ -483,6 +491,7 @@ impl Pipeline {
             last_frame_t: None,
             last_event_t: None,
             touch_discretes: 0,
+            drag_lock,
         }
     }
 
@@ -528,11 +537,16 @@ impl Pipeline {
             self.last_frame_t = Some(frame.t);
             self.cov.frames += 1;
             self.engine.on_frame(&frame, &mut self.events);
-            self.touch_discretes += self
-                .events
-                .iter()
-                .filter(|e| e.phase == Phase::Discrete)
-                .count();
+            for e in self.events.iter().filter(|e| e.phase == Phase::Discrete) {
+                match e.kind {
+                    // The secondary click of the two-finger tap before is owed until this touch
+                    // shows that it is no second tap, so it can fall into this one.
+                    GestureKind::Tap { fingers: 2 } => {}
+                    // Every press of the button is a click of its own.
+                    GestureKind::Click { .. } => {}
+                    _ => self.touch_discretes += 1,
+                }
+            }
             assert!(
                 self.touch_discretes <= 1,
                 "{}: more than one discrete gesture in one touch: {:?}",
@@ -591,6 +605,13 @@ impl Pipeline {
                     self.map_events();
                 }
             }
+        }
+        if self.drag_lock {
+            // A locked drag holds the button until a tap, or until the agent resets the engine
+            // (lock screen, sleep, pause, unplugged).
+            let now = self.last_event_t.unwrap_or(Micros::ZERO);
+            self.engine.reset(now, &mut self.events);
+            self.map_events();
         }
         assert!(
             self.asm.next_deadline().is_none() && self.engine.next_deadline().is_none(),

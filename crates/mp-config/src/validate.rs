@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::action::{Action, KeyChord};
 use crate::chord::ChordError;
 use crate::schema::*;
-use crate::system_plan::{engine_takes_pinch, ENGINE_PINCH_READY};
+use crate::system_plan::engine_takes_pinch;
 
 /// Lower bound of `advanced.finger_settle_ms` (quarantine before a new finger affects motion).
 /// Below about two report intervals (~10 ms each, references/windows-precision-touchpad.md §5,
@@ -58,11 +58,6 @@ impl Warning {
 /// reports no forced change again. Notes about a kept state repeat on every call while the state
 /// holds: a shadowed binding (rule 2b) and the pinch advisory (rule 4).
 pub fn normalize(s: &mut Settings) -> Vec<Warning> {
-    normalize_with(s, ENGINE_PINCH_READY)
-}
-
-/// [`normalize`] with the engine's pinch readiness passed in, so both states can be tested.
-fn normalize_with(s: &mut Settings, pinch_ready: bool) -> Vec<Warning> {
     let mut w = Vec::new();
     // The version describes the schema this build writes, not the data it was given: `version`
     // arrives from IPC JSON and must not survive a save.
@@ -126,7 +121,7 @@ fn normalize_with(s: &mut Settings, pinch_ready: bool) -> Vec<Warning> {
 
     // Rule 4 is an advisory, not a change: while the engine takes pinch, Windows pinch zoom is
     // off (`system_plan`), so say why the zoom row still reads On.
-    if engine_takes_pinch(s, pinch_ready) {
+    if engine_takes_pinch(s) {
         w.push(Warning::new(
             "scroll_zoom.zoom_in_out",
             "warn-zoom-macpadify-pinch",
@@ -416,13 +411,6 @@ mod tests {
             .collect()
     }
 
-    fn warns_with(s: &mut Settings, pinch_ready: bool) -> Vec<(String, String)> {
-        normalize_with(s, pinch_ready)
-            .into_iter()
-            .map(|w| (w.key, w.message_id))
-            .collect()
-    }
-
     // ───────────── defaults and idempotence ─────────────
 
     #[test]
@@ -444,7 +432,7 @@ mod tests {
         s.gestures.swipe_between_pages = PageSwipe::Three;
         s.general.language = "  ".into();
         s.scroll_zoom.scroll_engine = Engine::Macpadify;
-        let first = normalize_with(&mut s, true);
+        let first = normalize(&mut s);
         assert!(first.contains(&Warning::new(
             "scroll_zoom.zoom_in_out",
             "warn-zoom-macpadify-pinch"
@@ -455,7 +443,7 @@ mod tests {
         );
         let once = s.clone();
         assert_eq!(
-            normalize_with(&mut s, true),
+            normalize(&mut s),
             vec![Warning::new(
                 "scroll_zoom.zoom_in_out",
                 "warn-zoom-macpadify-pinch"
@@ -659,75 +647,25 @@ mod tests {
     #[test]
     fn pinch_advisory_only_while_the_engine_takes_pinch() {
         // Advisory, not a forced change: reported on every pass while it holds, and only when
-        // Windows pinch zoom is off because of the engine (zoom wanted, MacPadify scroll engine,
-        // master switch on, engine can pinch).
-        let cases = [
-            (
-                "macpadify, zoom on, ready",
-                Engine::Macpadify,
-                true,
-                true,
-                true,
-                true,
-            ),
-            (
-                "macpadify, zoom on, not ready",
-                Engine::Macpadify,
-                true,
-                true,
-                false,
-                false,
-            ),
-            (
-                "macpadify, zoom off, ready",
-                Engine::Macpadify,
-                false,
-                true,
-                true,
-                false,
-            ),
-            (
-                "windows engine, zoom on, ready",
-                Engine::Windows,
-                true,
-                true,
-                true,
-                false,
-            ),
-            (
-                "macpadify, master switch off, ready",
-                Engine::Macpadify,
-                true,
-                false,
-                true,
-                false,
-            ),
-        ];
-        for (case, engine, zoom, enabled, ready, want) in cases {
+        // Windows pinch zoom is off because of the engine.
+        for (engine, zoom, enabled, want) in [
+            (Engine::Macpadify, true, true, true),
+            (Engine::Macpadify, false, true, false),
+            (Engine::Windows, true, true, false),
+            (Engine::Macpadify, true, false, false),
+        ] {
             let mut s = Settings::default();
             s.scroll_zoom.scroll_engine = engine;
             s.scroll_zoom.zoom_in_out = zoom;
             s.general.enabled = enabled;
-            assert_eq!(
-                warns_with(&mut s, ready).contains(&pinch_advisory()),
-                want,
-                "{case}"
-            );
-            assert_eq!(
-                warns_with(&mut s, ready).contains(&pinch_advisory()),
-                want,
-                "{case}, second pass"
-            );
+            for pass in 1..=2 {
+                assert_eq!(
+                    warns(&mut s).contains(&pinch_advisory()),
+                    want,
+                    "{engine:?}, zoom {zoom}, enabled {enabled}, pass {pass}"
+                );
+            }
         }
-    }
-
-    /// Shipped state: the engine cannot pinch yet, so the advisory stays silent. This fails once
-    /// `ENGINE_PINCH_READY` is flipped, which is intended: the ROADMAP P5 exit step re-checks it.
-    #[test]
-    fn shipped_build_stays_silent_about_pinch() {
-        let mut s = Settings::default();
-        s.scroll_zoom.scroll_engine = Engine::Macpadify;
-        assert!(!warns(&mut s).contains(&pinch_advisory()));
     }
 
     // ───────────── ranges: clamping ─────────────

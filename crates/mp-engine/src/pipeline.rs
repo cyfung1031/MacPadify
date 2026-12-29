@@ -191,6 +191,7 @@ mod tests {
                 confidence: true,
                 width: None,
                 height: None,
+                pressure: None,
             });
         }
         RawReport {

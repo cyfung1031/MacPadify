@@ -4,10 +4,10 @@ use std::sync::Arc;
 
 use mp_config::{
     Action, AppRule, DeviceOverrides, DragStyle, FingerChoice, MouseButton, MouseClickKind,
-    PageSwipe, Settings, Shell,
+    PageSwipe, Settings, Shell, SystemAction,
 };
 use mp_core::{Button, CommandBatch, Direction, LaunchCommand, Micros, OutputCommand, Vec2};
-use mp_engine::{GestureEvent, GestureKind, Phase, RotateDir};
+use mp_engine::{ClickKind, GestureEvent, GestureKind, Phase, RotateDir};
 
 use crate::keys;
 use crate::transfer::{self, FrameSmoother, SubpixelAccumulator};
@@ -27,7 +27,7 @@ pub struct MapContext<'a> {
     /// The Windows shell: a few system actions have another shortcut on Windows 10.
     pub shell: Shell,
     /// Settings of the touchpad the events came from, if it has any (SETTINGS_SPEC.md §7).
-    /// Its drag speed and acceleration replace the global ones.
+    /// Its tracking speed, drag speed and drag acceleration replace the global ones.
     pub device: Option<&'a DeviceOverrides>,
 }
 
@@ -45,14 +45,58 @@ pub struct Mapped {
     pub skipped_in_sandbox: bool,
 }
 
+/// Which continuous gesture other than a drag is in progress.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Motion {
+    None,
+    Pointer,
+    Scroll,
+    Pinch,
+}
+
+/// Finger speed (mm/ms), averaged a little: the time between two reports is less exact than the
+/// distance.
+#[derive(Debug, Default)]
+struct SpeedMeter {
+    last_t: Option<Micros>,
+    speed: f32,
+}
+
+impl SpeedMeter {
+    fn start(&mut self, t: Micros) {
+        *self = SpeedMeter {
+            last_t: Some(t),
+            speed: 0.0,
+        };
+    }
+
+    /// The speed after `delta` mm up to `t`. Without time passed, the speed so far.
+    fn push(&mut self, t: Micros, delta: Vec2) -> f32 {
+        let ms = self
+            .last_t
+            .map_or(0.0, |last| t.saturating_sub(last).as_ms_f32());
+        self.last_t = Some(t);
+        let now = delta.length() / ms;
+        if ms > 0.0 && now.is_finite() {
+            self.speed = 0.5 * (self.speed + now);
+        }
+        self.speed
+    }
+}
+
 /// Turns recognizer events into output commands. Holds the per-gesture state of the
 /// continuous mappings (drag motion, sub-pixel remainders, the held drag button).
 pub struct ActionMapper {
     settings: Arc<Settings>,
     /// Sub-pixel remainder of the drag motion.
     drag_px: SubpixelAccumulator,
-    /// Reserved for the [P5] pointer/scroll mapping; cleared with the other state.
-    pointer_px: SubpixelAccumulator,
+    /// The pointer, scroll or pinch gesture in progress. Their motion counts only after a `Begin`:
+    /// what another touchpad's gesture cut off does not go on when that one ends.
+    motion: Motion,
+    /// Sub-pixel (or sub-wheel-unit) remainder of that gesture.
+    motion_rem: SubpixelAccumulator,
+    /// Finger speed of the pointer motion.
+    pointer_speed: SpeedMeter,
     /// `dragging.smoothing_frames` window and the motion it still owes.
     drag_smooth: FrameSmoother,
     /// Timestamp of the previous drag event, for finger speed.
@@ -71,7 +115,9 @@ impl ActionMapper {
         ActionMapper {
             settings,
             drag_px: SubpixelAccumulator::default(),
-            pointer_px: SubpixelAccumulator::default(),
+            motion: Motion::None,
+            motion_rem: SubpixelAccumulator::default(),
+            pointer_speed: SpeedMeter::default(),
             drag_smooth: FrameSmoother::default(),
             drag_last_t: None,
             drag_speed: 0.0,
@@ -86,13 +132,14 @@ impl ActionMapper {
     }
 
     /// Maps one engine event. An app rule with `disable_all` suppresses every gesture in that
-    /// app. A drag in progress when such an app comes to the foreground is released on its first
+    /// app, except what MacPadify does in place of Windows (`replaces_windows`): the pointer,
+    /// scrolling, zoom and the secondary click have to work everywhere. A drag in progress when such an app comes to the foreground is released on its first
     /// event there (Change, End or Cancel): the button goes up and the owed motion is dropped,
     /// not moved into the app. The drag stays released for the rest of that gesture, even if
     /// the app changes back; only a new `Begin` presses again.
     pub fn map(&mut self, ev: &GestureEvent, ctx: &MapContext<'_>) -> Mapped {
         if let Some(rule) = matching_rule(&self.settings.app_rules, ctx) {
-            if rule.disable_all {
+            if rule.disable_all && !replaces_windows(&ev.kind) {
                 return if matches!(ev.kind, GestureKind::Drag { .. }) {
                     self.release_suppressed_drag()
                 } else {
@@ -105,6 +152,20 @@ impl ActionMapper {
             | GestureKind::PointerMove { .. }
             | GestureKind::Scroll { .. }
             | GestureKind::Pinch { .. } => self.map_continuous(ev, ctx),
+            GestureKind::Tap { fingers: 2 }
+            | GestureKind::Click {
+                kind: ClickKind::Secondary,
+            } => {
+                let action = Action::Mouse {
+                    button: MouseButton::Right,
+                    kind: MouseClickKind::Click,
+                };
+                Mapped {
+                    commands: action_commands(&action, ctx.shell),
+                    action: Some(action),
+                    ..Mapped::default()
+                }
+            }
             _ => {
                 let Some(mut key) = binding_key(&ev.kind, &self.settings) else {
                     return Mapped::default();
@@ -142,13 +203,35 @@ impl ActionMapper {
     fn map_continuous(&mut self, ev: &GestureEvent, ctx: &MapContext<'_>) -> Mapped {
         let commands = match ev.kind {
             GestureKind::Drag { delta } => self.map_drag(ev, delta, ctx),
-            // [P5] Pointer, scroll and pinch mapping is not implemented yet (GESTURE_ENGINE.md §6).
-            // Until it lands these events are dropped here; the engine never panics on them.
-            GestureKind::PointerMove { .. }
-            | GestureKind::Scroll { .. }
-            | GestureKind::Pinch { .. } => {
-                log::debug!("[P5] continuous pointer/scroll/pinch event dropped (not mapped yet)");
-                CommandBatch::new()
+            GestureKind::PointerMove { delta } => {
+                if !self.follows(ev, Motion::Pointer) {
+                    return Mapped::default();
+                }
+                self.move_pointer(ev.t, delta, ctx)
+            }
+            GestureKind::Scroll { delta, .. } => {
+                if !self.follows(ev, Motion::Scroll) {
+                    return Mapped::default();
+                }
+                let z = &self.settings.scroll_zoom;
+                let units = transfer::wheel_units(delta, z.scroll_speed, z.natural_scrolling);
+                match self.motion_rem.push_px(units) {
+                    (0, 0) => CommandBatch::new(),
+                    (horizontal, vertical) => one(OutputCommand::Wheel {
+                        vertical,
+                        horizontal,
+                    }),
+                }
+            }
+            GestureKind::Pinch { scale } => {
+                if !self.follows(ev, Motion::Pinch) {
+                    return Mapped::default();
+                }
+                let units = Vec2::new(0.0, transfer::zoom_units(scale));
+                match self.motion_rem.push_px(units).1 {
+                    0 => CommandBatch::new(),
+                    delta => one(OutputCommand::Zoom { delta }),
+                }
             }
             _ => CommandBatch::new(),
         };
@@ -158,19 +241,57 @@ impl ActionMapper {
         }
     }
 
-    /// Three-finger drag. Begin presses the logical `dragging.button`. Change moves the cursor:
-    /// finger speed → `transfer::drag_px` (gain × acceleration × dpi) → `dragging.smoothing_frames`
+    /// Keeps track of the pointer, scroll or pinch gesture `ev` belongs to. True for motion of the
+    /// one in progress; a boundary itself moves nothing.
+    fn follows(&mut self, ev: &GestureEvent, motion: Motion) -> bool {
+        match ev.phase {
+            Phase::Change => self.motion == motion,
+            Phase::Begin => {
+                self.motion = motion;
+                self.motion_rem.reset();
+                self.pointer_speed.start(ev.t);
+                false
+            }
+            Phase::End | Phase::Cancel | Phase::Discrete => {
+                if self.motion == motion {
+                    self.motion = Motion::None;
+                }
+                false
+            }
+        }
+    }
+
+    /// Moves the pointer by `delta` mm of finger motion, along the pointer's own curve.
+    fn move_pointer(&mut self, t: Micros, delta: Vec2, ctx: &MapContext<'_>) -> CommandBatch {
+        let p = &self.settings.point_click;
+        let tracking = ctx
+            .device
+            .and_then(|o| o.tracking_speed)
+            .unwrap_or(p.tracking_speed);
+        let speed = self.pointer_speed.push(t, delta);
+        let px = transfer::pointer_px(delta, speed, tracking, p.acceleration, ctx.dpi);
+        match self.motion_rem.push_px(px) {
+            (0, 0) => CommandBatch::new(),
+            (dx, dy) => one(OutputCommand::Move { dx, dy }),
+        }
+    }
+
+    /// Drag, with three fingers or after a tap. Begin presses the logical `dragging.button`.
+    /// Change moves the cursor: finger speed → `transfer::drag_px` (gain × acceleration × dpi) → `dragging.smoothing_frames`
     /// → sub-pixel rounding. End flushes the smoothing tail, then releases. Cancel releases at
     /// once and drops the tail (device lost, so the motion is no longer trustworthy).
     /// Change or End without a held button is ignored.
     fn map_drag(&mut self, ev: &GestureEvent, delta: Vec2, ctx: &MapContext<'_>) -> CommandBatch {
         match ev.phase {
             Phase::Begin => {
+                // One hand gesture at a time: what coasted on another touchpad ends here.
+                self.motion = Motion::None;
                 let d = &self.settings.dragging;
                 if d.style == DragStyle::Off {
                     return CommandBatch::new();
                 }
-                if d.move_cursor_only {
+                // The lock style is all about the button; the cursor moves by itself.
+                if d.move_cursor_only && d.style == DragStyle::ThreeFinger {
                     // Move only: let go of a button a previous drag still holds, press nothing.
                     let mut out = self.drain_drag_tail();
                     if let Some(held) = self.drag_button.take() {
@@ -203,6 +324,8 @@ impl ActionMapper {
                     out.extend(self.drain_drag_tail());
                 }
                 self.reset_drag_motion(Some(ev.t));
+                self.motion_rem.reset();
+                self.pointer_speed.start(ev.t);
                 out
             }
             Phase::Change => {
@@ -210,6 +333,10 @@ impl ActionMapper {
                     return CommandBatch::new();
                 }
                 let d = &self.settings.dragging;
+                if d.style == DragStyle::DoubleTapLock {
+                    // One finger carries the item, as it moves the pointer.
+                    return self.move_pointer(ev.t, delta, ctx);
+                }
                 let pad = ctx.device;
                 let (cursor_speed, cursor_accel, frames) = (
                     pad.and_then(|o| o.dragging_cursor_speed)
@@ -343,7 +470,8 @@ impl ActionMapper {
     /// Stuck-button guard, called when the engine resets or the agent pauses.
     pub fn release_all(&mut self) -> CommandBatch {
         self.reset_drag_motion(None);
-        self.pointer_px.reset();
+        self.motion = Motion::None;
+        self.motion_rem.reset();
         self.drag_button = None;
         self.drag_moving = false;
         one(OutputCommand::ReleaseAll)
@@ -365,6 +493,20 @@ fn one(cmd: OutputCommand) -> CommandBatch {
 
 fn matching_rule<'a>(rules: &'a [AppRule], ctx: &MapContext<'_>) -> Option<&'a AppRule> {
     mp_config::matching_rule(rules, ctx.foreground_process?)
+}
+
+/// Whether MacPadify makes this in place of Windows, so that nothing else would if it did not.
+fn replaces_windows(kind: &GestureKind) -> bool {
+    matches!(
+        kind,
+        GestureKind::PointerMove { .. }
+            | GestureKind::Scroll { .. }
+            | GestureKind::Pinch { .. }
+            | GestureKind::Tap { fingers: 2 }
+            | GestureKind::Click {
+                kind: ClickKind::Secondary
+            }
+    )
 }
 
 /// Which `Bindings` field a discrete gesture triggers under the current settings.
@@ -484,6 +626,9 @@ pub fn resolve_action(key: &str, s: &Settings, ctx: &MapContext<'_>) -> Action {
 pub fn action_commands(action: &Action, shell: Shell) -> CommandBatch {
     match action {
         Action::None => CommandBatch::new(),
+        Action::System {
+            name: SystemAction::LookUp,
+        } => one(OutputCommand::LookUp),
         Action::System { name } => match name.chord_in(shell).map(keys::parse_chord) {
             Some(Ok(strokes)) => one(OutputCommand::Keys(strokes)),
             Some(Err(e)) => {
@@ -612,7 +757,7 @@ mod tests {
         OutputCommand::Button { button: b, down }
     }
 
-    /// MP-12: an unavailable Look up falls back to `tap_three`; a custom one keeps the tap.
+    /// MP-12: Look up keeps the tap, unless it is set to do nothing: then `tap_three` runs.
     #[test]
     fn a_three_finger_tap_runs_look_up_or_falls_back_to_tap_three() {
         let tap = discrete(GestureKind::Tap { fingers: 3 });
@@ -620,6 +765,11 @@ mod tests {
         let paste = Action::system(mp_config::SystemAction::Paste);
         let mut s = Settings::default();
         s.bindings.tap_three = copy.clone();
+        let mapped = ActionMapper::new(Arc::new(s.clone())).map(&tap, &ctx_dpi(96.0));
+        assert_eq!(mapped.binding_key, Some("look_up"));
+        assert_eq!(mapped.commands[..], [OutputCommand::LookUp]);
+
+        s.bindings.look_up = Action::None;
         let mapped = ActionMapper::new(Arc::new(s.clone())).map(&tap, &ctx_dpi(96.0));
         assert_eq!(mapped.binding_key, Some("tap_three"));
         assert_eq!(mapped.action, Some(copy));
@@ -1289,39 +1439,221 @@ mod tests {
         );
     }
 
+    fn motion(kind: GestureKind, phase: Phase, ms: u64) -> GestureEvent {
+        GestureEvent {
+            t: Micros::from_ms(ms),
+            phase,
+            kind,
+        }
+    }
+
+    /// Begin, `n` times `kind`, End, at 8 ms per report.
+    fn gesture(kind: GestureKind, n: u64) -> Vec<GestureEvent> {
+        let mut ev = vec![motion(kind, Phase::Begin, 0)];
+        ev.extend((1..=n).map(|i| motion(kind, Phase::Change, 8 * i)));
+        ev.push(motion(kind, Phase::End, 8 * n));
+        ev
+    }
+
+    fn point(x: f32, y: f32) -> GestureKind {
+        GestureKind::PointerMove {
+            delta: Vec2::new(x, y),
+        }
+    }
+
+    fn scroll(x: f32, y: f32) -> GestureKind {
+        GestureKind::Scroll {
+            delta: Vec2::new(x, y),
+            momentum: false,
+        }
+    }
+
+    fn wheels(cmds: &[OutputCommand]) -> (i32, i32) {
+        cmds.iter().fold((0, 0), |(v, h), c| match c {
+            OutputCommand::Wheel {
+                vertical,
+                horizontal,
+            } => (v + vertical, h + horizontal),
+            c => panic!("{c:?}"),
+        })
+    }
+
+    /// 25.4 dpi is 1 px per mm; a finger moves the pointer twice its own way at the middle speed.
     #[test]
-    fn continuous_pointer_scroll_and_pinch_are_dropped_without_panic() {
-        let mut m = ActionMapper::new(Arc::new(Settings::default()));
+    fn the_pointer_follows_the_finger_without_losing_a_pixel() {
+        let mut s = Settings::default();
+        s.point_click.acceleration = 0.0;
+        let mut m = ActionMapper::new(Arc::new(s));
+        let out = run(&mut m, &gesture(point(0.1, -0.05), 100), &ctx_dpi(25.4));
+        let (x, y) = total_move(&out);
+        assert!((x - 20).abs() <= 1 && (y + 10).abs() <= 1, "{x} {y}");
+        assert!(!out.contains(&OutputCommand::Move { dx: 0, dy: 0 }));
+    }
+
+    #[test]
+    fn a_fast_finger_moves_the_pointer_further_and_a_device_has_its_own_speed() {
+        let far = |step: f32, n, ctx: &MapContext<'_>| {
+            let mut m = ActionMapper::new(Arc::new(Settings::default()));
+            total_move(&run(&mut m, &gesture(point(step, 0.0), n), ctx)).0
+        };
+        let plain = ctx_dpi(96.0);
+        let (slow, fast) = (far(0.1, 400, &plain), far(4.0, 10, &plain));
+        assert!(fast > 2 * slow, "the same 40 mm: {slow} and {fast}");
+        let quick = mp_config::DeviceOverrides {
+            tracking_speed: Some(1.0),
+            ..Default::default()
+        };
+        let own = MapContext {
+            device: Some(&quick),
+            ..plain
+        };
+        assert!(far(0.1, 400, &own) > slow + slow / 2);
+    }
+
+    #[test]
+    fn natural_scrolling_turns_the_wheel_the_way_the_content_goes() {
+        let units = |natural, kind| {
+            let mut s = Settings::default();
+            s.scroll_zoom.natural_scrolling = natural;
+            let mut m = ActionMapper::new(Arc::new(s));
+            wheels(&run(&mut m, &gesture(kind, 50), &ctx_dpi(96.0)))
+        };
+        // Fingers down: the content comes down, as with the wheel turned up.
+        let (v, h) = units(true, scroll(0.0, 0.4));
+        assert!(v > 100 && h == 0, "{v} {h}");
+        assert_eq!(units(false, scroll(0.0, 0.4)), (-v, 0));
+        // Fingers right: the content goes right, as with the wheel tilted left.
+        let (v, h) = units(true, scroll(0.4, 0.0));
+        assert!(v == 0 && h < -100, "{v} {h}");
+    }
+
+    #[test]
+    fn slow_scrolling_adds_up_to_the_same_distance() {
+        let total = |step: f32, n| {
+            let mut m = ActionMapper::new(Arc::new(Settings::default()));
+            wheels(&run(&mut m, &gesture(scroll(0.0, step), n), &ctx_dpi(96.0))).0
+        };
+        assert!((total(0.01, 2000) - total(1.0, 20)).abs() <= 1);
+    }
+
+    #[test]
+    fn a_pinch_and_its_reverse_cancel_out() {
+        let zoom = |scale| {
+            let mut m = ActionMapper::new(Arc::new(Settings::default()));
+            run(
+                &mut m,
+                &gesture(GestureKind::Pinch { scale }, 20),
+                &ctx_dpi(96.0),
+            )
+            .iter()
+            .map(|c| match c {
+                OutputCommand::Zoom { delta } => *delta,
+                c => panic!("{c:?}"),
+            })
+            .sum::<i32>()
+        };
+        let out = zoom(1.02);
+        assert!((230..=290).contains(&out), "x1.49 is 2.2 notches: {out}");
+        assert!((zoom(1.0 / 1.02) + out).abs() <= 1);
+        assert_eq!(zoom(1.0), 0);
+        assert_eq!(zoom(f32::NAN), 0);
+    }
+
+    /// Motion counts only between its own Begin and End, and one gesture ends the other's.
+    #[test]
+    fn motion_without_its_begin_goes_nowhere() {
+        let mut m = ActionMapper::new(Arc::new(linear_settings()));
         let ctx = ctx_dpi(96.0);
-        let kinds = [
-            GestureKind::PointerMove {
-                delta: Vec2::new(1.0, 1.0),
-            },
-            GestureKind::Scroll {
-                delta: Vec2::new(1.0, -1.0),
-                momentum: false,
-            },
-            GestureKind::Pinch { scale: 1.2 },
-        ];
-        for kind in kinds {
-            for phase in [
-                Phase::Begin,
-                Phase::Change,
-                Phase::End,
-                Phase::Cancel,
-                Phase::Discrete,
-            ] {
-                let out = m.map(
-                    &GestureEvent {
-                        t: Micros(1),
-                        phase,
-                        kind,
-                    },
-                    &ctx,
-                );
-                assert_eq!(out, Mapped::default(), "{kind:?} {phase:?}");
+        for kind in [
+            point(5.0, 5.0),
+            scroll(5.0, 5.0),
+            GestureKind::Pinch { scale: 2.0 },
+        ] {
+            for phase in [Phase::Change, Phase::End, Phase::Cancel, Phase::Discrete] {
+                assert!(run(&mut m, &[motion(kind, phase, 1)], &ctx).is_empty());
             }
         }
+        for other in [
+            motion(point(0.0, 0.0), Phase::Begin, 2),
+            drag(Phase::Begin, 2, 0.0, 0.0),
+        ] {
+            run(
+                &mut m,
+                &[motion(scroll(0.0, 0.0), Phase::Begin, 1), other],
+                &ctx,
+            );
+            let after = run(&mut m, &[motion(scroll(5.0, 5.0), Phase::Change, 3)], &ctx);
+            assert!(after.is_empty(), "{after:?}");
+        }
+    }
+
+    /// A tap of two fingers and a press in the corner are the secondary click, also in an app
+    /// where every gesture is off: Windows does not make it there.
+    #[test]
+    fn what_replaces_windows_works_in_an_app_with_gestures_off() {
+        let mut s = Settings::default();
+        s.app_rules.push(AppRule {
+            process: "game.exe".into(),
+            disable_all: true,
+            ..Default::default()
+        });
+        let mut m = ActionMapper::new(Arc::new(s));
+        let game = MapContext {
+            foreground_process: Some("game.exe"),
+            ..ctx_dpi(96.0)
+        };
+        for kind in [
+            GestureKind::Tap { fingers: 2 },
+            GestureKind::Click {
+                kind: ClickKind::Secondary,
+            },
+        ] {
+            assert_eq!(
+                run(&mut m, &[discrete(kind)], &game),
+                [
+                    button(Button::Secondary, true),
+                    button(Button::Secondary, false)
+                ]
+            );
+        }
+        for kind in [
+            point(3.0, 0.0),
+            scroll(0.0, 3.0),
+            GestureKind::Pinch { scale: 1.5 },
+        ] {
+            assert!(
+                !run(&mut m, &gesture(kind, 3), &game).is_empty(),
+                "{kind:?}"
+            );
+        }
+        assert!(run(&mut m, &[discrete(GestureKind::Tap { fingers: 3 })], &game).is_empty());
+    }
+
+    /// Drag lock moves the pointer as one finger does, and always holds the button.
+    #[test]
+    fn a_locked_drag_moves_like_the_pointer() {
+        let mut s = Settings::default();
+        s.dragging.style = DragStyle::DoubleTapLock;
+        s.dragging.move_cursor_only = true;
+        s.point_click.acceleration = 0.0;
+        let mut m = ActionMapper::new(Arc::new(s));
+        let out = run(
+            &mut m,
+            &[
+                drag(Phase::Begin, 0, 0.0, 0.0),
+                drag(Phase::Change, 8_000, 5.0, 0.0),
+                drag(Phase::End, 16_000, 0.0, 0.0),
+            ],
+            &ctx_dpi(25.4),
+        );
+        assert_eq!(
+            out,
+            [
+                button(Button::Primary, true),
+                OutputCommand::Move { dx: 10, dy: 0 },
+                button(Button::Primary, false)
+            ]
+        );
     }
 
     #[test]

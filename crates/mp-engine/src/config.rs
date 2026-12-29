@@ -31,6 +31,9 @@ pub struct EngineConfig {
     pub tap_four_finger: bool,
     /// Two-finger double tap for smart zoom.
     pub smart_zoom: bool,
+    /// Two-finger tap for the secondary click, made here instead of by Windows
+    /// (`mp_config::owns_two_finger_tap`).
+    pub secondary_tap: bool,
     /// Secondary click by clicking in the bottom-left corner.
     pub secondary_click_bottom_left: bool,
     /// Physical click with three fingers (a `click_three` binding).
@@ -55,6 +58,8 @@ pub struct EngineConfig {
     pub thumb_pinch: bool,
     /// Three-finger drag.
     pub three_finger_drag: bool,
+    /// Tap and drag with drag lock.
+    pub tap_drag_lock: bool,
 
     // Thresholds
     /// Longest touch that still counts as a tap.
@@ -162,7 +167,8 @@ impl EngineConfig {
             pointer: mp_config::runs_macpadify_pointer(s),
             tap_three_finger: mp_config::uses_tap_three(s),
             tap_four_finger: mp_config::uses_tap_four(s),
-            smart_zoom: s.scroll_zoom.smart_zoom,
+            smart_zoom: mp_config::uses_smart_zoom(s),
+            secondary_tap: mp_config::owns_two_finger_tap(s),
             secondary_click_bottom_left: s.point_click.secondary_click
                 == SecondaryClick::BottomLeft,
             middle_click_three: mp_config::binding_in_use(
@@ -187,6 +193,7 @@ impl EngineConfig {
             edge_swipe: g.notification_center,
             thumb_pinch: g.launchpad || g.show_desktop,
             three_finger_drag,
+            tap_drag_lock: s.dragging.style == DragStyle::DoubleTapLock,
 
             tap_max_duration: Micros::from_ms(a.tap_max_duration_ms.into()),
             tap_max_travel_mm: a.tap_max_travel_mm,
@@ -212,6 +219,29 @@ impl EngineConfig {
             drag_max_jump_mm: s.dragging.max_jump_mm,
         }
     }
+
+    /// Only what Windows was told to leave to MacPadify and a user cannot do without: pointer,
+    /// scrolling, pinch zoom and the secondary click. For a pause, and for a touchpad whose
+    /// gestures are off, while Windows' own settings stay as they are.
+    pub fn basics(self) -> EngineConfig {
+        EngineConfig {
+            tap_three_finger: false,
+            tap_four_finger: false,
+            // Without smart zoom the two-finger tap need not wait for a second one.
+            smart_zoom: false,
+            middle_click_three: false,
+            force_click_look_up: false,
+            rotate: false,
+            page_swipe_two: false,
+            page_swipe_three: false,
+            swipe_fingers: Vec::new(),
+            edge_swipe: false,
+            thumb_pinch: false,
+            three_finger_drag: false,
+            tap_drag_lock: false,
+            ..self
+        }
+    }
 }
 
 #[cfg(test)]
@@ -223,15 +253,31 @@ mod tests {
         let c = EngineConfig::compile(&Settings::default(), &DeviceInfo::mock());
         assert!(c.three_finger_drag);
         assert_eq!(c.swipe_fingers, vec![4]);
-        assert!(
-            !c.tap_three_finger,
-            "look up has no Windows equivalent yet, so the tap stays with Windows"
-        );
+        assert!(c.tap_three_finger, "look up");
+        assert!(c.smart_zoom && c.secondary_tap);
         assert!(
             !c.scroll && !c.pointer,
             "Windows owns pointer and scroll by default"
         );
         assert!(c.edge_swipe && c.thumb_pinch);
+    }
+
+    /// What a pause leaves running is exactly what the plan keeps from Windows meanwhile.
+    #[test]
+    fn the_basics_are_what_windows_no_longer_does() {
+        let mut s = Settings::default();
+        s.point_click.pointer_engine = mp_config::Engine::Macpadify;
+        s.scroll_zoom.scroll_engine = mp_config::Engine::Macpadify;
+        s.scroll_zoom.rotate = true;
+        let c = EngineConfig::compile(&s, &DeviceInfo::mock()).basics();
+        assert!(c.pointer && c.scroll && c.pinch && c.secondary_tap);
+        assert!(!c.smart_zoom && !c.tap_three_finger && !c.tap_four_finger);
+        assert!(!c.three_finger_drag && !c.tap_drag_lock && !c.edge_swipe);
+        assert!(!c.thumb_pinch && !c.rotate && !c.page_swipe_two);
+        assert!(!c.middle_click_three && !c.force_click_look_up);
+        assert!(c.swipe_fingers.is_empty());
+        let c = EngineConfig::compile(&Settings::default(), &DeviceInfo::mock()).basics();
+        assert!(!c.pointer && !c.scroll && !c.pinch, "Windows does these");
     }
 
     /// MP-11: the engine recognizes a tap exactly when the system plan takes it from Windows,

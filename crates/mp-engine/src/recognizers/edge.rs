@@ -48,18 +48,6 @@ impl EdgeSwipeRecognizer {
         Proposal::Fail
     }
 
-    /// True when a contact that went down at `start` lies inside the right-edge zone.
-    fn in_zone(start: Vec2, cfg: &EngineConfig) -> bool {
-        // A corrupt start is never in the zone: it must be a finite point on the pad. Without the
-        // range check a finite x beyond the right edge (negative distance) would qualify, and for
-        // start.x = +inf, `pad - start.x` is -inf, which would satisfy `<=`.
-        let pad = cfg.pad_size_mm.x;
-        pad.is_finite()
-            && start.x.is_finite()
-            && (0.0..=pad).contains(&start.x)
-            && pad - start.x <= cfg.edge_zone_mm
-    }
-
     fn track(&mut self, s: &TouchState, cfg: &EngineConfig, anchor: Vec2) -> Proposal {
         if s.button || s.ids_changed || s.count != 2 {
             return self.fail();
@@ -84,6 +72,18 @@ impl EdgeSwipeRecognizer {
             kind: GestureKind::EdgeSwipeFromRight,
         }))
     }
+}
+
+/// True when a contact that went down at `start` lies inside the right-edge zone.
+pub(super) fn from_right_edge(start: Vec2, cfg: &EngineConfig) -> bool {
+    // A corrupt start is never in the zone: it must be a finite point on the pad. Without the
+    // range check a finite x beyond the right edge (negative distance) would qualify, and for
+    // start.x = +inf, `pad - start.x` is -inf, which would satisfy `<=`.
+    let pad = cfg.pad_size_mm.x;
+    pad.is_finite()
+        && start.x.is_finite()
+        && (0.0..=pad).contains(&start.x)
+        && pad - start.x <= cfg.edge_zone_mm
 }
 
 impl Default for EdgeSwipeRecognizer {
@@ -120,7 +120,7 @@ impl Recognizer for EdgeSwipeRecognizer {
                 if s.count < 2 || !s.fingers().all(|c| c.settled) {
                     return Proposal::Possible;
                 }
-                if !s.fingers().all(|c| Self::in_zone(c.start_pos, cfg)) {
+                if !s.fingers().all(|c| from_right_edge(c.start_pos, cfg)) {
                     return self.fail();
                 }
                 let anchor = s.centroid;
@@ -164,6 +164,7 @@ mod tests {
             class: ContactClass::Finger,
             settled,
             lifted: false,
+            pressure: None,
         }
     }
 
@@ -268,17 +269,14 @@ mod tests {
     fn zone_boundary_start_exactly_at_zone_width_is_inside() {
         // pad 100 mm, zone 6 mm → x = 94 is exactly on the boundary and counts.
         let c = cfg();
-        assert!(EdgeSwipeRecognizer::in_zone(Vec2::new(94.0, 0.0), &c));
-        assert!(EdgeSwipeRecognizer::in_zone(Vec2::new(100.0, 0.0), &c));
-        assert!(!EdgeSwipeRecognizer::in_zone(Vec2::new(93.999, 0.0), &c));
+        assert!(from_right_edge(Vec2::new(94.0, 0.0), &c));
+        assert!(from_right_edge(Vec2::new(100.0, 0.0), &c));
+        assert!(!from_right_edge(Vec2::new(93.999, 0.0), &c));
     }
 
     #[test]
     fn zone_nan_start_is_outside() {
-        assert!(!EdgeSwipeRecognizer::in_zone(
-            Vec2::new(f32::NAN, 0.0),
-            &cfg()
-        ));
+        assert!(!from_right_edge(Vec2::new(f32::NAN, 0.0), &cfg()));
     }
 
     #[test]
@@ -647,26 +645,20 @@ mod tests {
     #[test]
     fn infinite_start_x_is_outside_the_zone() {
         // pad − (+inf) = −inf satisfies `<=`, so finiteness must be checked explicitly.
-        assert!(!EdgeSwipeRecognizer::in_zone(
-            Vec2::new(f32::INFINITY, 0.0),
-            &cfg()
-        ));
-        assert!(!EdgeSwipeRecognizer::in_zone(
-            Vec2::new(f32::NEG_INFINITY, 0.0),
-            &cfg()
-        ));
+        assert!(!from_right_edge(Vec2::new(f32::INFINITY, 0.0), &cfg()));
+        assert!(!from_right_edge(Vec2::new(f32::NEG_INFINITY, 0.0), &cfg()));
     }
 
     #[test]
     fn finite_start_off_the_pad_is_outside_the_zone() {
         // Review DISC-04: beyond the right edge the distance is negative, which used to pass.
         let c = cfg();
-        assert!(!EdgeSwipeRecognizer::in_zone(Vec2::new(100.5, 0.0), &c));
-        assert!(!EdgeSwipeRecognizer::in_zone(Vec2::new(1.0e9, 0.0), &c));
-        assert!(!EdgeSwipeRecognizer::in_zone(Vec2::new(-1.0, 0.0), &c));
+        assert!(!from_right_edge(Vec2::new(100.5, 0.0), &c));
+        assert!(!from_right_edge(Vec2::new(1.0e9, 0.0), &c));
+        assert!(!from_right_edge(Vec2::new(-1.0, 0.0), &c));
         let mut bad = c.clone();
         bad.pad_size_mm.x = f32::NAN;
-        assert!(!EdgeSwipeRecognizer::in_zone(Vec2::new(97.0, 0.0), &bad));
+        assert!(!from_right_edge(Vec2::new(97.0, 0.0), &bad));
     }
 
     #[test]

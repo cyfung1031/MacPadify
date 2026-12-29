@@ -175,6 +175,10 @@ impl RawInject for SendInputRaw {
     fn launch(&mut self, path: &str, args: &[String]) -> Result<()> {
         launch(path, args)
     }
+
+    fn look_up(&mut self) -> Result<()> {
+        super::lookup::look_up()
+    }
 }
 
 /// The output sink that injects keyboard and mouse events with `SendInput`.
@@ -184,7 +188,7 @@ pub fn sink() -> impl OutputSink {
 
 /// Starts `path` with `args` through the shell, so documents, URLs and `ms-settings:` links
 /// work as well as programs.
-fn launch(path: &str, args: &[String]) -> Result<()> {
+pub(super) fn launch(path: &str, args: &[String]) -> Result<()> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let file = HSTRING::from(path);
     let params = HSTRING::from(command_line(&args));

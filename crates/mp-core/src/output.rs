@@ -57,6 +57,13 @@ pub enum OutputCommand {
         /// Horizontal wheel delta, positive scrolls right.
         horizontal: i32,
     },
+    /// Zoom by this many 1/120 notches of the wheel with Ctrl held. +delta zooms in.
+    Zoom {
+        /// Wheel delta, positive zooms in.
+        delta: i32,
+    },
+    /// Open the definition of the word under the pointer.
+    LookUp,
     /// Key sequence sent atomically in one `SendInput` call.
     Keys(Vec<KeyStroke>),
     /// Start a program.
