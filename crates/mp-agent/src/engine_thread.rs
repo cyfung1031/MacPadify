@@ -12,7 +12,7 @@ use mp_config::Settings;
 use mp_core::{CommandBatch, DeviceId, DeviceInfo, Frame, Micros, OutputCommand};
 use mp_engine::{DevicePipeline, EngineConfig, GestureEvent, Phase};
 use mp_ipc::GestureLogEntry;
-use mp_platform::{Displays, ForegroundApp, InputEvent};
+use mp_platform::{Displays, ForegroundApp, InputEvent, KeyWatch};
 
 use crate::msg::{AgentMsg, EngineCtl};
 use crate::ownership::ContinuousOwner;
@@ -25,6 +25,10 @@ const TEE_INTERVAL: Micros = Micros(16_000);
 /// A gesture's `Begin` and every one-shot gesture look it up afresh.
 const FOREGROUND_REFRESH: Micros = Micros(250_000);
 
+/// How often the keyboard is looked at during a drag's release delay. Ctrl goes down well before
+/// the C of Ctrl+C, so the button is up in time.
+const KEY_POLL: Duration = Duration::from_millis(10);
+
 /// Fires `p`'s deadlines up to `until` in the shared order (`DevicePipeline::run_due`). A
 /// deadline that never clears is logged and left pending; the engine thread carries on.
 fn run_due(
@@ -36,6 +40,13 @@ fn run_due(
     if let Err(e) = p.run_due(until, frames, events) {
         log::error!("{e}");
     }
+}
+
+/// What the engine thread asks the system about while it maps gestures.
+pub struct Sensors {
+    pub foreground: Box<dyn ForegroundApp>,
+    pub displays: Box<dyn Displays>,
+    pub keys: Box<dyn KeyWatch>,
 }
 
 pub struct EngineThread {
@@ -55,6 +66,9 @@ pub struct EngineThread {
     foreground_name: Option<String>,
     foreground_at: Option<Micros>,
     displays: Box<dyn Displays>,
+    keys: Box<dyn KeyWatch>,
+    /// `keys` has been started for the release delay in progress.
+    watching_keys: bool,
     output: Sender<CommandBatch>,
     /// The agent's bounded inbox. The engine never blocks on it (`notify_agent`).
     agent: Sender<AgentMsg>,
@@ -74,10 +88,14 @@ impl EngineThread {
         ctl: Receiver<EngineCtl>,
         output: Sender<CommandBatch>,
         agent: Sender<AgentMsg>,
-        foreground: Box<dyn ForegroundApp>,
-        displays: Box<dyn Displays>,
+        sensors: Sensors,
     ) -> std::thread::JoinHandle<()> {
-        let mut t = EngineThread::new(settings, output, agent, foreground, displays);
+        let Sensors {
+            foreground,
+            displays,
+            keys,
+        } = sensors;
+        let mut t = EngineThread::new(settings, output, agent, foreground, displays, keys);
         std::thread::Builder::new()
             .name("engine".into())
             .spawn(move || {
@@ -93,6 +111,7 @@ impl EngineThread {
         agent: Sender<AgentMsg>,
         foreground: Box<dyn ForegroundApp>,
         displays: Box<dyn Displays>,
+        keys: Box<dyn KeyWatch>,
     ) -> Self {
         EngineThread {
             mapper: ActionMapper::new(settings.clone()),
@@ -109,6 +128,8 @@ impl EngineThread {
             foreground_name: None,
             foreground_at: None,
             displays,
+            keys,
+            watching_keys: false,
             output,
             agent,
             frames: Vec::with_capacity(4),
@@ -125,14 +146,20 @@ impl EngineThread {
         // tick, so the thread can never spin past Shutdown.
         let mut ticked_overdue: Option<Micros> = None;
         loop {
+            let watching = self.watch_keys(mp_platform::now());
             let deadline = self.next_deadline();
             let wait = deadline.map(|d| Micros(d.0.saturating_sub(mp_platform::now().0)));
             // An overdue deadline runs before any queued input: a steady stream of reports
             // (from this or another device) must not starve timeouts, and a deadline is always
-            // processed before input that arrived after it (review INT-03).
+            // processed before input that arrived after it (review INT-03). Input that is already
+            // queued arrived before now, though: it is processed first (each report runs its own
+            // device's deadlines up to its time), or a late wake-up of this thread would lift
+            // fingers whose reports are waiting right here, and drop what they drag.
             if wait == Some(Micros::ZERO) && deadline != ticked_overdue {
                 ticked_overdue = deadline;
-                let step = catch_unwind(AssertUnwindSafe(|| self.on_tick(mp_platform::now())));
+                let step = catch_unwind(AssertUnwindSafe(|| {
+                    self.catch_up(&input, mp_platform::now());
+                }));
                 if let Err(payload) = step {
                     self.recover(payload);
                 }
@@ -146,6 +173,11 @@ impl EngineThread {
             }
             // No deadline ⇒ sleep until input arrives: zero CPU while nobody touches the pad.
             let timeout = wait.map_or(Duration::from_secs(3600), |w| Duration::from_micros(w.0));
+            let timeout = if watching {
+                timeout.min(KEY_POLL)
+            } else {
+                timeout
+            };
             // Engine logic panics (including unfilled `todo!`s) must not kill the agent:
             // release buttons, reset, report, keep running (ARCHITECTURE.md §8).
             let step = catch_unwind(AssertUnwindSafe(|| -> bool {
@@ -178,6 +210,43 @@ impl EngineThread {
         }
         let cmds = self.mapper.release_all();
         let _ = self.output.send(cmds);
+    }
+
+    /// Processes the input queued by `now`, then the deadlines due at `now`. Bounded: input that
+    /// arrives meanwhile waits for the next round.
+    fn catch_up(&mut self, input: &Receiver<InputEvent>, now: Micros) {
+        for ev in input.try_iter().take(input.len()) {
+            self.on_input(ev);
+        }
+        self.on_tick(now);
+    }
+
+    /// During a drag's release delay, releases the button as soon as a key is pressed. Returns
+    /// whether such a delay is running, so the caller keeps looking.
+    fn watch_keys(&mut self, now: Micros) -> bool {
+        let waiting = self.devices.values().any(|p| p.engine.in_release_delay());
+        if !waiting {
+            self.watching_keys = false;
+            return false;
+        }
+        if !self.watching_keys {
+            self.watching_keys = true;
+            self.keys.start();
+            return true;
+        }
+        if !self.keys.pressed() {
+            return true;
+        }
+        let ids: Vec<DeviceId> = self.devices.keys().copied().collect();
+        for id in ids {
+            let mut events = Vec::new();
+            if let Some(p) = self.devices.get_mut(&id) {
+                p.engine.end_release_delay(now, &mut events);
+            }
+            self.dispatch(id, &events);
+        }
+        self.watching_keys = false;
+        false
     }
 
     fn next_deadline(&self) -> Option<Micros> {
@@ -472,7 +541,7 @@ mod tests {
     use crossbeam_channel::{unbounded, Receiver};
     use mp_core::{Button, DeviceKey, RawContact, RawContacts, RawReport, LIFT_SILENCE};
     use mp_engine::{GestureKind, Phase};
-    use mp_platform::mock::{MockDisplays, MockForeground};
+    use mp_platform::mock::{MockDisplays, MockForeground, MockKeyWatch};
 
     const MS: u64 = 1_000;
 
@@ -491,6 +560,7 @@ mod tests {
             agent_tx,
             Box::new(MockForeground),
             Box::new(MockDisplays),
+            Box::new(MockKeyWatch::default()),
         );
         (t, out_rx)
     }
@@ -645,6 +715,7 @@ mod tests {
                 calls: calls.clone(),
             }),
             Box::new(MockDisplays),
+            Box::new(MockKeyWatch::default()),
         );
         (t, out_rx, calls)
     }
@@ -940,5 +1011,50 @@ mod tests {
         assert_eq!(t.continuous.owner(), None);
         assert!(t.devices[&DeviceId(1)].assembler.next_deadline().is_none());
         assert!(t.devices[&DeviceId(1)].engine.next_deadline().is_none());
+    }
+
+    /// ThreeFingerDragOnWindows issue #86: a key pressed during the release delay (Ctrl+C right
+    /// after selecting text) releases the button at once. Keys before the lift do nothing.
+    #[test]
+    fn a_key_press_ends_the_release_delay() {
+        let (mut t, rx) = thread(linear_drag());
+        let key = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        t.keys = Box::new(MockKeyWatch(key.clone()));
+        let press = || key.store(true, std::sync::atomic::Ordering::Relaxed);
+        t.on_input(InputEvent::DeviceAdded(device(1)));
+        let (now, x) = start_drag(&mut t, 1, 1_000 * MS, 10);
+        press();
+        assert!(!t.watch_keys(Micros(now)), "not watched while dragging");
+        assert_eq!(buttons(&rx), vec![true]);
+
+        t.on_input(hand(1, now, x, true));
+        assert!(t.watch_keys(Micros(now)), "watched during the delay");
+        assert!(t.watch_keys(Micros(now + 10 * MS)));
+        assert!(buttons(&rx).is_empty(), "no key yet");
+        press();
+        assert!(!t.watch_keys(Micros(now + 20 * MS)));
+        assert_eq!(buttons(&rx), vec![false]);
+        assert_eq!(t.continuous.owner(), None);
+        settle(&mut t, now);
+        assert!(buttons(&rx).is_empty(), "released once");
+    }
+
+    /// The engine thread wakes late, past the silence deadline, with the reports of that time
+    /// already queued: the fingers never left, so the drag goes on.
+    #[test]
+    fn a_late_wake_up_reads_queued_reports_before_lifting_fingers() {
+        let mut s = linear_drag();
+        s.dragging.release_delay_ms = 0;
+        let (mut t, rx) = thread(s);
+        t.on_input(InputEvent::DeviceAdded(device(1)));
+        let (mut now, mut x) = start_drag(&mut t, 1, 1_000 * MS, 10);
+        let (tx, input) = unbounded();
+        for _ in 0..20 {
+            x += 10;
+            tx.send(hand(1, now, x, false)).unwrap();
+            now += 8 * MS;
+        }
+        t.catch_up(&input, Micros(now));
+        assert_eq!(buttons(&rx), vec![true], "still held");
     }
 }

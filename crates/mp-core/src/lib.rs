@@ -15,7 +15,7 @@ pub mod record;
 /// Monotonic microsecond timestamps.
 pub mod time;
 
-pub use assembler::{FrameAssembler, LIFT_SILENCE};
+pub use assembler::{FrameAssembler, LIFT_SILENCE, LIFT_SILENCE_PROVEN};
 pub use device::{AxisInfo, DeviceId, DeviceInfo, DeviceKey};
 pub use frame::{
     Contact, ContactPhase, Contacts, Frame, RawContact, RawContacts, RawReport, MAX_CONTACTS,

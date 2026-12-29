@@ -191,6 +191,7 @@ impl App {
             elevation,
             foreground,
             displays,
+            keys,
             hotkeys,
             instance,
             tray_factory,
@@ -252,8 +253,11 @@ impl App {
             ctl_rx,
             out_tx,
             agent_tx.clone(),
-            foreground,
-            displays,
+            crate::engine_thread::Sensors {
+                foreground,
+                displays,
+                keys,
+            },
         );
 
         // ipc + tray

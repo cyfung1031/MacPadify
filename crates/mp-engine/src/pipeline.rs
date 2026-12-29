@@ -8,7 +8,9 @@
 //! mp-replay and the pipeline tests all drive a device through this type, so an offline run sees
 //! the events the agent produces.
 
-use mp_core::{DeviceInfo, Frame, FrameAssembler, Micros, RawReport, LIFT_SILENCE};
+use mp_core::{
+    DeviceInfo, Frame, FrameAssembler, Micros, RawReport, LIFT_SILENCE, LIFT_SILENCE_PROVEN,
+};
 
 use crate::{Engine, EngineConfig, GestureEvent};
 
@@ -64,10 +66,12 @@ fn select_due(asm: Option<Micros>, eng: Option<Micros>, until: Micros) -> Option
 }
 
 impl DevicePipeline {
-    /// A pipeline for `device` with the production lift silence ([`LIFT_SILENCE`]).
+    /// A pipeline for `device` with the production lift silences ([`LIFT_SILENCE`], and
+    /// [`LIFT_SILENCE_PROVEN`] once the device reports lifts itself).
     pub fn new(device: DeviceInfo, cfg: EngineConfig) -> Self {
         DevicePipeline {
-            assembler: FrameAssembler::new(device, LIFT_SILENCE),
+            assembler: FrameAssembler::new(device, LIFT_SILENCE)
+                .with_proven_silence(LIFT_SILENCE_PROVEN),
             engine: Engine::new(cfg),
         }
     }

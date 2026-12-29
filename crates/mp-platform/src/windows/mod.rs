@@ -10,6 +10,7 @@ pub mod hid_usages;
 pub mod hook;
 pub mod hotkeys;
 pub mod instance;
+pub mod keys;
 pub mod perf;
 pub mod pipe;
 pub mod rawinput;
@@ -33,6 +34,7 @@ pub fn platform() -> Platform {
         elevation: Box::new(elevation::WindowsElevation),
         foreground: Box::new(foreground::WindowsForeground::new()),
         displays: Box::new(displays::WindowsDisplays),
+        keys: Box::new(keys::WindowsKeyWatch::new()),
         hotkeys: Box::new(hotkeys::WindowsHotkeys::new()),
         instance: Box::new(instance::NamedMutexInstance::new()),
         tray_factory: Box::new(|tx| {

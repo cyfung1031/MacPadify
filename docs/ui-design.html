@@ -259,11 +259,11 @@ const TABS=[
 {id:"drag",name:"Dragging",file:"ui/panes/dragging.slint",rows:[
  R("Dragging style","","dragging.style",ch(DRAG,1),"drag3"),
  R("Drag button","","dragging.button",ch(BTN,0),"drag3",{dep:1}),
- R("Keep holding after lifting fingers (ms)","Lift and re-place fingers without dropping. 0 = drop immediately","dragging.release_delay_ms",nm(500,0,2000),"drag3",{dep:1}),
+ R("Keep holding after lifting fingers (ms)","After all fingers lift. Ends early when you point elsewhere or press a key. 0 = drop at once","dragging.release_delay_ms",nm(500,0,2000),"drag3",{dep:1}),
  R("Drag speed","","dragging.cursor_speed",sl("Slow","Fast",50),"drag3",{dep:1}),
  R("Drag acceleration","","dragging.cursor_acceleration",sl("Linear","Strong",50),"drag3",{dep:1}),
  R("Continue with two fingers","","dragging.continue_with_two_fingers",tg(true),"drag3",{dep:1}),
- R("Continue with one finger","Lift two fingers and finish the drag with one","dragging.continue_with_one_finger",tg(false),"drag3",{dep:1}),
+ R("Continue with one finger","Keep holding while at least one finger stays down","dragging.continue_with_one_finger",tg(true),"drag3",{dep:1}),
  R("Move the pointer only","Three fingers move the pointer without holding a button","dragging.move_cursor_only",tg(false),"drag3",{dep:1})],
  fine:[R("Start distance (mm)","","dragging.start_distance_mm",sl("0.5","10",16),"drag3",{dep:1}),
  R("Ignore jumps above (mm, 0 = off)","","dragging.max_jump_mm",sl("0","30",0),"drag3",{dep:1}),

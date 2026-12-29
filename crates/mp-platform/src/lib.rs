@@ -241,6 +241,16 @@ pub trait Displays: Send {
     fn dpi_at_cursor(&self) -> f32;
 }
 
+/// Tells whether the user started typing while a drag's release delay runs. Apps ignore shortcuts
+/// such as Ctrl+C while a mouse button is held, so the button must not wait then. Used only
+/// during that delay; it never tells which key it was.
+pub trait KeyWatch: Send {
+    /// Starts a watch: keys already down do not count.
+    fn start(&mut self);
+    /// A key went down since the last call (or since `start`).
+    fn pressed(&mut self) -> bool;
+}
+
 /// Everything the shell's hidden window reports: tray menu clicks and session/power changes
 /// (`WM_WTSSESSION_CHANGE`, `WM_POWERBROADCAST`, `WM_QUERYENDSESSION`/`WM_ENDSESSION`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -311,6 +321,8 @@ pub struct Platform {
     pub foreground: Box<dyn ForegroundApp>,
     /// Display DPI.
     pub displays: Box<dyn Displays>,
+    /// Key presses during a drag's release delay.
+    pub keys: Box<dyn KeyWatch>,
     /// The pause hotkey.
     pub hotkeys: Box<dyn Hotkeys>,
     /// The single-instance lock.

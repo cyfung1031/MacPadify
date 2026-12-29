@@ -84,6 +84,18 @@ impl Engine {
         self.arbiter.next_deadline()
     }
 
+    /// A drag's fingers have lifted and its button is held in case they return.
+    pub fn in_release_delay(&self) -> bool {
+        self.arbiter.in_release_delay()
+    }
+
+    /// Ends that delay now, releasing the button (the user pressed a key). Does nothing outside
+    /// a release delay.
+    pub fn end_release_delay(&mut self, now: Micros, out: &mut Vec<GestureEvent>) {
+        let now = self.advance(now);
+        self.arbiter.end_release_delay(now, out);
+    }
+
     /// Moves the engine clock to `t` if later, and returns the clock (review HARD-03).
     fn advance(&mut self, t: Micros) -> Micros {
         self.clock = self.clock.max(t);

@@ -53,6 +53,13 @@ Clarified behaviour (implemented in `mp-core/src/assembler.rs`):
   separate lift-only frame, which would make the survivors look lifted. A tip-0 contact that was
   never touching is dropped silently. Idle empty reports emit nothing.
 - Physical button: a change emits a frame even when no contact touches. Silence releases it.
+- A pad that repeats the frame's Contact Count in every report instead of sending 0 (reference
+  issues #63, #66) is recognized by an equal Scan Time and a contact the frame lacks.
+- A new contact at the logical minimum of both axes is not reported until it is elsewhere
+  (reference issue #102: a contact the pad has not located yet).
+- Silence is `LIFT_SILENCE` (40 ms). Once a device has reported a lift itself, touches older than
+  250 ms get `LIFT_SILENCE_PROVEN` (120 ms), so a stalled Bluetooth link does not drop a drag. Short
+  touches keep 40 ms: they may be taps.
 - Silence: the lift happens at `last report + silence` (`next_deadline`). Whichever comes first,
   a tick at or after that instant or a later report whose gap reaches `silence`, the lift frame
   is stamped with the deadline, so output does not depend on tick cadence. Partial frames are
@@ -154,6 +161,19 @@ Timing and identity
   (beyond 1000 mm of the origin) hold the previous position; a new contact with such a position
   is dropped.
 
+Jumps that are not motion (`tracker.rs` `accept`, `XBurst`; reference issues #1, #33, #39, #68, #77,
+#85, #102, #108). On by default; `dragging.max_jump_mm` stays as an extra, manual limit.
+- **Sudden step**: more than 2.5 mm (per 10 ms) and 4 × the contact's last speed. It is held for one
+  report. If the contact goes on the same way at a third of that speed or more, it was a fast
+  start and all of it is applied. If the contact came back, nothing happened. If it stays there,
+  it was relocated: the jump goes into the contact's `offset` and recognizers see no motion. While
+  landing, it simply starts at the new place. Only a sudden step waits, for one report.
+- **Horizontal motion × 8**: some pads multiply every finger's X motion by exactly 8 for a few
+  reports. Recognized in device units when at least two fingers move, every X step is a multiple
+  of 8, the longest is at least 1 mm and over 4 × the previous one, and the pad has reported finer
+  steps before. The steps are divided by 8.
+- `offset` lasts until the contact lifts. Thresholds are judgements to calibrate on hardware.
+
 TouchState (what recognizers see):
 - `contacts`: non-palm contacts, touching ones plus those that lifted this frame. Thumbs are
   included, with `class = Thumb`.
@@ -217,7 +237,7 @@ Idle ──origin > 3, or origin = 3 and count ≠ 3──► Failed (until all 
 Dragging ──frame, drag count 3 (or 2 with continue_with_two, or 1 with continue_with_one), peak 3──► Dragging (emit Change; no timer)
 Dragging ──drag count not kept, or peak > 3──► Releasing (deadline = now + release_delay_ms)
 Releasing ──drag count 3 and peak 3 within delay──► Dragging (no new mouse-down)
-Releasing ──deadline──► Idle (emit End)
+Releasing ──deadline, a key press, or 1–2 fingers pointing──► Idle (emit End)
 Dragging, Releasing ──engine reset / device lost──► Idle (emit Cancel)  // stuck-button guard
 ```
 Decisions (recognizer `drag.rs`):
@@ -267,9 +287,21 @@ Decisions (recognizer `drag.rs`):
   from resuming.
 - **Two fingers while dragging** keep the drag when `continue_with_two_fingers` is on, and otherwise
   enter `Releasing`.
-- **One finger while dragging** keeps the drag only when `continue_with_one_finger` is on. Under
+- **One finger while dragging** keeps the drag only when `continue_with_one_finger` is on (the
+  default), with no time or speed limit: the finger anchors the item while the others reposition
+  (reference issues #101, #103). The option includes two fingers, which 3 → 1 passes through. Under
   the Windows pointer engine it then emits nothing: Windows moves the pointer for one finger and
   the button stays held. Under the MacPadify pointer engine the drag moves it (`Change`).
+- **Pointing or scrolling while `Releasing`** ends the drag at once (libinput does too), because
+  Windows moves the pointer for those fingers and would drag the item along: one or two settled
+  fingers of which one moved `RELEASE_POINT_MM` (1.5 mm). Fingers left over from the drag count
+  only after `RELEASE_STRAGGLE` (100 ms), because fingers rarely lift together.
+- **A key press while `Releasing`** ends the drag at once (reference issue #86): apps ignore
+  Ctrl+C while a button is held. The agent looks for a new key every 10 ms during the delay only
+  (`mp_platform::KeyWatch`) and calls `Engine::end_release_delay`.
+- **Three contacts that are not a hand** (reference issues #19, #73, #106). If two fingers scrolled
+  `SCROLL_MM` (3 mm) before the third contact landed, the touch is `Failed`. If a contact landed
+  within `SIDE_GRIP_MM` (5 mm) of the left or right edge and has not moved, the drag waits for it.
 - **`move_cursor_only`** is a mapper choice: the same recognizer events move the cursor, and no
   button is pressed or released.
 - **`release_delay_ms = 0`** ends the drag on the frame that leaves `Dragging`, with no `Releasing` state.

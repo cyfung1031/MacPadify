@@ -35,13 +35,25 @@ const SCAN_REORDER_UNITS: u32 = 500;
 /// VERIFY on hardware), the reference's value. Later: derive per device from measured cadence.
 pub const LIFT_SILENCE: Micros = Micros::from_ms(40);
 
+/// The silence used once a device has been seen to report a lift itself (tip switch 0). Such a
+/// device says when a finger leaves, so a gap in its reports is a delay on the way here (a
+/// Bluetooth touchpad, a busy system), not a lift. Silence then only guards against a lost final
+/// report, and may wait longer before it drops what the user is dragging. Only for touches older
+/// than `PROVEN_TOUCH_AGE` (250 ms). A judgement: VERIFY on hardware.
+pub const LIFT_SILENCE_PROVEN: Micros = Micros::from_ms(120);
+
+/// Touches younger than this always use the short silence: they may be taps, and a longer wait
+/// for a lost final report would make the tap too long to count (`tap_max_duration_ms` is at
+/// most 500 and 180 by default).
+const PROVEN_TOUCH_AGE: Micros = Micros::from_ms(250);
+
 /// Shortest device-clock gap that the scan-time clock reads as backwards: 0x8000 units, 3.2768 s.
 /// The scan base is only trusted across gaps shorter than the silence timeout, so a silence at or
 /// above this value would let a 16-bit wrap be misread. [`LIFT_SILENCE`] is far below it.
 pub const SCAN_CLOCK_HALF_RANGE: Micros = Micros(SCAN_HALF_RANGE as u64 * SCAN_UNIT_US);
 
 const _: () = assert!(
-    LIFT_SILENCE.0 < SCAN_CLOCK_HALF_RANGE.0,
+    LIFT_SILENCE.0 < SCAN_CLOCK_HALF_RANGE.0 && LIFT_SILENCE_PROVEN.0 < SCAN_CLOCK_HALF_RANGE.0,
     "the lift silence must stay below the scan-clock half range"
 );
 
@@ -75,11 +87,17 @@ pub struct FrameAssembler {
     device: DeviceInfo,
     /// Gap after which all contacts are considered lifted ([`LIFT_SILENCE`] in production).
     silence: Micros,
+    /// The silence for long touches once the device has reported a lift itself (`lifts_seen`).
+    proven_silence: Micros,
+    lifts_seen: bool,
+    /// Host time at which the first of the touching contacts landed.
+    touch_since: Micros,
     /// Contacts of a partial hybrid frame that is not complete yet (unique ids, device units).
     pending: RawContacts,
     /// `contact_count` announced by the first part of the pending frame; `None` = nothing pending.
     pending_target: Option<usize>,
     pending_t: Micros,
+    pending_scan: Option<u16>,
     pending_button: bool,
     /// Touching contacts of the last emitted frame, in millimetres.
     last: Contacts,
@@ -101,9 +119,13 @@ impl FrameAssembler {
         FrameAssembler {
             device,
             silence,
+            proven_silence: silence,
+            lifts_seen: false,
+            touch_since: Micros::ZERO,
             pending: RawContacts::new(),
             pending_target: None,
             pending_t: Micros::ZERO,
+            pending_scan: None,
             pending_button: false,
             last: Contacts::new(),
             emitted_button: false,
@@ -112,6 +134,13 @@ impl FrameAssembler {
             scan: None,
             warned_count: false,
         }
+    }
+
+    /// Waits `silence` instead once the device has been seen to report lifts
+    /// ([`LIFT_SILENCE_PROVEN`] in production). A shorter value than the current one is ignored.
+    pub fn with_proven_silence(mut self, silence: Micros) -> Self {
+        self.proven_silence = silence.max(self.silence);
+        self
     }
 
     /// The device this assembler converts units for.
@@ -151,7 +180,7 @@ impl FrameAssembler {
         // that has already expired and is dropped, exactly as if `on_tick` had run first.
         // An idle device's scan base is dropped too: its counter kept running while nothing was
         // reported, so after a long gap the old base would misread the delta (or wrap).
-        if report.t.saturating_sub(self.last_t) >= self.silence {
+        if report.t.saturating_sub(self.last_t) >= self.silence() {
             if self.is_active() {
                 self.expire(self.deadline(), out);
             } else {
@@ -169,6 +198,14 @@ impl FrameAssembler {
             }
             other => other,
         };
+        let announced = if self.repeats_count(report) {
+            Some(0)
+        } else {
+            announced
+        };
+        if self.last.is_empty() {
+            self.touch_since = report.t;
+        }
         let t = self.report_time(report);
         match (announced, self.pending_target) {
             (Some(0), Some(_)) => self.continue_pending(report, out),
@@ -187,6 +224,7 @@ impl FrameAssembler {
                     self.pending = raw;
                     self.pending_target = want;
                     self.pending_t = t;
+                    self.pending_scan = report.scan_time;
                     self.pending_button = report.button;
                 }
             }
@@ -217,7 +255,17 @@ impl FrameAssembler {
 
     /// Last accepted report time plus `silence` (saturating).
     fn deadline(&self) -> Micros {
-        Micros(self.last_t.0.saturating_add(self.silence.0))
+        Micros(self.last_t.0.saturating_add(self.silence().0))
+    }
+
+    /// The gap that lifts the contacts touching now.
+    fn silence(&self) -> Micros {
+        let long = self.last_t.saturating_sub(self.touch_since) >= PROVEN_TOUCH_AGE;
+        if self.lifts_seen && long && !self.last.is_empty() {
+            self.proven_silence
+        } else {
+            self.silence
+        }
     }
 
     /// Forgets all contacts and any partial frame (device lost, engine reset). The emitted
@@ -295,6 +343,21 @@ impl FrameAssembler {
         }
     }
 
+    /// The report continues the pending frame although it repeats the frame's Contact Count
+    /// instead of carrying 0. Some touchpads send one contact per report this way
+    /// (ThreeFingerDragOnWindows issues #63, #66). Scan Time is the same for every report of a
+    /// frame, so an equal one, with a contact the frame does not have yet, tells.
+    fn repeats_count(&self, report: &RawReport) -> bool {
+        report.scan_time.is_some()
+            && report.scan_time == self.pending_scan
+            && self.pending_target.is_some()
+            && report.contact_count.map(|n| n as usize) == self.pending_target
+            && report
+                .contacts
+                .iter()
+                .any(|c| !self.pending.iter().any(|p| p.id == c.id))
+    }
+
     /// Continuation part of a pending hybrid frame. Completes the frame at N unique ids.
     fn continue_pending(&mut self, report: &RawReport, out: &mut Vec<Frame>) {
         let target = self.pending_target.unwrap_or(0);
@@ -357,19 +420,32 @@ impl FrameAssembler {
 
     /// Converts raw contacts to phased millimetre contacts against `last`.
     /// Tip 1 = Down (new id) or Move. Tip 0 of a known id = Up. Tip 0 of an unknown id is dropped.
-    fn build(&self, raw: &[RawContact]) -> Contacts {
+    ///
+    /// A new contact at the exact corner of both axes is dropped until it is reported elsewhere:
+    /// no finger's centre can be there. It is a contact the touchpad has not located yet
+    /// (ThreeFingerDragOnWindows issue #102).
+    fn build(&mut self, raw: &[RawContact]) -> Contacts {
         let mut built = Contacts::new();
         for rc in raw {
             let touching = self.last.iter().any(|c| c.id == rc.id);
             let phase = match (rc.tip, touching) {
                 (true, true) => ContactPhase::Move,
+                (true, false) if self.at_origin(rc) => continue,
                 (true, false) => ContactPhase::Down,
-                (false, true) => ContactPhase::Up,
+                (false, true) => {
+                    self.lifts_seen = true;
+                    ContactPhase::Up
+                }
                 (false, false) => continue,
             };
             let _ = built.try_push(self.contact(rc, phase));
         }
         built
+    }
+
+    fn at_origin(&self, rc: &RawContact) -> bool {
+        let (x, y) = (&self.device.x, &self.device.y);
+        rc.x <= x.logical_min.min(x.logical_max) && rc.y <= y.logical_min.min(y.logical_max)
     }
 
     fn contact(&self, rc: &RawContact, phase: ContactPhase) -> Contact {
@@ -590,7 +666,7 @@ mod tests {
     #[test]
     fn second_frame_with_same_id_is_move_and_keeps_position_updates() {
         let mut a = asm();
-        feed(&mut a, &report(0, Some(1), &[rc(3, 0, 0)]));
+        feed(&mut a, &report(0, Some(1), &[rc(3, 0, 1)]));
         let out = feed(&mut a, &report(10, Some(1), &[rc(3, 500, 325)]));
         assert_eq!(shape(&out[0]), vec![(3, ContactPhase::Move)]);
         assert!(near(out[0].contacts[0].pos.x, 50.0));
@@ -1383,7 +1459,7 @@ mod tests {
         dev.x.logical_min = 1000;
         dev.x.logical_max = 0;
         let mut a = FrameAssembler::new(dev, Micros::from_ms(40));
-        let out = feed(&mut a, &report(0, Some(1), &[rc(0, 900, 0)]));
+        let out = feed(&mut a, &report(0, Some(1), &[rc(0, 900, 1)]));
         assert!(near(out[0].contacts[0].pos.x, 90.0));
     }
 
@@ -1393,11 +1469,11 @@ mod tests {
         let sized = RawContact {
             width: Some(500),
             height: Some(325),
-            ..rc(0, 0, 0)
+            ..rc(0, 0, 1)
         };
         let half = RawContact {
             width: Some(500),
-            ..rc(1, 0, 0)
+            ..rc(1, 0, 1)
         };
         let out = feed(&mut a, &report(0, Some(2), &[sized, half]));
         assert_eq!(out[0].contacts[0].size, Some(Vec2::new(50.0, 32.5)));
@@ -2003,5 +2079,78 @@ mod tests {
             assert!(downs > 10_000 && ups > 10_000, "downs {downs}, ups {ups}");
             assert!(implicit > 0, "no full-frame implicit lift was exercised");
         }
+    }
+
+    // --- Reports seen from real touchpads (ThreeFingerDragOnWindows issues) ---
+
+    /// Issues #63 and #66: one contact per report, each repeating the frame's Contact Count.
+    #[test]
+    fn repeated_contact_count_with_equal_scan_time_is_one_frame() {
+        let mut a = asm();
+        for (k, base) in [(0u64, 100), (1, 110)] {
+            let t = k * 8_000;
+            let scan = (k * 80) as u16;
+            let mut out = Vec::new();
+            for id in 0..3u32 {
+                let c = [rc(id, base + 100 * id as i32, 300)];
+                out.extend(feed(
+                    &mut a,
+                    &scanned(t + u64::from(id) * 300, scan, Some(3), &c),
+                ));
+            }
+            assert_eq!(out.len(), 1, "one frame per scan");
+            assert_eq!(out[0].contacts.len(), 3);
+        }
+    }
+
+    /// The same shape with a new scan time is a new frame, not a continuation.
+    #[test]
+    fn repeated_contact_count_with_a_new_scan_time_starts_a_frame() {
+        let mut a = asm();
+        assert!(feed(&mut a, &scanned(0, 0, Some(2), &[rc(0, 100, 300)])).is_empty());
+        let out = feed(&mut a, &scanned(8_000, 80, Some(2), &[rc(1, 200, 300)]));
+        assert_eq!(shape(&out[0]), vec![(0, ContactPhase::Down)]);
+    }
+
+    /// Issue #102: a contact first reported at (0, 0) is not a finger until it is somewhere.
+    #[test]
+    fn new_contact_at_the_exact_corner_waits_until_it_is_located() {
+        let mut a = asm();
+        let out = feed(&mut a, &report(0, Some(2), &[rc(0, 500, 300), rc(1, 0, 0)]));
+        assert_eq!(shape(&out[0]), vec![(0, ContactPhase::Down)]);
+        let out = feed(
+            &mut a,
+            &report(8_000, Some(2), &[rc(0, 500, 300), rc(1, 600, 300)]),
+        );
+        assert_eq!(
+            shape(&out[0]),
+            vec![(0, ContactPhase::Move), (1, ContactPhase::Down)]
+        );
+    }
+
+    /// A long touch on a device that reports lifts survives a stall; a short one (maybe a tap)
+    /// and a device never seen to report a lift keep the short silence.
+    #[test]
+    fn only_a_long_touch_on_a_lift_reporting_device_waits_longer() {
+        let ms = 1_000;
+        let deadline = |lifts: bool, held_ms: u64| {
+            let mut a = asm().with_proven_silence(LIFT_SILENCE_PROVEN);
+            if lifts {
+                feed(&mut a, &report(0, Some(1), &[rc(0, 500, 300)]));
+                let up = RawContact {
+                    tip: false,
+                    ..rc(0, 500, 300)
+                };
+                feed(&mut a, &report(8 * ms, Some(1), &[up]));
+            }
+            let start = 1_000 * ms;
+            for t in (0..=held_ms).step_by(10) {
+                feed(&mut a, &report(start + t * ms, Some(1), &[rc(0, 500, 300)]));
+            }
+            Micros(a.next_deadline().unwrap().0 - start - held_ms * ms)
+        };
+        assert_eq!(deadline(true, 400), LIFT_SILENCE_PROVEN);
+        assert_eq!(deadline(true, 100), LIFT_SILENCE);
+        assert_eq!(deadline(false, 400), LIFT_SILENCE);
     }
 }

@@ -43,6 +43,14 @@ confirmed on real hardware before relying on them (written on macOS without a Wi
   from `GetCursorPos` to make drag speed independent of the user's mouse settings.
 - `release_all()`: emit up for every button we hold down; release held modifiers.
 
+### Key presses during the release delay (`windows/keys.rs`) — `KeyWatch`
+
+Apps ignore Ctrl+C while a mouse button is held, so a key press ends a drag's release delay.
+`GetAsyncKeyState` is read every 10 ms, only during that delay, and compared with a snapshot taken
+when it began. No keyboard hook or keyboard Raw Input is installed, and which key it was is neither
+kept nor logged. Tab, Shift, Alt, Escape and the Windows keys do not count: they are used to reach a
+drop target.
+
 ## 3. Suppressor (`windows/hook.rs`) — `WH_MOUSE_LL`
 
 Only installed when a policy needs it (pointer_engine=macpadify, scroll_engine=macpadify,

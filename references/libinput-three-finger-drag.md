@@ -30,7 +30,7 @@ Sources (checked 2026-12-06; documentation version 1.32):
 | Situation | libinput | MacPadify (current spec) |
 |---|---|---|
 | 3 → 2 fingers | keep dragging | keep dragging (`continue_with_two_fingers`) |
-| 3 → 1 finger | end drag | enter Releasing, end after `release_delay_ms` unless 3 return |
+| 3 → 1 finger | end drag | keep holding (`continue_with_one_finger`, on by default); when off, as below |
 | All lift, 3 return quickly | continue | continue within `release_delay_ms` |
-| All lift, 1–2 return | end immediately | end after the delay — **consider ending immediately**, as libinput does, so pointer motion is not delayed |
+| All lift, 1–2 return | end immediately | end as soon as they move |
 | 3-finger tap right after drag | suppressed until timeout | not specified — add to the spec |
