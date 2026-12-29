@@ -1,0 +1,73 @@
+// First start: what should MacPadify do? — UI_DESIGN.md §2.1.
+import { Bridge } from "../bridge.slint";
+import { Button, Palette, VerticalBox } from "std-widgets.slint";
+
+component Option inherits Rectangle {
+    in property <string> title;
+    in property <string> description;
+    callback chosen();
+    border-width: 1px;
+    border-radius: 8px;
+    border-color: Palette.border;
+    background: Palette.alternate-background;
+    horizontal-stretch: 1;
+    VerticalLayout {
+        padding: 20px;
+        spacing: 12px;
+        Text {
+            text: root.title;
+            font-size: 16px;
+            font-weight: 600;
+            wrap: word-wrap;
+        }
+        Text {
+            text: root.description;
+            wrap: word-wrap;
+            vertical-stretch: 1;
+        }
+        Button {
+            text: @tr("Start with this");
+            accessible-label: root.title;
+            accessible-description: root.description;
+            clicked => { root.chosen(); }
+        }
+    }
+}
+
+export component Setup inherits VerticalBox {
+    alignment: center;
+    padding: 40px;
+    spacing: 20px;
+    Text {
+        text: @tr("What should MacPadify do?");
+        font-size: 24px;
+        font-weight: 600;
+        wrap: word-wrap;
+    }
+    Text {
+        text: @tr("Nothing changes in Windows until you choose. You can change this at any time in General.");
+        wrap: word-wrap;
+    }
+    HorizontalLayout {
+        spacing: 16px;
+        Option {
+            // Equal widths, however long the texts are.
+            preferred-width: 0px;
+            title: @tr("Three-finger drag only");
+            description: @tr("Move windows and select text by dragging with three fingers. Windows does everything else, as before.");
+            chosen => { Bridge.choose-setup(0); }
+        }
+        Option {
+            preferred-width: 0px;
+            title: @tr("Full Mac-style trackpad");
+            description: @tr("Also Mac-style clicks, scrolling, zoom and swipes. Windows gestures that conflict are turned off while MacPadify runs.");
+            chosen => { Bridge.choose-setup(2); }
+        }
+    }
+    Text {
+        text: @tr("MacPadify then also starts when you sign in. If you close this window without choosing, it starts with the three-finger drag only.");
+        font-size: 12px;
+        color: Palette.foreground.with-alpha(0.7);
+        wrap: word-wrap;
+    }
+}

@@ -82,6 +82,11 @@ pub enum UiToAgent {
     RetrySettings,
     /// The same situation: start over with default settings. The old file is kept as a backup.
     ResetSettings,
+    /// The answer to [`AgentStatus::setup_pending`]. Ignored when nothing is asked.
+    ChooseSetup {
+        /// What MacPadify is to do from now on.
+        preset: mp_config::Preset,
+    },
     /// One UAC prompt; agent relaunches through the elevated task (WINDOWS_INTEGRATION.md §6).
     /// This is the only way to change `general.work_with_admin_apps`: the agent ignores the value
     /// in `SetSettings`, because the change is only true once the new agent runs.
@@ -242,6 +247,10 @@ pub struct AgentStatus {
     /// chooses `ResetSettings`. Edits are refused meanwhile.
     #[serde(default)]
     pub settings_held: bool,
+    /// The user has not chosen yet what MacPadify should do (first start): gestures are off, nothing
+    /// in Windows is changed and edits are refused until `ChooseSetup`.
+    #[serde(default)]
+    pub setup_pending: bool,
     /// An entry at sign-in that has MacPadify's name but is not known to be this installation's. It
     /// is left alone until the user sends `ClaimAutostart`. When there are two, the second one
     /// follows after the first is resolved.

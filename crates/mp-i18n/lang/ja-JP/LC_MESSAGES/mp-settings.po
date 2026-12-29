@@ -61,6 +61,9 @@ msgstr "アプリを追加"
 msgid "After all fingers lift. Ends early when you point elsewhere or press a key. 0 = drop at once"
 msgstr "すべての指を離したあとの時間。別の場所を指すかキーを押すと早めに終わります。0 = すぐに放す"
 
+msgid "Also Mac-style clicks, scrolling, zoom and swipes. Windows gestures that conflict are turned off while MacPadify runs."
+msgstr "Mac 風のクリック、スクロール、ズーム、スワイプも使えます。競合する Windows のジェスチャは MacPadify の実行中オフになります。"
+
 msgid "Always on while \"Continue with one finger\" is on"
 msgstr "「1 本指で続ける」がオンの間は常にオン"
 
@@ -151,6 +154,9 @@ msgstr "MacPadify を管理者として再起動できませんでした: {}"
 msgid "Couldn't save settings: {}"
 msgstr "設定を保存できませんでした: {}"
 
+msgid "Custom"
+msgstr "カスタム"
+
 msgid "Custom…"
 msgstr "カスタム…"
 
@@ -232,8 +238,14 @@ msgstr "編集…"
 msgid "Errors"
 msgstr "エラー"
 
+msgid "Essentials"
+msgstr "基本機能"
+
 msgid "Fast"
 msgstr "速い"
+
+msgid "Features"
+msgstr "機能"
 
 msgid "Fine tuning"
 msgstr "詳細な調整"
@@ -267,6 +279,9 @@ msgstr "4 本指で上にスワイプ"
 
 msgid "Four-finger tap"
 msgstr "4 本指でタップ"
+
+msgid "Full Mac-style trackpad"
+msgstr "Mac 風トラックパッドの全機能"
 
 msgid "General"
 msgstr "一般"
@@ -382,6 +397,9 @@ msgstr "MacPadify は管理者権限なしで動作しています"
 msgid "MacPadify still runs with administrator rights. To drop them, quit it from the tray and start it again."
 msgstr "MacPadify はまだ管理者権限で動作しています。権限を外すには、通知領域から終了して起動し直してください。"
 
+msgid "MacPadify then also starts when you sign in. If you close this window without choosing, it starts with the three-finger drag only."
+msgstr "以後、サインイン時にも MacPadify が起動します。選択せずにこのウインドウを閉じると、3 本指のドラッグのみで始まります。"
+
 msgid "MacPadify uses a macOS-like acceleration curve"
 msgstr "MacPadify は macOS に近い加速カーブを使います"
 
@@ -430,6 +448,9 @@ msgstr "マウスクリック"
 msgid "Move the pointer only"
 msgstr "ポインターの移動のみ"
 
+msgid "Move windows and select text by dragging with three fingers. Windows does everything else, as before."
+msgstr "3 本指のドラッグでウインドウの移動やテキストの選択ができます。それ以外はこれまでどおり Windows が処理します。"
+
 msgid "Mute"
 msgstr "ミュート"
 
@@ -474,6 +495,9 @@ msgstr "無効です: Windows が MacPadify によるマウスの監視を許可
 
 msgid "Not used: a shortcut needs exactly one key besides Ctrl, Alt, Shift and Win."
 msgstr "使用されません: ショートカットには Ctrl、Alt、Shift、Win のほかにキーがちょうど 1 つ必要です。"
+
+msgid "Nothing changes in Windows until you choose. You can change this at any time in General."
+msgstr "選択するまで Windows の設定は変わりません。この選択は「一般」でいつでも変更できます。"
 
 msgid "Nothing was changed: {}."
 msgstr "何も変更していません: {}。"
@@ -736,11 +760,11 @@ msgstr "「3 本指のドラッグ」が 3 本指を使うため、4 本指に�
 msgid "Set to two fingers because Three finger drag uses three."
 msgstr "「3 本指のドラッグ」が 3 本指を使うため、2 本指に設定されました。"
 
+msgid "Sets the four switches below. Essentials is all but More Gestures"
+msgstr "下の 4 つのスイッチを設定します。「基本機能」は「その他のジェスチャ」以外のすべてです"
+
 msgid "Settings can't be saved in the data folder. Changes last until MacPadify quits."
 msgstr "データフォルダーに設定を保存できません。変更は MacPadify を終了するまで有効です。"
-
-msgid "Settings file was unreadable and has been reset."
-msgstr "設定ファイルを読み取れなかったため、リセットしました。"
 
 msgid "Short"
 msgstr "短い"
@@ -807,6 +831,9 @@ msgstr "開始までの距離 (mm)"
 
 msgid "Start over"
 msgstr "最初からやり直す"
+
+msgid "Start with this"
+msgstr "これで始める"
 
 msgid "Stop and save"
 msgstr "停止して保存"
@@ -949,6 +976,9 @@ msgstr "設定ファイルを読み取れないため、MacPadify はオフに�
 msgid "The settings file is damaged and could not be backed up, so MacPadify is off and changes nothing in Windows. The file is unchanged. Delete old settings.toml.bad files in the data folder, then try again."
 msgstr "設定ファイルが壊れており、バックアップもできなかったため、MacPadify はオフになっており、Windows には何も変更を加えません。ファイルはそのままです。データフォルダーの古い settings.toml.bad ファイルを削除してから、もう一度お試しください。"
 
+msgid "The settings file was damaged and has been reset. Only the three-finger drag is on. Choose more in General."
+msgstr "設定ファイルが破損していたためリセットしました。3 本指のドラッグのみがオンです。ほかの機能は「一般」で選択してください。"
+
 msgid "The settings file was damaged and is kept as settings.toml.bad, but a new one can't be written. MacPadify is off and changes nothing in Windows."
 msgstr "設定ファイルが壊れていたため settings.toml.bad として残しましたが、新しいファイルを書き込めません。MacPadify はオフになっており、Windows には何も変更を加えません。"
 
@@ -987,6 +1017,9 @@ msgstr "3 本指でクリック"
 
 msgid "Three-finger drag on this touchpad"
 msgstr "このタッチパッドでの 3 本指のドラッグ"
+
+msgid "Three-finger drag only"
+msgstr "3 本指のドラッグのみ"
 
 msgid "Three-finger horizontal swipes switch desktops."
 msgstr "3 本指の左右スワイプはデスクトップの切り替えに使われます。"
@@ -1080,6 +1113,9 @@ msgstr "MACPADIFY が処理するもの"
 
 msgid "Warnings"
 msgstr "警告"
+
+msgid "What should MacPadify do?"
+msgstr "MacPadify で何をしますか?"
 
 msgid "While Windows scrolls, browsers do the two-finger swipe themselves"
 msgstr "Windows がスクロールを処理している間は、ブラウザーが 2 本指のスワイプを自分で処理します"

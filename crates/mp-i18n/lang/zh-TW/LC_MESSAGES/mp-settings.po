@@ -61,6 +61,9 @@ msgstr "新增此應用程式"
 msgid "After all fingers lift. Ends early when you point elsewhere or press a key. 0 = drop at once"
 msgstr "所有手指抬起之後。移動指標或按鍵會提前結束。0 = 立即放下"
 
+msgid "Also Mac-style clicks, scrolling, zoom and swipes. Windows gestures that conflict are turned off while MacPadify runs."
+msgstr "還包括 Mac 風格的點按、捲動、縮放和滑動。MacPadify 執行期間會關閉有衝突的 Windows 手勢。"
+
 msgid "Always on while \"Continue with one finger\" is on"
 msgstr "啟用「用單指繼續」時一律開啟"
 
@@ -151,6 +154,9 @@ msgstr "無法以系統管理員身分重新啟動 MacPadify：{}"
 msgid "Couldn't save settings: {}"
 msgstr "無法儲存設定：{}"
 
+msgid "Custom"
+msgstr "自訂"
+
 msgid "Custom…"
 msgstr "自訂…"
 
@@ -232,8 +238,14 @@ msgstr "編輯…"
 msgid "Errors"
 msgstr "錯誤"
 
+msgid "Essentials"
+msgstr "基本功能"
+
 msgid "Fast"
 msgstr "快"
+
+msgid "Features"
+msgstr "功能"
 
 msgid "Fine tuning"
 msgstr "細部調整"
@@ -267,6 +279,9 @@ msgstr "四指向上滑動"
 
 msgid "Four-finger tap"
 msgstr "四指輕點"
+
+msgid "Full Mac-style trackpad"
+msgstr "完整的 Mac 風格觸控板"
 
 msgid "General"
 msgstr "一般"
@@ -382,6 +397,9 @@ msgstr "MacPadify 未以系統管理員權限執行"
 msgid "MacPadify still runs with administrator rights. To drop them, quit it from the tray and start it again."
 msgstr "MacPadify 仍以系統管理員權限執行。若要取消，請從系統匣結束後重新啟動。"
 
+msgid "MacPadify then also starts when you sign in. If you close this window without choosing, it starts with the three-finger drag only."
+msgstr "之後，MacPadify 也會在您登入時啟動。如果未選擇就關閉此視窗，則僅以三指拖移開始。"
+
 msgid "MacPadify uses a macOS-like acceleration curve"
 msgstr "MacPadify 使用類似 macOS 的加速曲線"
 
@@ -430,6 +448,9 @@ msgstr "滑鼠點按"
 msgid "Move the pointer only"
 msgstr "僅移動指標"
 
+msgid "Move windows and select text by dragging with three fingers. Windows does everything else, as before."
+msgstr "用三指拖移來移動視窗和選取文字。其他一切仍由 Windows 處理，與以前一樣。"
+
 msgid "Mute"
 msgstr "靜音"
 
@@ -474,6 +495,9 @@ msgstr "未生效：Windows 不允許 MacPadify 監看滑鼠，因此仍由 Wind
 
 msgid "Not used: a shortcut needs exactly one key besides Ctrl, Alt, Shift and Win."
 msgstr "未使用：除 Ctrl、Alt、Shift 和 Win 外，快速鍵必須剛好包含一個按鍵。"
+
+msgid "Nothing changes in Windows until you choose. You can change this at any time in General."
+msgstr "在您選擇之前，Windows 不會有任何變更。您可以隨時在「一般」中變更此選擇。"
 
 msgid "Nothing was changed: {}."
 msgstr "未做任何變更：{}。"
@@ -736,11 +760,11 @@ msgstr "已設為四指，因為三指拖移使用三根手指。"
 msgid "Set to two fingers because Three finger drag uses three."
 msgstr "已設為雙指，因為三指拖移使用三根手指。"
 
+msgid "Sets the four switches below. Essentials is all but More Gestures"
+msgstr "設定下方的四個開關。「基本功能」包含「更多手勢」以外的所有功能"
+
 msgid "Settings can't be saved in the data folder. Changes last until MacPadify quits."
 msgstr "無法將設定儲存到資料夾。變更在 MacPadify 結束前有效。"
-
-msgid "Settings file was unreadable and has been reset."
-msgstr "設定檔無法讀取，已重設。"
 
 msgid "Short"
 msgstr "短"
@@ -807,6 +831,9 @@ msgstr "起始距離 (公釐)"
 
 msgid "Start over"
 msgstr "重新開始"
+
+msgid "Start with this"
+msgstr "以此開始"
 
 msgid "Stop and save"
 msgstr "停止並儲存"
@@ -949,6 +976,9 @@ msgstr "無法讀取設定檔，因此 MacPadify 已關閉，不會變更 Window
 msgid "The settings file is damaged and could not be backed up, so MacPadify is off and changes nothing in Windows. The file is unchanged. Delete old settings.toml.bad files in the data folder, then try again."
 msgstr "設定檔已損毀且無法備份，因此 MacPadify 已關閉，不會變更 Windows 中的任何內容。檔案未變更。請刪除資料夾中舊的 settings.toml.bad 檔案，然後再試一次。"
 
+msgid "The settings file was damaged and has been reset. Only the three-finger drag is on. Choose more in General."
+msgstr "設定檔已損毀並已重設。目前僅開啟三指拖移。可在「一般」中選擇更多功能。"
+
 msgid "The settings file was damaged and is kept as settings.toml.bad, but a new one can't be written. MacPadify is off and changes nothing in Windows."
 msgstr "設定檔已損毀，並已保留為 settings.toml.bad，但無法寫入新檔案。MacPadify 已關閉，不會變更 Windows 中的任何內容。"
 
@@ -987,6 +1017,9 @@ msgstr "三指點按"
 
 msgid "Three-finger drag on this touchpad"
 msgstr "此觸控板的三指拖移"
+
+msgid "Three-finger drag only"
+msgstr "僅三指拖移"
 
 msgid "Three-finger horizontal swipes switch desktops."
 msgstr "三指左右滑動用於切換桌面。"
@@ -1080,6 +1113,9 @@ msgstr "MACPADIFY 負責的功能"
 
 msgid "Warnings"
 msgstr "警告"
+
+msgid "What should MacPadify do?"
+msgstr "您希望 MacPadify 做什麼？"
 
 msgid "While Windows scrolls, browsers do the two-finger swipe themselves"
 msgstr "由 Windows 處理捲動時，瀏覽器會自行處理雙指滑動"

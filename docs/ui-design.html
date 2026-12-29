@@ -276,6 +276,7 @@ const TABS=[
  R("Finger settle time (ms)","","advanced.finger_settle_ms",nm(40,20,200),"drag3",{dep:1})]},
 {id:"gen",name:"General",file:"ui/panes/general.slint",rows:[
  {head:"What MacPadify does"},
+ R("Features","Sets the four switches below. Essentials is all but More Gestures","point_click.enabled",ch(["Three-finger drag only","Essentials","Full Mac-style trackpad","Custom"],2),""),
  FT("Point & Click","point_click.enabled"),FT("Scroll & Zoom","scroll_zoom.enabled"),
  FT("More Gestures","gestures.enabled"),FT("Dragging","dragging.enabled"),
  {head:"Startup and Windows"},

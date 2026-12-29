@@ -1,6 +1,7 @@
 # Runs the release executable on Windows without a touchpad:
 # 1. the mock agent replays gestures for -Minutes; its memory and handles must stay flat;
-# 2. the settings window opens in every language, is photographed and closes;
+# 2. the first start asks and changes nothing, and closing the window picks the three-finger drag;
+#    then the settings window opens in every language, is photographed and closes;
 # 3. the real agent starts, and --uninstall stops it, puts everything back and leaves nothing behind.
 # It cannot show that gestures work: that needs a touchpad.
 param([Parameter(Mandatory)][string]$Exe, [double]$Minutes = 3, [string]$Pictures = 'smoke')
@@ -39,6 +40,15 @@ function Set-Language([string]$Tag) {
     "version = 1`n[general]`nlanguage = `"$Tag`"`n" | Set-Content -NoNewline (Join-Path $data 'settings.toml')
 }
 
+function Assert-Untouched([string]$When) {
+    if (Test-Path (Join-Path $data 'settings.toml')) { throw "$When, settings were saved" }
+    if (Test-Path (Join-Path $data 'windows-originals.toml')) { throw "$When, Windows settings were changed" }
+    if (Get-SignInEntry) { throw "$When, MacPadify registered itself for sign-in" }
+}
+function Get-SignInEntry {
+    (Get-ItemProperty $runKey).PSObject.Properties | Where-Object { "$($_.Value)" -like "*$dir*" }
+}
+
 # Process.MainWindowHandle does not do: the toolkit has an untitled helper window that is found first.
 Add-Type -Namespace Native -Name Window -MemberDefinition @'
 [DllImport("user32.dll", CharSet = CharSet.Unicode)]
@@ -68,8 +78,29 @@ function Save-Screen([string]$Name) {
     $graphics.Dispose(); $picture.Dispose()
 }
 
+# Opens the settings window of the running agent, photographs it and closes it.
+function Test-Window([string]$Name) {
+    $window = Start-App '--settings'
+    $handle = [IntPtr]::Zero
+    for ($i = 0; $i -lt 40 -and $handle -eq [IntPtr]::Zero; $i++) {
+        Start-Sleep -Milliseconds 500
+        Assert-Running $window "the settings window ($Name)"
+        $handle = Find-Window $window
+    }
+    if ($handle -eq [IntPtr]::Zero) { throw "the window did not open ($Name)" }
+    Start-Sleep 3
+    Assert-Running $window "the settings window ($Name)"
+    Save-Screen "settings-$Name"
+    $m = Measure-App $window
+    Write-Host "Settings window ($Name): $($m.MB) MB, $($m.Handles) handles"
+    $null = [Native.Window]::PostMessageW($handle, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) # WM_CLOSE
+    if (-not $window.WaitForExit(15000)) { throw "the window did not close ($Name)" }
+    if ($window.ExitCode -ne 0) { throw "the window ended with exit code $($window.ExitCode) ($Name)" }
+}
+
 try {
     # 1. Soak.
+    Set-Language 'system'
     $agent = Start-App '--background', '--mock', '--script', "`"$recording`"", '--loop'
     Start-Sleep 30
     Assert-Running $agent 'the mock agent'
@@ -86,40 +117,45 @@ try {
 
     # 2. The window.
     $env:MACPADIFY_MOCK = '1'
+    $settings = Join-Path $data 'settings.toml'
+    Remove-Item $settings
+    $agent = Start-App '--background', '--mock'
+    Start-Sleep 2
+    Assert-Running $agent 'the mock agent'
+    Assert-Untouched 'before the choice'
+    Test-Window 'first-start'
+    for ($i = 0; $i -lt 20 -and -not (Test-Path $settings); $i++) { Start-Sleep -Milliseconds 500 }
+    $on = @(Select-String -Path $settings -Pattern '^\[(\w+)\]|^enabled = (\w+)' | ForEach-Object {
+        if ($_.Matches[0].Groups[1].Success) { $group = $_.Matches[0].Groups[1].Value }
+        elseif ($_.Matches[0].Groups[2].Value -eq 'true') { $group }
+    })
+    if ("$($on | Sort-Object)" -ne 'dragging general') { throw "closing the first window switched on: $on" }
+    Stop-Process $agent; $agent.WaitForExit()
     foreach ($tag in 'en-US', 'fr-FR', 'ja-JP', 'zh-CN', 'zh-TW') {
         Set-Language $tag
         $agent = Start-App '--background', '--mock'
         Start-Sleep 2
         Assert-Running $agent 'the mock agent'
-        $window = Start-App '--settings'
-        $handle = [IntPtr]::Zero
-        for ($i = 0; $i -lt 40 -and $handle -eq [IntPtr]::Zero; $i++) {
-            Start-Sleep -Milliseconds 500
-            Assert-Running $window "the settings window ($tag)"
-            $handle = Find-Window $window
-        }
-        if ($handle -eq [IntPtr]::Zero) { throw "the window did not open ($tag)" }
-        Start-Sleep 3
-        Assert-Running $window "the settings window ($tag)"
-        Save-Screen "settings-$tag"
-        $m = Measure-App $window
-        Write-Host "Settings window ($tag): $($m.MB) MB, $($m.Handles) handles"
-        $null = [Native.Window]::PostMessageW($handle, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) # WM_CLOSE
-        if (-not $window.WaitForExit(15000)) { throw "the window did not close ($tag)" }
-        if ($window.ExitCode -ne 0) { throw "the window ended with exit code $($window.ExitCode) ($tag)" }
+        Test-Window $tag
         Assert-Running $agent 'the mock agent, after its window closed,'
         Stop-Process $agent; $agent.WaitForExit()
     }
     Remove-Item Env:MACPADIFY_MOCK
 
     # 3. The real platform.
+    Remove-Item $settings
+    $agent = Start-App '--background'
+    Start-Sleep 5
+    Assert-Running $agent 'the agent'
+    Assert-Untouched 'before the choice'
+    Stop-Process $agent; $agent.WaitForExit()
     Set-Language 'system'
     $agent = Start-App '--background'
     Start-Sleep 10
     Assert-Running $agent 'the agent'
     $m = Measure-App $agent
     Write-Host "Agent: $($m.MB) MB, $($m.Handles) handles"
-    $entry = (Get-ItemProperty $runKey).PSObject.Properties | Where-Object { "$($_.Value)" -like "*$dir*" }
+    $entry = Get-SignInEntry
     if (-not $entry) { throw 'the agent did not register itself for sign-in' }
     $again = Start-App '--background'
     if (-not $again.WaitForExit(15000)) { throw 'a second agent keeps running' }
@@ -127,7 +163,7 @@ try {
     Invoke-App '--uninstall'
     if (-not $agent.WaitForExit(15000)) { throw '--uninstall left the agent running' }
     if ($agent.ExitCode -ne 0) { throw "the agent ended with exit code $($agent.ExitCode)" }
-    $entry = (Get-ItemProperty $runKey).PSObject.Properties | Where-Object { "$($_.Value)" -like "*$dir*" }
+    $entry = Get-SignInEntry
     if ($entry) { throw "--uninstall left the sign-in entry $($entry.Name)" }
     if (Test-Path $roaming) { throw "a portable run wrote to $roaming" }
     if (Test-Path (Join-Path $data 'windows-originals.toml')) { throw '--uninstall left saved Windows settings behind' }

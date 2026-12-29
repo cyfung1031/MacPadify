@@ -9,6 +9,18 @@ export component GeneralPane inherits ScrollView {
         alignment: start;
         // Also at the top of each pane. Here somebody who wants one of them finds the others.
         Heading { text: @tr("WHAT MACPADIFY DOES"); }
+        Row {
+            title: @tr("Features");
+            subtitle: @tr("Sets the four switches below. Essentials is all but More Gestures");
+            ComboBox {
+                accessible-label: @tr("Features");
+                min-width: 220px;
+                enabled: Bridge.loaded;
+                model: Bridge.preset-options;
+                current-index <=> Bridge.preset;
+                selected => { Bridge.pick-preset(self.current-index); }
+            }
+        }
         Feature { title: @tr("Point & Click"); on <=> Bridge.use-point-click; }
         Feature { title: @tr("Scroll & Zoom"); on <=> Bridge.use-scroll-zoom; }
         Feature { title: @tr("More Gestures"); on <=> Bridge.use-more-gestures; }

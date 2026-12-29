@@ -29,7 +29,8 @@ Touchpad. Thank you: what you report decides what the first real release can pro
 
 ## First run
 
-1. Start `macpadify.exe`. A tray icon appears and the settings window opens.
+1. Start `macpadify.exe`. A tray icon appears and the window asks what MacPadify should do. Choose **Three-finger
+   drag only** to begin with little, or **Full Mac-style trackpad**. **General → Features** changes it later.
 2. In **General**, turn **Launch at login** off for the first sessions. Turn it on later to
    test autostart.
 3. To get a detailed log for a report, set **General → Diagnostics → Log level** to **Debug** (or start it

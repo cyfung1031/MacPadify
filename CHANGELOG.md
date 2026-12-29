@@ -41,6 +41,10 @@ hardware yet. See `docs/ROADMAP.md` for the phases.
 - A switch for each group of features (Point & Click, Scroll & Zoom, More Gestures, Dragging), at the top of its
   tab and together under General. A group that is off is left to Windows with the user's own settings. With only
   Dragging on, the three-finger swipe is the one Windows setting MacPadify changes.
+- Presets for these switches under General: Three-finger drag only, Essentials and Full Mac-style trackpad.
+- The first start asks for the three-finger drag only or the full set. Until then nothing is saved and nothing
+  in Windows changes. Closing the window without choosing starts with the three-finger drag only. "Start over"
+  asks again, and a damaged settings file is replaced by the three-finger drag only.
 - Polish (P6):
   - the settings window, the tray menu and messages in English, French, Japanese, and Simplified and
     Traditional Chinese; the language follows Windows or is picked under General;

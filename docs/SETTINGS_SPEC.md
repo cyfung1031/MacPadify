@@ -53,6 +53,28 @@ the top of General. With only Dragging on, MacPadify is a three-finger drag and 
 - `dragging.style = "off"` in a file still means no drag gesture and shows as Dragging off; turning the
   switch on picks the three-finger drag.
 
+### 1.2 Presets and the first start
+
+A preset is a name for how the four switches stand (`mp_config::Preset`). It is not stored: General shows the
+one that fits, or "Custom".
+
+| Preset | Point & Click | Scroll & Zoom | More Gestures | Dragging |
+|---|---|---|---|---|
+| Three-finger drag only | off | off | off | on, with the style `three_finger` |
+| Essentials | on | on | off | on |
+| Full Mac-style trackpad | on | on | on | on |
+
+- Picking one sets the switches and keeps the choices in each group. A dragging style `off` becomes
+  `three_finger`.
+- **First start.** Without a `settings.toml` the user has not chosen yet (`LoadHealth::FirstRun`). Gestures are
+  off, and nothing is written: no settings file, no Windows setting, no entry at sign-in. The window asks for the
+  three-finger drag only or the full set (`UI_DESIGN.md` §2.1). Closing it without choosing means the
+  three-finger drag only. If the window or MacPadify is killed instead, the question comes again.
+- "Start over" for a file that cannot be used asks again as well. A damaged file is replaced without anybody to
+  ask, so the three-finger drag only is what MacPadify goes on with.
+- A key that is missing from an existing file has its default, so a file without `enabled` keys has every group
+  on, and its user is not asked.
+
 ## 2. `point_click` (macOS: Point & Click)
 
 | Key | Type / range | Default | macOS source | Strategy |
@@ -263,8 +285,8 @@ whole rule (both logged only).
 - **Newer versions** (`version` greater than this build's): the file is never read as this
   schema, never rewritten and never downgraded. The user's intent is then unknown: gestures are off,
   no Windows setting and no autostart entry is changed, edits are refused, and a banner
-  (`warn-settings-newer`) offers to read the file again or to start over with defaults, which moves
-  the file to a backup name first. If the
+  (`warn-settings-newer`) offers to read the file again or to start over, which moves the file to
+  a backup name and asks as at the first start. If the
   file is not valid TOML for this build, a top-level `version = N` line is still looked for, so
   a newer file is recognised even when its body is unreadable here.
 - **Unknown keys** are ignored on load (forward compatibility: a newer build may add keys to the
@@ -275,11 +297,12 @@ whole rule (both logged only).
   position.
 - **Corrupt content** (not UTF-8, invalid TOML, invalid `version`, or a value the schema rejects,
   such as an unknown enum name) moves the file to `settings.toml.bad`, or `settings.toml.bad.N`
-  when that name is taken, so earlier backups are never overwritten. Defaults are written and a
+  when that name is taken, so earlier backups are never overwritten. The three-finger drag alone (§1.2) is written and a
   warning (`warn-settings-reset`) is shown. A UTF-8 byte-order mark is accepted. The warning is shown
   only once both steps worked. If all backup names are taken or the file cannot be moved
-  (`warn-settings-damaged`), or defaults cannot be written after the move (`warn-settings-moved`), the
-  settings are held like those of a newer version, also after a restart, until a retry works.
+  (`warn-settings-damaged`), or no new file can be written after the move (`warn-settings-moved`), the
+  settings are held like those of a newer version, until a retry works. After such a move the next start is a
+  first start.
 - **Unreadable file**: like a newer version, with `warn-settings-unreadable`.
 - **Unwritable folder**: the settings are used in memory and a warning is shown
   (`warn-settings-unwritable`). Startup never fails on content or I/O.

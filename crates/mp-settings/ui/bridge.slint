@@ -89,6 +89,10 @@ export global Bridge {
     in property <[string]> drag-style-options;
     in property <[string]> drag-button-options;
     in property <[string]> palm-options;
+    in property <[string]> preset-options;
+    in-out property <int> preset;               // how the four switches of the groups stand
+    // First start: nothing happens until the user has chosen (panes/setup.slint).
+    in property <bool> setup-pending;
     in property <[string]> log-level-options;
     in property <[string]> action-options;
     in property <[string]> app-action-options;     // the same, after "Same as everywhere"
@@ -206,6 +210,8 @@ export global Bridge {
     callback approve-startup-change();
     callback retry-settings();
     callback reset-settings();
+    callback choose-setup(int);                 // index into preset-options
+    callback pick-preset(int);                  // the same, as an edit
     callback set-binding(string, int);          // key, action index
     callback edit-action(bool, string);         // of the picked app?, key: opens the editor
     callback editor-save();

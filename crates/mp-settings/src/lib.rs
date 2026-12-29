@@ -59,6 +59,8 @@ struct State {
     status: Option<mp_ipc::AgentStatus>,
     /// The agent records the touchpad it is told to (`Capabilities::record_device`).
     record_device: bool,
+    /// The window was closed at the question of the first start and waits for the agent.
+    closing: bool,
     /// Bound once to the Bridge and updated in place (no new model per frame).
     live_contacts: Rc<VecModel<LiveContact>>,
     gesture_log: Rc<VecModel<LogRow>>,
@@ -122,6 +124,8 @@ fn send(msg: UiToAgent) {
     STATE.with(|s| s.borrow().send(msg));
 }
 
+/// How long a closing window waits for the agent to take its answer.
+const CLOSE_WAIT: Duration = Duration::from_secs(2);
 const GESTURE_LOG_LEN: usize = 20;
 /// `message_id` the agent sends when a second settings window is refused (mp-agent `app.rs`).
 const SETTINGS_OPEN_ERROR: &str = "err-settings-open";
@@ -238,6 +242,40 @@ fn run_window() -> Result<(), slint::PlatformError> {
             }
         });
     });
+    bridge.on_choose_setup(|index| {
+        if let Some(preset) = vm::value_at(vm::PRESET, index, None) {
+            send(UiToAgent::ChooseSetup { preset });
+        }
+    });
+    {
+        let weak = ui.as_weak();
+        bridge.on_pick_preset(move |index| {
+            if let Some(ui) = weak.upgrade() {
+                edit(&ui, |s| {
+                    if let Some(preset) = vm::value_at(vm::PRESET, index, None) {
+                        preset.apply(s);
+                    }
+                });
+            }
+        });
+    }
+    ui.window().on_close_requested(|| {
+        STATE.with(|s| {
+            let st = &mut *s.borrow_mut();
+            if !closing_decides(st) {
+                return slint::CloseRequestResponse::HideWindow;
+            }
+            // The window goes once the agent has the answer (`apply_status`), or soon without one.
+            st.closing = true;
+            st.send(UiToAgent::ChooseSetup {
+                preset: mp_config::Preset::DragOnly,
+            });
+            slint::Timer::single_shot(CLOSE_WAIT, || {
+                let _ = slint::quit_event_loop();
+            });
+            slint::CloseRequestResponse::KeepWindowShown
+        })
+    });
     bridge.on_retry_settings(|| send(UiToAgent::RetrySettings));
     bridge.on_reset_settings(|| send(UiToAgent::ResetSettings));
     bridge.on_open_logs(|| send(UiToAgent::OpenLogsFolder));
@@ -266,6 +304,13 @@ fn run_window() -> Result<(), slint::PlatformError> {
     bridge.on_start_agent(start_agent);
 
     ui.run()
+}
+
+/// Closing the window answers the question of the first start with the least MacPadify can do. Not
+/// without an agent to tell, and a second click on the close button just closes.
+fn closing_decides(st: &State) -> bool {
+    let asked = st.status.as_ref().is_some_and(|s| s.setup_pending);
+    asked && st.connection != ipc_client::NO_LINK && !st.closing
 }
 
 /// Sends the window's settings after `change`. The other controls are read too: a slider moved
@@ -805,7 +850,11 @@ fn refresh_devices(b: &Bridge<'_>, st: &State) {
 fn apply_status(b: &Bridge<'_>, st: &mut State, s: &mp_ipc::AgentStatus) {
     b.set_held(s.settings_held);
     // Stand-in settings are shown but cannot be edited.
-    b.set_loaded(st.gate.loaded() && !s.settings_held);
+    b.set_loaded(st.gate.loaded() && !s.settings_held && !s.setup_pending);
+    b.set_setup_pending(s.setup_pending);
+    if st.closing && !s.setup_pending {
+        let _ = slint::quit_event_loop();
+    }
     b.set_paused(s.paused);
     b.set_touchpad_present(s.touchpad_present);
     b.set_elevated(s.elevated);
@@ -871,6 +920,7 @@ fn start_agent() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mp_config::Preset;
 
     /// Runs `try_send_edit` against a fake channel. Returns whether it sent, and what it sent.
     fn attempt(
@@ -1158,6 +1208,32 @@ mod tests {
         assert_eq!(status_text(&s, false), "Off");
         s.settings_held = true;
         assert!(status_text(&s, true).starts_with("Off:"));
+    }
+
+    #[test]
+    fn closing_answers_only_an_open_question_and_only_once() {
+        let mut st = State::default();
+        assert!(!closing_decides(&st), "no agent yet");
+        st.connection = 1;
+        st.status = Some(mp_ipc::AgentStatus::default());
+        assert!(!closing_decides(&st), "nothing is asked");
+        st.status.as_mut().unwrap().setup_pending = true;
+        assert!(closing_decides(&st));
+        st.closing = true;
+        assert!(!closing_decides(&st), "a second click just closes");
+        st.closing = false;
+        st.connection = ipc_client::NO_LINK;
+        assert!(!closing_decides(&st), "nobody to tell");
+    }
+
+    /// The buttons of the first start name their preset by its place in the list.
+    #[test]
+    fn the_first_start_offers_the_drag_and_everything() {
+        let source = include_str!("../ui/panes/setup.slint");
+        for (index, preset) in [(0, Preset::DragOnly), (2, Preset::Full)] {
+            assert_eq!(vm::value_at(vm::PRESET, index, None), Some(preset));
+            assert!(source.contains(&format!("choose-setup({index})")));
+        }
     }
 
     #[test]

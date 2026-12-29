@@ -11,6 +11,7 @@ import { ScrollZoomPane } from "panes/scroll_zoom.slint";
 import { GesturesPane } from "panes/gestures.slint";
 import { DraggingPane } from "panes/dragging.slint";
 import { GeneralPane } from "panes/general.slint";
+import { Setup } from "panes/setup.slint";
 
 export { Bridge, BindingRow, LiveContact, LogRow, PreviewSpec }
 
@@ -126,7 +127,9 @@ export component AppWindow inherits Window {
     min-width: 720px;
     min-height: 520px;
 
-    VerticalLayout {
+    if !Bridge.setup-pending: VerticalLayout {
+        width: parent.width;
+        height: parent.height;
         Header { }
         if Bridge.banner != "": Banner { }
         HorizontalLayout {
@@ -145,6 +148,11 @@ export component AppWindow inherits Window {
             }
         }
         StatusBar { }
+    }
+    // In place of the panes, not over them: Tab must not reach controls that cannot be used yet.
+    if Bridge.setup-pending: Setup {
+        width: parent.width;
+        height: parent.height;
     }
 
     if Bridge.sandbox-open: Sandbox {

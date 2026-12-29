@@ -61,6 +61,9 @@ msgstr "Ajouter l’application"
 msgid "After all fingers lift. Ends early when you point elsewhere or press a key. 0 = drop at once"
 msgstr "Une fois tous les doigts levés. S’arrête plus tôt si vous pointez ailleurs ou appuyez sur une touche. 0 = lâcher aussitôt"
 
+msgid "Also Mac-style clicks, scrolling, zoom and swipes. Windows gestures that conflict are turned off while MacPadify runs."
+msgstr "Aussi les clics, le défilement, le zoom et les balayages façon Mac. Les gestes Windows en conflit sont désactivés tant que MacPadify est actif."
+
 msgid "Always on while \"Continue with one finger\" is on"
 msgstr "Toujours actif quand « Continuer avec un doigt » est activé"
 
@@ -151,6 +154,9 @@ msgstr "Impossible de redémarrer MacPadify en tant qu’administrateur : {}"
 msgid "Couldn't save settings: {}"
 msgstr "Impossible d’enregistrer les réglages : {}"
 
+msgid "Custom"
+msgstr "Personnalisé"
+
 msgid "Custom…"
 msgstr "Personnalisé…"
 
@@ -232,8 +238,14 @@ msgstr "Modifier…"
 msgid "Errors"
 msgstr "Erreurs"
 
+msgid "Essentials"
+msgstr "L’essentiel"
+
 msgid "Fast"
 msgstr "Rapide"
+
+msgid "Features"
+msgstr "Fonctions"
 
 msgid "Fine tuning"
 msgstr "Réglages fins"
@@ -267,6 +279,9 @@ msgstr "Balayage à quatre doigts vers le haut"
 
 msgid "Four-finger tap"
 msgstr "Appui à quatre doigts"
+
+msgid "Full Mac-style trackpad"
+msgstr "Trackpad complet façon Mac"
 
 msgid "General"
 msgstr "Général"
@@ -382,6 +397,9 @@ msgstr "MacPadify n’a pas les droits d’administrateur"
 msgid "MacPadify still runs with administrator rights. To drop them, quit it from the tray and start it again."
 msgstr "MacPadify a encore les droits d’administrateur. Pour les retirer, quittez-le depuis la zone de notification et relancez-le."
 
+msgid "MacPadify then also starts when you sign in. If you close this window without choosing, it starts with the three-finger drag only."
+msgstr "MacPadify démarrera ensuite aussi à l’ouverture de session. Si vous fermez cette fenêtre sans choisir, il démarre avec le glissement à trois doigts seulement."
+
 msgid "MacPadify uses a macOS-like acceleration curve"
 msgstr "MacPadify utilise une courbe d’accélération proche de macOS"
 
@@ -430,6 +448,9 @@ msgstr "Clic de souris"
 msgid "Move the pointer only"
 msgstr "Déplacer seulement le pointeur"
 
+msgid "Move windows and select text by dragging with three fingers. Windows does everything else, as before."
+msgstr "Déplacez les fenêtres et sélectionnez du texte en faisant glisser trois doigts. Windows s’occupe de tout le reste, comme avant."
+
 msgid "Mute"
 msgstr "Muet"
 
@@ -474,6 +495,9 @@ msgstr "Sans effet : Windows n’a pas laissé MacPadify surveiller la souris et
 
 msgid "Not used: a shortcut needs exactly one key besides Ctrl, Alt, Shift and Win."
 msgstr "Non utilisé : un raccourci doit avoir exactement une touche en plus de Ctrl, Alt, Maj et Win."
+
+msgid "Nothing changes in Windows until you choose. You can change this at any time in General."
+msgstr "Rien ne change dans Windows tant que vous n’avez pas choisi. Vous pourrez modifier ce choix à tout moment dans « Général »."
 
 msgid "Nothing was changed: {}."
 msgstr "Rien n’a été modifié : {}."
@@ -736,11 +760,11 @@ msgstr "Réglé sur quatre doigts, car « Glisser avec trois doigts » en utilis
 msgid "Set to two fingers because Three finger drag uses three."
 msgstr "Réglé sur deux doigts, car « Glisser avec trois doigts » en utilise trois."
 
+msgid "Sets the four switches below. Essentials is all but More Gestures"
+msgstr "Règle les quatre interrupteurs ci-dessous. « L’essentiel » : tout sauf « Autres gestes »"
+
 msgid "Settings can't be saved in the data folder. Changes last until MacPadify quits."
 msgstr "Impossible d’enregistrer les réglages dans le dossier de données. Les changements durent jusqu’à la fermeture de MacPadify."
-
-msgid "Settings file was unreadable and has been reset."
-msgstr "Le fichier de réglages était illisible et a été réinitialisé."
 
 msgid "Short"
 msgstr "Courte"
@@ -807,6 +831,9 @@ msgstr "Distance de départ (mm)"
 
 msgid "Start over"
 msgstr "Repartir de zéro"
+
+msgid "Start with this"
+msgstr "Commencer ainsi"
 
 msgid "Stop and save"
 msgstr "Arrêter et enregistrer"
@@ -949,6 +976,9 @@ msgstr "Le fichier de réglages est illisible ; MacPadify est donc désactivé e
 msgid "The settings file is damaged and could not be backed up, so MacPadify is off and changes nothing in Windows. The file is unchanged. Delete old settings.toml.bad files in the data folder, then try again."
 msgstr "Le fichier de réglages est endommagé et n’a pas pu être sauvegardé ; MacPadify est donc désactivé et ne change rien dans Windows. Le fichier est intact. Supprimez les anciens fichiers settings.toml.bad du dossier de données, puis réessayez."
 
+msgid "The settings file was damaged and has been reset. Only the three-finger drag is on. Choose more in General."
+msgstr "Le fichier de réglages était endommagé et a été réinitialisé. Seul le glissement à trois doigts est activé. Choisissez le reste dans « Général »."
+
 msgid "The settings file was damaged and is kept as settings.toml.bad, but a new one can't be written. MacPadify is off and changes nothing in Windows."
 msgstr "Le fichier de réglages était endommagé et est conservé sous le nom settings.toml.bad, mais il est impossible d’en écrire un nouveau. MacPadify est désactivé et ne change rien dans Windows."
 
@@ -987,6 +1017,9 @@ msgstr "Clic à trois doigts"
 
 msgid "Three-finger drag on this touchpad"
 msgstr "Glisser à trois doigts sur ce pavé tactile"
+
+msgid "Three-finger drag only"
+msgstr "Glissement à trois doigts seulement"
 
 msgid "Three-finger horizontal swipes switch desktops."
 msgstr "Les balayages horizontaux à trois doigts changent de bureau."
@@ -1080,6 +1113,9 @@ msgstr "CE QUE FAIT MACPADIFY"
 
 msgid "Warnings"
 msgstr "Avertissements"
+
+msgid "What should MacPadify do?"
+msgstr "Que doit faire MacPadify ?"
 
 msgid "While Windows scrolls, browsers do the two-finger swipe themselves"
 msgstr "Quand Windows gère le défilement, les navigateurs traitent eux-mêmes le balayage à deux doigts"

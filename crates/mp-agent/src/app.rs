@@ -274,6 +274,11 @@ enum Ownership {
     Windows,
 }
 
+/// There is a settings file, but it could not be used.
+fn is_held(health: LoadHealth) -> bool {
+    !health.intent_known() && health != LoadHealth::FirstRun
+}
+
 impl App {
     /// Wire every thread (ARCHITECTURE.md §2). The caller has already claimed the instance.
     /// Returns the app and the channel it drains.
@@ -389,7 +394,8 @@ impl App {
             paused,
             elevated: elevation.is_elevated(),
             version: env!("CARGO_PKG_VERSION").into(),
-            settings_held: !health.intent_known(),
+            settings_held: is_held(health),
+            setup_pending: health == LoadHealth::FirstRun,
             ..AgentStatus::default()
         };
         let mut app = App {
@@ -707,24 +713,20 @@ impl App {
                 } else {
                     // Saving would replace a file the user has not seen; answered with the
                     // settings in effect, so the window shows them again.
-                    log::warn!("settings edit refused: the settings file could not be used");
+                    log::warn!("settings edit refused: {:?}", self.health);
                     self.broadcast_settings(seq);
                 }
             }
             UiToAgent::RetrySettings => {
-                if !self.health.intent_known() {
+                if is_held(self.health) {
                     let loaded = self.store.load_checked();
                     self.adopt(loaded);
                 }
             }
             UiToAgent::ResetSettings => {
-                if !self.health.intent_known() {
+                if is_held(self.health) {
                     match self.store.reset() {
-                        Ok(settings) => self.adopt(Loaded {
-                            settings,
-                            warnings: Vec::new(),
-                            health: LoadHealth::Good,
-                        }),
+                        Ok(loaded) => self.adopt(loaded),
                         Err(e) => self.send(
                             client,
                             AgentToUi::Error {
@@ -733,6 +735,19 @@ impl App {
                             },
                         ),
                     }
+                }
+            }
+            UiToAgent::ChooseSetup { preset } => {
+                if self.health == LoadHealth::FirstRun {
+                    log::info!("first start: the user chose {preset:?}");
+                    let mut settings = (*self.settings).clone();
+                    preset.apply(&mut settings);
+                    self.save_due = Some(Instant::now());
+                    self.adopt(Loaded {
+                        settings,
+                        warnings: Vec::new(),
+                        health: LoadHealth::Good,
+                    });
                 }
             }
             UiToAgent::ClaimAutostart { id } => {
@@ -973,12 +988,13 @@ impl App {
         self.warnings.iter().cloned().chain(effects).collect()
     }
 
-    /// Takes over settings read or reset after a failed load.
+    /// Takes over settings read or reset after a failed load, or chosen at the first start.
     fn adopt(&mut self, loaded: Loaded) {
         self.settings = Arc::new(loaded.settings);
         self.warnings = loaded.warnings;
         self.health = loaded.health;
-        self.status.settings_held = !self.health.intent_known();
+        self.status.settings_held = is_held(self.health);
+        self.status.setup_pending = self.health == LoadHealth::FirstRun;
         self.apply_side_effects();
         // The window shows new settings only when none are held, and its status line needs both.
         self.broadcast_status();
@@ -1730,6 +1746,7 @@ mod tests {
     use super::*;
     use crate::system::scratch_paths;
     use crossbeam_channel::{bounded, Receiver};
+    use mp_config::Preset;
     use mp_config::SystemTouchpadKey as K;
     use mp_ipc::PROTOCOL_VERSION;
     use mp_platform::mock::{MemorySystemTouchpad, MockOptions};
@@ -2418,10 +2435,61 @@ mod tests {
             msg: UiToAgent::ResetSettings,
         });
         assert!(!app.status.settings_held);
-        assert_eq!(app.autostart.mode().unwrap(), AutostartMode::User);
-        assert!(!state.lock().unwrap().values.is_empty());
+        assert!(app.status.setup_pending, "asked like at the first start");
+        assert_eq!(app.autostart.mode().unwrap(), AutostartMode::Off);
+        assert!(state.lock().unwrap().values.is_empty());
         let kept = std::fs::read_to_string(paths.root.join("settings.toml.bad")).unwrap();
         assert_eq!(kept, newer);
+    }
+
+    /// Until the user has chosen, nothing outside the process changes and nothing is saved. The
+    /// choice then takes effect at once, and only the first one counts.
+    #[test]
+    fn the_first_start_changes_nothing_until_the_user_chooses() {
+        let paths = scratch_paths("first-start");
+        let mock = MemorySystemTouchpad::default();
+        let state = mock.shared();
+        let mut app = test_app(&paths, Box::new(mock), FlakyHotkeys::default());
+        let loaded = app.store.load_checked();
+        app.adopt(loaded);
+        let rx = connect(&mut app, 1);
+        hello(&mut app, 1, true);
+        let send = |app: &mut App, msg| app.on_msg(AgentMsg::Ui { client: 1, msg });
+        for msg in [
+            UiToAgent::SetSettings {
+                settings: Box::default(),
+                seq: Some(1),
+            },
+            UiToAgent::SetPaused { paused: false },
+            UiToAgent::RetrySettings,
+            UiToAgent::ResetSettings,
+        ] {
+            send(&mut app, msg);
+        }
+        app.flush_save().unwrap();
+        assert!(app.status.setup_pending && !app.status.settings_held);
+        assert_eq!(app.activity(), TrayState::Off);
+        assert!(state.lock().unwrap().calls.is_empty(), "no Windows setting");
+        assert_eq!(app.autostart.mode().unwrap(), AutostartMode::Off);
+        assert!(!paths.settings().exists());
+        drain(&rx);
+
+        let choose = |preset| UiToAgent::ChooseSetup { preset };
+        send(&mut app, choose(Preset::DragOnly));
+        assert!(drain(&rx)
+            .iter()
+            .any(|m| matches!(m, AgentToUi::Status { status } if !status.setup_pending)));
+        assert_eq!(app.activity(), TrayState::Active);
+        assert_eq!(app.autostart.mode().unwrap(), AutostartMode::User);
+        let values = state.lock().unwrap().values.clone();
+        assert_eq!(values.get(&K::ThreeFingerSlideEnabled), Some(&0));
+        assert_eq!(values.len(), 1, "only what the drag needs: {values:?}");
+
+        send(&mut app, choose(Preset::Full));
+        app.flush_save().unwrap();
+        let saved = app.store.load_checked();
+        assert_eq!(saved.health, LoadHealth::Good);
+        assert_eq!(Preset::of(&saved.settings), Some(Preset::DragOnly));
     }
 
     /// Elevation helper that records its calls, is cancelled, or does not know its user.

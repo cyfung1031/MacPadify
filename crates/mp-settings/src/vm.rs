@@ -63,6 +63,13 @@ pub const DRAG_BUTTON: &[(&str, MouseButton)] = &[
     ("Secondary", MouseButton::Right),
     ("Middle", MouseButton::Middle),
 ];
+/// `None` stands for any other choice of groups. Picking it changes nothing.
+pub const PRESET: &[(&str, Option<Preset>)] = &[
+    ("Three-finger drag only", Some(Preset::DragOnly)),
+    ("Essentials", Some(Preset::Essentials)),
+    ("Full Mac-style trackpad", Some(Preset::Full)),
+    ("Custom", None),
+];
 pub const PALM: &[(&str, PalmRejection)] = &[
     ("Off", PalmRejection::Off),
     ("Normal", PalmRejection::Normal),
@@ -724,7 +731,7 @@ fn warning_id_text(message_id: &str) -> &'static str {
         "warn-settings-moved" => {
             "The settings file was damaged and is kept as settings.toml.bad, but a new one can't be written. MacPadify is off and changes nothing in Windows."
         }
-        "warn-settings-reset" => "Settings file was unreadable and has been reset.",
+        "warn-settings-reset" => "The settings file was damaged and has been reset. Only the three-finger drag is on. Choose more in General.",
         "warn-settings-unreadable" => {
             "The settings file can't be read, so MacPadify is off and changes nothing in Windows."
         }
@@ -788,6 +795,7 @@ pub fn install_options(b: &Bridge<'_>) {
     b.set_finger_options(labels(FINGERS));
     b.set_drag_style_options(labels(DRAG_STYLE));
     b.set_drag_button_options(labels(DRAG_BUTTON));
+    b.set_preset_options(labels(PRESET));
     b.set_palm_options(labels(PALM));
     b.set_log_level_options(labels(LOG_LEVEL));
     let actions: Vec<SharedString> = action_labels().into_iter().map(Into::into).collect();
@@ -818,6 +826,7 @@ pub fn write(b: &Bridge<'_>, s: &Settings) {
     b.set_use_scroll_zoom(s.scroll_zoom.enabled);
     b.set_use_more_gestures(s.gestures.enabled);
     b.set_use_dragging(uses_dragging(&s.dragging));
+    b.set_preset(index_of(PRESET, &Preset::of(s)));
 
     let p = &s.point_click;
     b.set_tracking_speed(p.tracking_speed);
@@ -1288,6 +1297,7 @@ mod tests {
         table(&mut texts, DRAG_STYLE);
         table(&mut texts, DRAG_BUTTON);
         table(&mut texts, PALM);
+        table(&mut texts, PRESET);
         table(&mut texts, LOG_LEVEL);
         table(&mut texts, ACTION_KIND);
         table(&mut texts, MOUSE);

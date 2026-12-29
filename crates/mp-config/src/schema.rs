@@ -121,6 +121,44 @@ impl Settings {
     }
 }
 
+/// A ready-made choice of groups (SETTINGS_SPEC.md §1.2). Not stored: the switches of the groups are
+/// the setting, and a preset is a name for how they stand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Preset {
+    /// The three-finger drag and nothing else.
+    DragOnly,
+    /// Everything but More Gestures.
+    Essentials,
+    /// Everything.
+    Full,
+}
+
+impl Preset {
+    const ALL: [Preset; 3] = [Preset::DragOnly, Preset::Essentials, Preset::Full];
+
+    /// Sets the switches of the groups. The user's choices in them stay, except a dragging style
+    /// that would make the name of the preset untrue.
+    pub fn apply(self, s: &mut Settings) {
+        s.point_click.enabled = self != Preset::DragOnly;
+        s.scroll_zoom.enabled = self != Preset::DragOnly;
+        s.gestures.enabled = self == Preset::Full;
+        s.dragging.enabled = true;
+        if self == Preset::DragOnly || s.dragging.style == DragStyle::Off {
+            s.dragging.style = DragStyle::ThreeFinger;
+        }
+    }
+
+    /// The preset that `s` stands at. `None`: the user made a choice of their own.
+    pub fn of(s: &Settings) -> Option<Preset> {
+        Preset::ALL.into_iter().find(|preset| {
+            let mut applied = s.clone();
+            preset.apply(&mut applied);
+            applied == *s
+        })
+    }
+}
+
 /// Whether the binding `key` belongs to More Gestures. The others belong to the group that has the
 /// option for their gesture: Look up to Point & Click, smart zoom and rotate to Scroll & Zoom.
 pub fn is_more_gesture(key: &str) -> bool {
@@ -790,5 +828,42 @@ mod tests {
                 rule.disable_all
             );
         }
+    }
+
+    #[test]
+    fn a_preset_is_recognized_until_a_group_is_switched() {
+        for preset in Preset::ALL {
+            // From every choice of groups and every dragging style.
+            for bits in 0..16 {
+                for style in [
+                    DragStyle::Off,
+                    DragStyle::ThreeFinger,
+                    DragStyle::DoubleTap,
+                    DragStyle::DoubleTapLock,
+                ] {
+                    let mut s = Settings::default();
+                    s.point_click.enabled = bits & 1 != 0;
+                    s.scroll_zoom.enabled = bits & 2 != 0;
+                    s.gestures.enabled = bits & 4 != 0;
+                    s.dragging.enabled = bits & 8 != 0;
+                    s.dragging.style = style;
+                    s.scroll_zoom.rotate = false;
+                    preset.apply(&mut s);
+                    assert_eq!(Preset::of(&s), Some(preset));
+                    assert!(!s.scroll_zoom.rotate, "choices in a group stay");
+                    assert_ne!(s.dragging.style, DragStyle::Off);
+                    if preset == Preset::DragOnly {
+                        assert_eq!(s.dragging.style, DragStyle::ThreeFinger);
+                    }
+                }
+            }
+        }
+        let mut s = Settings::default();
+        assert_eq!(Preset::of(&s), Some(Preset::Full));
+        s.scroll_zoom.enabled = false;
+        assert_eq!(Preset::of(&s), None);
+        Preset::DragOnly.apply(&mut s);
+        s.dragging.style = DragStyle::DoubleTap;
+        assert_eq!(Preset::of(&s), None, "not a three-finger drag");
     }
 }

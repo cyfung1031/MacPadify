@@ -62,11 +62,19 @@ document wins; update the mockup in the same change.
 └──────────────────────────────────────────────────────────────────────────┘
 ```
 
+### 2.1 First start
+
+Until the user has chosen what MacPadify should do (SETTINGS_SPEC.md §1.2), one question takes the place of the
+header, the tabs and the status bar: "Three-finger drag only" or "Full Mac-style trackpad", each a card with what
+it does and a button. Neither is preselected. The page says that nothing in Windows has changed, that General can
+change the choice, that MacPadify will start at sign-in, and what closing the window means.
+
 ## 3. Tabs and rows (bind 1:1 to `SETTINGS_SPEC.md` keys)
 
 The first four tabs begin with a switch for all that the tab is about (`Feature`). Off, the tab shows only that
-switch and says that Windows does this now. General begins with the same four switches, so that somebody who
-wants only the three-finger drag gets there in one place. The switch in the header is for all of MacPadify.
+switch and says that Windows does this now. General begins with a picker for the presets ("Features") and
+the same four switches, so that somebody who wants only the three-finger drag gets there in one place.
+"Custom" in the picker says that the switches fit no preset; picking it changes nothing. The switch in the header is for all of MacPadify.
 
 **Point & Click**: Look up & data detectors (dropdown + action), Secondary click (dropdown),
 Tap to click (toggle), Tracking speed (slider 10 ticks), Click pressure (slider 3 stops, CAP),
@@ -182,6 +190,8 @@ The UI never computes conflicts itself; it renders `warnings` returned by the ag
   connection is another one by then, however long the window took.
 - **Settings file not usable** (`AgentStatus.settings_held`): the panes show defaults, disabled, and a
   banner above them says why, with "Try again" (`RetrySettings`) and "Start over" (`ResetSettings`).
+- **First start** (`AgentStatus.setup_pending`): §2.1. The answer is `ChooseSetup`; edits are refused until then.
+  A window that is closed first sends the three-finger drag and stays until the agent has taken it, 2 s at most.
 - **Settings not in effect.** The agent adds notes about Windows to the warnings of the rows: touchpad
   settings or autostart not (fully) changed yet, a hotkey that is taken, administrator mode without
   the rights, or rights without the mode. They disappear when it works.

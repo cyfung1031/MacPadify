@@ -371,6 +371,9 @@ mod tests {
             UiToAgent::ClaimAutostart { id: 3 },
             UiToAgent::RetrySettings,
             UiToAgent::ResetSettings,
+            UiToAgent::ChooseSetup {
+                preset: mp_config::Preset::DragOnly,
+            },
             UiToAgent::OpenLogsFolder,
             UiToAgent::OpenSettings,
             UiToAgent::Quit,
@@ -404,6 +407,7 @@ mod tests {
                 recording_device: Some("Desk pad".into()),
                 touchpad_unavailable: true,
                 settings_held: true,
+                setup_pending: true,
                 startup_conflict: Some(StartupConflict {
                     id: 3,
                     entry: "Run entry: C:\\x.exe".into(),
@@ -1021,6 +1025,7 @@ mod tests {
             ("claim_autostart", "ClaimAutostart"),
             ("retry_settings", "RetrySettings"),
             ("reset_settings", "ResetSettings"),
+            ("choose_setup", "ChooseSetup"),
             ("open_logs_folder", "OpenLogsFolder"),
             ("open_settings", "OpenSettings"),
             ("quit", "Quit"),
@@ -1085,7 +1090,7 @@ mod tests {
             "hook_active": false, "version": "0.1.0",
         });
         let status: AgentStatus = serde_json::from_value(status).unwrap();
-        assert!(!status.settings_held && !status.touchpad_unavailable);
+        assert!(!status.settings_held && !status.touchpad_unavailable && !status.setup_pending);
         assert_eq!(status.startup_conflict, None);
         let caps = json!({"haptics": true, "click_force": true, "live_system_settings": true});
         let caps: Capabilities = serde_json::from_value(caps).unwrap();

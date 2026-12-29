@@ -333,13 +333,14 @@ rotate it; no line is lost.
 | `logs/cli-errors.log` | Command-line errors (rejected before logging starts). Same cap and rotation as above, at most 2 MiB. |
 | `recordings/*.mprec` | Only when the user records a gesture. |
 
-If the folder is read-only, the settings are used in memory and a warning is shown
-(`warn-settings-unwritable`). If a settings file exists but cannot be read, or a newer version wrote
-it, the user's intent is unknown (`LoadHealth`): the agent starts with gestures off, changes no Windows
-setting and no autostart entry, refuses edits, and the settings window shows a banner with "Try again"
-and "Start over" (which keeps the old file as a backup). A missing file is a first run, and a corrupt
-one is moved aside and replaced by defaults. If it cannot be moved, or no new file can be written after
-that, the settings are held in the same way.
+If the folder is read-only, the settings are used in memory and a warning (`warn-settings-unwritable`) or an
+error (`err-settings-save`) is shown. A first run there asks at every start. If a settings file exists but
+cannot be read, or a newer version wrote it, the user's intent is unknown (`LoadHealth`): the agent starts
+with gestures off, changes no Windows setting and no autostart entry, refuses edits, and the settings window
+shows a banner with "Try again" and "Start over" (which keeps the old file as a backup). A missing file is a
+first run: the agent holds back in the same way until the user has chosen what MacPadify should do
+(`ChooseSetup`, SETTINGS_SPEC.md §1.2). A corrupt file is moved aside and replaced by the three-finger drag
+alone. If it cannot be moved, or no new file can be written after that, the settings are held in the same way.
 
 ---
 
