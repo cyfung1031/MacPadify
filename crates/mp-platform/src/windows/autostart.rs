@@ -522,6 +522,7 @@ mod tests {
             exe: exe.to_owned(),
         };
         if !crate::windows::token::is_elevated() || entries.task() != Entry::Absent {
+            assert!(std::env::var_os("CI").is_none(), "CI must not skip this");
             eprintln!("skipped: not elevated, or a logon task exists");
             return;
         }
