@@ -51,22 +51,35 @@ export component GesturesPane inherits ScrollView {
         }
         Row {
             title: "Launchpad";
-            subtitle: "Pinch with thumb and three fingers — opens Start";
+            subtitle: Bridge.thumb-pinch-ready
+                ? "Pinch with thumb and three fingers — opens Start"
+                : "Comes in a later version: MacPadify does not recognize this gesture yet";
             key: "gestures.launchpad";
             preview: "thumb-pinch-in";
-            Toggle { accessible-label: "Launchpad"; checked <=> Bridge.launchpad; }
+            Toggle {
+                accessible-label: "Launchpad";
+                enabled: Bridge.loaded && Bridge.thumb-pinch-ready;
+                checked <=> Bridge.launchpad;
+            }
         }
         Row {
             title: "Show Desktop";
-            subtitle: "Spread with thumb and three fingers";
+            subtitle: Bridge.thumb-pinch-ready
+                ? "Spread with thumb and three fingers"
+                : "Comes in a later version: MacPadify does not recognize this gesture yet";
             key: "gestures.show_desktop";
             preview: "thumb-spread";
-            Toggle { accessible-label: "Show Desktop"; checked <=> Bridge.show-desktop; }
+            Toggle {
+                accessible-label: "Show Desktop";
+                enabled: Bridge.loaded && Bridge.thumb-pinch-ready;
+                checked <=> Bridge.show-desktop;
+            }
         }
 
         Heading { text: "ACTIONS"; }
         for b in Bridge.bindings: Row {
             title: b.title;
+            subtitle: b.note;
             key: "bindings." + b.key;
             BindingPicker { accessible-label: b.title; binding-key: b.key; current-index: b.action; }
         }
@@ -74,6 +87,7 @@ export component GesturesPane inherits ScrollView {
         Disclosure {
             for b in Bridge.extra-bindings: Row {
                 title: b.title;
+                subtitle: b.note;
                 key: "bindings." + b.key;
                 BindingPicker { accessible-label: b.title; binding-key: b.key; current-index: b.action; }
             }

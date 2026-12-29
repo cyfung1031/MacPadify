@@ -40,6 +40,18 @@ export component DraggingPane inherits ScrollView {
             key: "dragging.continue_with_two_fingers";
             Toggle { accessible-label: "Continue with two fingers"; checked <=> Bridge.drag-continue-with-two; }
         }
+        if Bridge.drag-style == 1: Row {
+            title: "Continue with one finger";
+            subtitle: "Lift two fingers and finish the drag with one";
+            key: "dragging.continue_with_one_finger";
+            Toggle { accessible-label: "Continue with one finger"; checked <=> Bridge.drag-continue-with-one; }
+        }
+        if Bridge.drag-style == 1: Row {
+            title: "Move the pointer only";
+            subtitle: "Three fingers move the pointer without holding a button";
+            key: "dragging.move_cursor_only";
+            Toggle { accessible-label: "Move the pointer only"; checked <=> Bridge.drag-move-cursor-only; }
+        }
         if Bridge.drag-style == 1: Disclosure {
             Row {
                 title: "Start distance (mm)";

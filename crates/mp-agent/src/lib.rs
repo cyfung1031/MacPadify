@@ -5,19 +5,24 @@
 
 mod activate;
 mod app;
+mod autostart;
+mod elevate;
 mod engine_thread;
 mod ipc_server;
 mod msg;
 mod ownership;
+mod recorder;
 mod session;
 mod system;
 
 use std::time::{Duration, Instant};
 
-use mp_config::{Engine, Paths, SecondaryClick, Settings};
+use mp_config::{LogLevel, Paths, SecondaryClick, Settings};
 use mp_ipc::{write_message, UiToAgent};
 use mp_platform::mock::MockOptions;
 use mp_platform::{AutostartMode, InstanceRole, SuppressPolicy};
+
+use autostart::Registration;
 
 /// How `run` starts the agent.
 pub struct AgentOptions {
@@ -32,6 +37,9 @@ pub struct AgentOptions {
 /// Run the agent until Quit / sign-out. Returns the process exit code.
 pub fn run(opts: AgentOptions, paths: Paths) -> i32 {
     mp_platform::perf::init_process();
+    if opts.mock.force_mock {
+        mp_platform::ipc::use_mock_endpoint();
+    }
     log::info!(
         "MacPadify {} data folder {} (portable: {})",
         env!("CARGO_PKG_VERSION"),
@@ -49,6 +57,9 @@ pub fn run(opts: AgentOptions, paths: Paths) -> i32 {
         Ok(InstanceRole::Secondary) => {
             // WINDOWS_INTEGRATION.md §7: the running agent shows its window instead.
             if opts.open_settings {
+                // This launch is what the user just started, so it may hand the foreground on
+                // to the window the agent focuses or starts.
+                mp_platform::allow_foreground_handoff();
                 send_to_running_agent(UiToAgent::OpenSettings);
             }
             return 0;
@@ -58,7 +69,8 @@ pub fn run(opts: AgentOptions, paths: Paths) -> i32 {
             return 1;
         }
     }
-    match app::App::start(platform, paths) {
+    let recovery = recovery_paths(&paths, opts.mock.force_mock || ALWAYS_MOCK);
+    match app::App::start(platform, paths, &recovery) {
         Ok((mut app, rx)) => {
             if opts.open_settings {
                 app.open_settings();
@@ -71,6 +83,20 @@ pub fn run(opts: AgentOptions, paths: Paths) -> i32 {
             1
         }
     }
+}
+
+/// Without Windows there is only the mock platform, with or without `--mock`.
+const ALWAYS_MOCK: bool = cfg!(not(windows));
+
+/// Where the original Windows settings are saved. A mock run changes and restores a touchpad that
+/// exists only in memory, so it gets a folder of its own: in the shared one it would delete the
+/// real originals after "restoring" them, or leave invented ones for the next real run.
+fn recovery_paths(paths: &Paths, mock: bool) -> Paths {
+    let mut recovery = paths.clone();
+    if mock {
+        recovery.root.push("mock");
+    }
+    recovery
 }
 
 /// Claim the agent role, retrying for up to `wait` while another instance holds it.
@@ -89,52 +115,57 @@ fn claim(
     }
 }
 
-/// `macpadify --restore-windows`: stop a running agent, put Windows touchpad settings back.
-pub fn restore_windows(paths: &Paths) -> i32 {
-    let Some(mut platform) = take_over() else {
-        return 1;
-    };
-    let mut originals = system::Originals::load(paths);
-    match originals.restore(platform.system_touchpad.as_mut()) {
-        Ok(()) => 0,
-        Err(e) => {
-            report_restore_failure(&e, originals.restore_retry_hint());
-            1
-        }
-    }
+/// Why a maintenance command could not take the agent role. The log has the details.
+const NOT_STOPPED: &str = "the running MacPadify could not be stopped; quit it and try again";
+
+/// `macpadify --restore-windows`: stop a running agent, put Windows touchpad settings back. An
+/// error is the text for the user, also for the functions below.
+pub fn restore_windows(paths: &Paths) -> Result<(), String> {
+    let mut platform = take_over().ok_or(NOT_STOPPED)?;
+    let mut originals = system::Originals::load(&recovery_paths(paths, ALWAYS_MOCK));
+    let restored = originals.restore(platform.system_touchpad.as_mut());
+    restored.map_err(|e| restore_failure_message(&e, originals.restore_retry_hint()))
 }
 
 /// `macpadify --uninstall`: the portable app's uninstaller. Removes autostart and the elevated
 /// logon task and restores Windows settings; the user then deletes the exe (and data folder).
-pub fn uninstall(paths: &Paths) -> i32 {
-    let Some(mut platform) = take_over() else {
-        return 1;
-    };
+pub fn uninstall(paths: &Paths) -> Result<(), String> {
+    let mut platform = take_over().ok_or(NOT_STOPPED)?;
     // Autostart goes even when the restore fails, so the agent does not re-apply its settings
     // at the next sign-in. A kept originals file stays for `--restore-windows`.
-    let mut originals = system::Originals::load(paths);
+    let recovery = recovery_paths(paths, ALWAYS_MOCK);
+    let mut originals = system::Originals::load(&recovery);
     let restored = originals.restore(platform.system_touchpad.as_mut());
-    let hint = originals.restore_retry_hint();
-    let autostart = platform.autostart.set_mode(AutostartMode::Off);
-    if let Err(e) = &autostart {
-        log::error!("removing autostart failed: {e}");
-    }
-    match (restored, autostart) {
-        (Ok(()), Ok(())) => 0,
-        (restored, _) => {
-            if let Err(e) = restored {
-                report_restore_failure(&e, hint);
-            }
-            1
-        }
+    let autostart = Registration::new(&recovery).set_mode(
+        platform.autostart.as_mut(),
+        AutostartMode::Off,
+        None,
+    );
+    let problems: Vec<String> = [
+        restored
+            .err()
+            .map(|e| restore_failure_message(&e, originals.restore_retry_hint())),
+        autostart.err().map(|e| autostart_failure_message(&e)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems.join("\n\n"))
     }
 }
 
-/// Logs and prints (the GUI-subsystem exe has no console, so the log is the lasting record).
-fn report_restore_failure(e: &mp_platform::Error, hint: Option<&str>) {
-    let message = restore_failure_message(e, hint);
-    log::error!("{message}");
-    eprintln!("{message}");
+/// The text for an uninstall that left an entry at sign-in.
+fn autostart_failure_message(e: &mp_platform::Error) -> String {
+    match e {
+        mp_platform::Error::AutostartConflict(what) => format!(
+            "An entry at sign-in was left alone, because it does not start this MacPadify ({what}). \
+             If nothing needs it, remove it yourself"
+        ),
+        e => format!("MacPadify could not remove its entry at sign-in: {e}"),
+    }
 }
 
 /// The text for a failed restore. `hint` says what happens to the originals file when it is
@@ -148,9 +179,13 @@ fn restore_failure_message(e: &mp_platform::Error, hint: Option<&str>) -> String
     }
 }
 
-/// `macpadify --apply-elevation=on|off`, started elevated through UAC by the agent.
-pub fn apply_elevation(on: bool) -> i32 {
-    todo!("[P4] --apply-elevation={on}: set Autostart Elevated/User, start agent via task, exit")
+/// `macpadify --apply-elevation=on|off`, started elevated through UAC by the agent. Restarts the
+/// agent in the other mode (`elevate.rs`).
+pub fn apply_elevation(on: bool, paths: &Paths) -> Result<(), String> {
+    let store = mp_config::SettingsStore::new(paths.settings());
+    let mut host = elevate::RealHost::new(&recovery_paths(paths, ALWAYS_MOCK));
+    elevate::switch(&mut host, &store, on)
+        .map_err(|e| format!("Changing \u{201c}Work with administrator apps\u{201d} failed: {e}."))
 }
 
 /// Ask a running agent to quit and wait until this process can claim the agent role.
@@ -164,7 +199,9 @@ fn take_over() -> Option<mp_platform::Platform> {
             return None;
         }
     }
-    match claim(platform.instance.as_mut(), Duration::from_secs(5)) {
+    // An agent that shuts down saves, releases buttons (up to 3 s) and restores Windows settings,
+    // which is slow while other windows hang. Shorter than the agent's `ADMIN_SWITCH_WAIT`.
+    match claim(platform.instance.as_mut(), Duration::from_secs(15)) {
         Ok(InstanceRole::Primary) => Some(platform),
         Ok(InstanceRole::Secondary) => {
             log::error!("the running MacPadify agent did not quit");
@@ -211,11 +248,29 @@ fn launcher_hello() -> UiToAgent {
 pub fn launch_settings_ui() {
     match std::env::current_exe() {
         Ok(exe) => {
-            if let Err(e) = std::process::Command::new(&exe).arg("--settings").spawn() {
+            let mut command = std::process::Command::new(&exe);
+            command.arg("--settings");
+            if mp_platform::ipc::is_mock() {
+                // The window of a mock agent must find that agent, not the real one.
+                command.env(mp_platform::ipc::MOCK_ENV, "1");
+            }
+            if let Err(e) = command.spawn() {
                 log::error!("cannot start {} --settings: {e}", exe.display());
             }
         }
         Err(e) => log::error!("cannot locate own executable: {e}"),
+    }
+}
+
+/// The `log` filter for the settings' log level (`general.log_level`).
+pub fn level_filter(level: LogLevel) -> log::LevelFilter {
+    match level {
+        LogLevel::Off => log::LevelFilter::Off,
+        LogLevel::Error => log::LevelFilter::Error,
+        LogLevel::Warn => log::LevelFilter::Warn,
+        LogLevel::Info => log::LevelFilter::Info,
+        LogLevel::Debug => log::LevelFilter::Debug,
+        LogLevel::Trace => log::LevelFilter::Trace,
     }
 }
 
@@ -225,8 +280,9 @@ pub fn suppress_policy(s: &Settings) -> SuppressPolicy {
         return SuppressPolicy::default();
     }
     SuppressPolicy {
-        pointer_motion: s.point_click.pointer_engine == Engine::Macpadify,
-        wheel: s.scroll_zoom.scroll_engine == Engine::Macpadify,
+        // Only an engine that works may take input away from Windows (ENGINE_*_READY).
+        pointer_motion: mp_config::runs_macpadify_pointer(s),
+        wheel: mp_config::runs_macpadify_scroll(s),
         bottom_left_click: s.point_click.secondary_click == SecondaryClick::BottomLeft,
     }
 }
@@ -236,6 +292,67 @@ mod tests {
     use super::*;
     use mp_config::{SystemPlan, SystemTouchpadKey as K};
     use mp_platform::mock::MemorySystemTouchpad;
+
+    /// The unfinished MacPadify pointer and scroll engines never take input away from Windows:
+    /// choosing them suppresses nothing until they work (ROADMAP P5).
+    #[test]
+    fn unfinished_engines_suppress_no_windows_input() {
+        let mut s = Settings::default();
+        s.point_click.pointer_engine = mp_config::Engine::Macpadify;
+        s.scroll_zoom.scroll_engine = mp_config::Engine::Macpadify;
+        let policy = suppress_policy(&s);
+        assert!(!policy.pointer_motion && !policy.wheel);
+        assert_eq!(policy, SuppressPolicy::default());
+    }
+
+    /// MP-01: a whole mock run on a data folder with a real recovery file leaves the file alone.
+    #[test]
+    fn a_mock_run_leaves_the_real_recovery_file_alone() {
+        let paths = system::scratch_paths("mock-run");
+        std::fs::create_dir_all(&paths.root).unwrap();
+        let real = "version = 3\nabsent = [\"three_finger_slide_enabled\"]\n[registry]\n\
+                    tap_enabled = 0\n[live]\n[unknown]\n";
+        std::fs::write(paths.windows_originals(), real).unwrap();
+
+        let recovery = recovery_paths(&paths, true);
+        assert_ne!(recovery.windows_originals(), paths.windows_originals());
+        assert_eq!(recovery_paths(&paths, false), paths);
+        let mut originals = system::Originals::load(&recovery);
+        let mut touchpad = MemorySystemTouchpad::default();
+        let plan = SystemPlan::from_settings(&Settings::default());
+        originals.apply_plan(&mut touchpad, &plan, true).unwrap();
+        assert!(recovery.windows_originals().exists());
+        originals.restore(&mut touchpad).unwrap();
+
+        assert!(!recovery.windows_originals().exists());
+        let after = std::fs::read_to_string(paths.windows_originals()).unwrap();
+        assert_eq!(after, real, "byte for byte");
+    }
+
+    #[test]
+    fn an_entry_that_uninstall_leaves_is_named() {
+        let path = r"D:\x.exe".to_owned();
+        let e = mp_platform::Error::AutostartConflict(Box::new(mp_platform::startup::Conflict {
+            slot: mp_platform::startup::Slot::Run,
+            entry: mp_platform::startup::Foreign {
+                exe: path.clone(),
+                command: path.clone(),
+                definition: path,
+            },
+            other_user: false,
+            mode: AutostartMode::Off,
+        }));
+        let message = autostart_failure_message(&e);
+        assert!(message.contains(r"D:\x.exe") && message.contains("remove it yourself"));
+    }
+
+    #[test]
+    fn every_log_level_maps_to_its_filter() {
+        assert_eq!(level_filter(LogLevel::Off), log::LevelFilter::Off);
+        assert_eq!(level_filter(LogLevel::Warn), log::LevelFilter::Warn);
+        assert_eq!(level_filter(LogLevel::Debug), log::LevelFilter::Debug);
+        assert_eq!(level_filter(LogLevel::default()), log::LevelFilter::Info);
+    }
 
     #[test]
     fn damaged_file_message_names_the_quarantine_and_the_manual_step() {

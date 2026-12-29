@@ -87,6 +87,19 @@ impl ForegroundApp for WindowsForeground {
     }
 }
 
+/// `AllowSetForegroundWindow(ASFW_ANY)`. It fails harmlessly when this process may not set the
+/// foreground itself; then Windows flashes the taskbar button instead.
+pub fn allow_any() {
+    // SAFETY: plain call with a constant.
+    if let Err(e) = unsafe {
+        windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(
+            windows::Win32::UI::WindowsAndMessaging::ASFW_ANY,
+        )
+    } {
+        log::debug!("AllowSetForegroundWindow: {e}");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

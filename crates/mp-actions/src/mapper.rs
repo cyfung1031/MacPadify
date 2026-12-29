@@ -3,9 +3,10 @@
 use std::sync::Arc;
 
 use mp_config::{
-    Action, AppRule, DragStyle, FingerChoice, MouseButton, MouseClickKind, PageSwipe, Settings,
+    Action, AppRule, DeviceOverrides, DragStyle, FingerChoice, MouseButton, MouseClickKind,
+    PageSwipe, Settings,
 };
-use mp_core::{Button, CommandBatch, Direction, Micros, OutputCommand, Vec2};
+use mp_core::{Button, CommandBatch, Direction, LaunchCommand, Micros, OutputCommand, Vec2};
 use mp_engine::{GestureEvent, GestureKind, Phase, RotateDir};
 
 use crate::keys;
@@ -23,6 +24,9 @@ pub struct MapContext<'a> {
     pub dpi: f32,
     /// Try-it sandbox: system-level actions are reported, not executed (UI_DESIGN.md §5).
     pub sandbox: bool,
+    /// Settings of the touchpad the events came from, if it has any (SETTINGS_SPEC.md §7).
+    /// Its drag speed and acceleration replace the global ones.
+    pub device: Option<&'a DeviceOverrides>,
 }
 
 /// Mapper output for one event. `skipped` feeds the gesture log ("would run: Task View").
@@ -55,6 +59,8 @@ pub struct ActionMapper {
     drag_speed: f32,
     /// Button currently held by a three-finger drag (released on End/Cancel).
     drag_button: Option<Button>,
+    /// A `dragging.move_cursor_only` drag is moving the cursor without a button.
+    drag_moving: bool,
 }
 
 impl ActionMapper {
@@ -68,6 +74,7 @@ impl ActionMapper {
             drag_last_t: None,
             drag_speed: 0.0,
             drag_button: None,
+            drag_moving: false,
         }
     }
 
@@ -97,10 +104,19 @@ impl ActionMapper {
             | GestureKind::Scroll { .. }
             | GestureKind::Pinch { .. } => self.map_continuous(ev, ctx),
             _ => {
-                let Some(key) = binding_key(&ev.kind, &self.settings) else {
+                let Some(mut key) = binding_key(&ev.kind, &self.settings) else {
                     return Mapped::default();
                 };
-                let action = resolve_action(key, &self.settings, ctx);
+                let mut action = resolve_action(key, &self.settings, ctx);
+                // Look up owns the three-finger tap, but not when it has nothing to run here:
+                // then the tap's own binding applies (SETTINGS_SPEC.md §6).
+                if key == "look_up"
+                    && matches!(ev.kind, GestureKind::Tap { .. })
+                    && !action.is_effective()
+                {
+                    key = "tap_three";
+                    action = resolve_action(key, &self.settings, ctx);
+                }
                 let system_level =
                     matches!(action, Action::System { name } if name.is_system_level());
                 if ctx.sandbox && system_level {
@@ -152,6 +168,20 @@ impl ActionMapper {
                 if d.style == DragStyle::Off {
                     return CommandBatch::new();
                 }
+                if d.move_cursor_only {
+                    // Move only: let go of a button a previous drag still holds, press nothing.
+                    let mut out = self.drain_drag_tail();
+                    if let Some(held) = self.drag_button.take() {
+                        out.push(OutputCommand::Button {
+                            button: held,
+                            down: false,
+                        });
+                    }
+                    self.drag_moving = true;
+                    self.reset_drag_motion(Some(ev.t));
+                    return out;
+                }
+                self.drag_moving = false;
                 let button = logical_button(d.button);
                 // At most `MAX_TAIL_CHUNKS + 2` commands: the motion tail, the old button up, the
                 // new button down.
@@ -174,13 +204,16 @@ impl ActionMapper {
                 out
             }
             Phase::Change => {
-                if self.drag_button.is_none() {
+                if self.drag_button.is_none() && !self.drag_moving {
                     return CommandBatch::new();
                 }
                 let d = &self.settings.dragging;
+                let pad = ctx.device;
                 let (cursor_speed, cursor_accel, frames) = (
-                    d.cursor_speed,
-                    d.cursor_acceleration,
+                    pad.and_then(|o| o.dragging_cursor_speed)
+                        .unwrap_or(d.cursor_speed),
+                    pad.and_then(|o| o.dragging_cursor_acceleration)
+                        .unwrap_or(d.cursor_acceleration),
                     usize::from(d.smoothing_frames),
                 );
                 let speed = self.frame_speed(ev.t, delta);
@@ -194,6 +227,11 @@ impl ActionMapper {
                 out
             }
             Phase::End => {
+                if std::mem::take(&mut self.drag_moving) {
+                    let out = self.drain_drag_tail();
+                    self.reset_drag_motion(None);
+                    return out;
+                }
                 let Some(button) = self.drag_button.take() else {
                     self.reset_drag_motion(None);
                     return CommandBatch::new();
@@ -208,6 +246,7 @@ impl ActionMapper {
                 out
             }
             Phase::Cancel => {
+                self.drag_moving = false;
                 let Some(button) = self.drag_button.take() else {
                     self.reset_drag_motion(None);
                     return CommandBatch::new();
@@ -275,6 +314,7 @@ impl ActionMapper {
 
     /// Release of a drag whose app is disabled: the held button goes up, the motion tail is dropped.
     fn release_suppressed_drag(&mut self) -> Mapped {
+        self.drag_moving = false;
         let commands = self
             .drag_button
             .take()
@@ -303,6 +343,7 @@ impl ActionMapper {
         self.reset_drag_motion(None);
         self.pointer_px.reset();
         self.drag_button = None;
+        self.drag_moving = false;
         one(OutputCommand::ReleaseAll)
     }
 }
@@ -474,10 +515,10 @@ pub fn action_commands(action: &Action) -> CommandBatch {
             }
             out
         }
-        Action::Launch { path, args } => one(OutputCommand::Launch {
+        Action::Launch { path, args } => one(OutputCommand::Launch(Box::new(LaunchCommand {
             path: path.clone(),
             args: args.clone(),
-        }),
+        }))),
     }
 }
 
@@ -552,6 +593,25 @@ mod tests {
         OutputCommand::Button { button: b, down }
     }
 
+    /// MP-12: an unavailable Look up falls back to `tap_three`; a custom one keeps the tap.
+    #[test]
+    fn a_three_finger_tap_runs_look_up_or_falls_back_to_tap_three() {
+        let tap = discrete(GestureKind::Tap { fingers: 3 });
+        let copy = Action::system(mp_config::SystemAction::Copy);
+        let paste = Action::system(mp_config::SystemAction::Paste);
+        let mut s = Settings::default();
+        s.bindings.tap_three = copy.clone();
+        let mapped = ActionMapper::new(Arc::new(s.clone())).map(&tap, &ctx_dpi(96.0));
+        assert_eq!(mapped.binding_key, Some("tap_three"));
+        assert_eq!(mapped.action, Some(copy));
+        assert!(!mapped.commands.is_empty());
+
+        s.bindings.look_up = paste.clone();
+        let mapped = ActionMapper::new(Arc::new(s)).map(&tap, &ctx_dpi(96.0));
+        assert_eq!(mapped.binding_key, Some("look_up"));
+        assert_eq!(mapped.action, Some(paste));
+    }
+
     #[test]
     fn drag_begin_presses_and_end_releases_the_default_button() {
         let mut m = ActionMapper::new(Arc::new(Settings::default()));
@@ -564,6 +624,32 @@ mod tests {
             run(&mut m, &[drag(Phase::End, 10_000, 0.0, 0.0)], &ctx),
             vec![button(Button::Primary, false)]
         );
+    }
+
+    /// `move_cursor_only`: the drag moves the cursor and never presses a button.
+    #[test]
+    fn a_move_only_drag_moves_without_a_button() {
+        let mut s = linear_settings();
+        s.dragging.move_cursor_only = true;
+        let mut m = ActionMapper::new(Arc::new(s));
+        let ctx = ctx_dpi(96.0);
+        let out = run(
+            &mut m,
+            &[
+                drag(Phase::Begin, 0, 0.0, 0.0),
+                drag(Phase::Change, 8_000, 25.4, 0.0),
+                drag(Phase::End, 16_000, 0.0, 0.0),
+            ],
+            &ctx,
+        );
+        assert!(
+            !out.iter()
+                .any(|c| matches!(c, OutputCommand::Button { .. })),
+            "{out:?}"
+        );
+        assert_eq!(total_move(&out), (96, 0));
+        // After the End, a stray Change moves nothing.
+        assert!(run(&mut m, &[drag(Phase::Change, 24_000, 5.0, 0.0)], &ctx).is_empty());
     }
 
     #[test]
@@ -619,6 +705,46 @@ mod tests {
             );
             assert_eq!(total_move(&out), (expected, 0), "cursor_speed {speed}");
         }
+    }
+
+    #[test]
+    fn a_touchpads_drag_speed_and_acceleration_replace_the_global_ones() {
+        let drag_x = |s: Settings, pad: Option<&DeviceOverrides>| {
+            let mut m = ActionMapper::new(Arc::new(s));
+            let ctx = MapContext {
+                device: pad,
+                ..ctx_dpi(25.4)
+            };
+            let out = run(
+                &mut m,
+                &[
+                    drag(Phase::Begin, 0, 0.0, 0.0),
+                    drag(Phase::Change, 10_000, 10.0, 0.0),
+                ],
+                &ctx,
+            );
+            total_move(&out).0
+        };
+        let fast = DeviceOverrides {
+            dragging_cursor_speed: Some(1.0),
+            ..DeviceOverrides::default()
+        };
+        assert_eq!(drag_x(linear_settings(), None), 10);
+        assert_eq!(drag_x(linear_settings(), Some(&fast)), 20);
+        assert_eq!(
+            drag_x(linear_settings(), Some(&DeviceOverrides::default())),
+            10,
+            "no override: the global speed"
+        );
+
+        let mut accelerated = linear_settings();
+        accelerated.dragging.cursor_acceleration = 1.0;
+        let linear_pad = DeviceOverrides {
+            dragging_cursor_acceleration: Some(0.0),
+            ..DeviceOverrides::default()
+        };
+        assert_ne!(drag_x(accelerated.clone(), None), 10);
+        assert_eq!(drag_x(accelerated, Some(&linear_pad)), 10);
     }
 
     #[test]
@@ -978,6 +1104,7 @@ mod tests {
             foreground_process: Some("GAME.exe"),
             dpi: 25.4,
             sandbox: false,
+            device: None,
         };
         let desktop = ctx_dpi(25.4);
         assert!(run(

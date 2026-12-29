@@ -2,6 +2,7 @@
 //! Windows: per-session named pipe (`windows/pipe.rs`). Unix (macOS dev loop): Unix socket.
 
 use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Bidirectional byte stream; clone the handle to read and write from different threads.
 pub trait Stream: io::Read + io::Write + Send {
@@ -15,9 +16,54 @@ pub trait Stream: io::Read + io::Write + Send {
 }
 
 #[cfg(windows)]
-pub use crate::windows::pipe::{connect, endpoint_name, Listener};
+use crate::windows::pipe::base_endpoint;
+#[cfg(windows)]
+pub use crate::windows::pipe::{connect, Listener};
 #[cfg(unix)]
-pub use unix::{connect, endpoint_name, Listener};
+use unix::base_endpoint;
+#[cfg(unix)]
+pub use unix::{connect, Listener};
+
+/// Set for the child processes of a `--mock` agent, so its settings window finds it.
+pub const MOCK_ENV: &str = "MACPADIFY_MOCK";
+
+static MOCK: AtomicBool = AtomicBool::new(false);
+
+/// This process belongs to a `--mock` run. On Windows it then uses an endpoint of its own, so it
+/// never talks to the real agent (which a mock window could otherwise reconfigure). Elsewhere
+/// every agent is a mock, and there is one endpoint.
+pub fn use_mock_endpoint() {
+    MOCK.store(true, Ordering::Relaxed);
+}
+
+/// Whether this process belongs to a `--mock` run: [`use_mock_endpoint`] was called, or a mock
+/// agent started it.
+pub fn is_mock() -> bool {
+    MOCK.load(Ordering::Relaxed) || std::env::var_os(MOCK_ENV).is_some()
+}
+
+/// The endpoint of the agent this process belongs to.
+pub fn endpoint_name() -> String {
+    endpoint(is_mock())
+}
+
+fn endpoint(mock: bool) -> String {
+    let base = base_endpoint();
+    if mock && cfg!(windows) {
+        format!("{base}-mock")
+    } else {
+        base
+    }
+}
+
+#[cfg(all(test, windows))]
+mod endpoint_tests {
+    /// MP-01: a mock run never shares the real agent's endpoint.
+    #[test]
+    fn a_mock_run_has_its_own_endpoint() {
+        assert_ne!(super::endpoint(true), super::endpoint(false));
+    }
+}
 
 #[cfg(unix)]
 mod unix {
@@ -55,7 +101,7 @@ mod unix {
     ///
     /// The socket name is predictable, so the private directory is what keeps other local users
     /// out: see `ensure_private_dir`.
-    pub fn endpoint_name() -> String {
+    pub fn base_endpoint() -> String {
         let user = user_component(std::env::var("USER").ok().as_deref());
         std::env::temp_dir()
             .join(format!("macpadify-{user}"))
@@ -623,7 +669,7 @@ mod unix {
         fn the_user_name_cannot_move_the_endpoint_out_of_its_directory() {
             let saved = std::env::var_os("USER");
             std::env::set_var("USER", "../../etc");
-            let name = endpoint_name();
+            let name = base_endpoint();
             match saved {
                 Some(v) => std::env::set_var("USER", v),
                 None => std::env::remove_var("USER"),

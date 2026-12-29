@@ -13,10 +13,12 @@ pub mod instance;
 pub mod perf;
 pub mod pipe;
 pub mod rawinput;
+pub mod registry;
 pub mod sendinput;
 pub mod system_touchpad;
 pub mod token;
 pub mod tray;
+pub mod window_thread;
 
 use crate::Platform;
 
@@ -24,7 +26,7 @@ use crate::Platform;
 pub fn platform() -> Platform {
     Platform {
         input: Box::new(rawinput::RawInputSource::new()),
-        output: Box::new(sendinput::SendInputSink::new()),
+        output: Box::new(sendinput::sink()),
         suppressor: Box::new(hook::MouseHook::new()),
         system_touchpad: Box::new(system_touchpad::WindowsSystemTouchpad::new()),
         autostart: Box::new(autostart::WindowsAutostart::new()),

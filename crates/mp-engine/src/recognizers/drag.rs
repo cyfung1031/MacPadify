@@ -34,6 +34,9 @@
 //! - A release ends stamped at its deadline, whether a tick or a later frame observes it.
 //! - Deadlines are `TouchState::t` plus the delay, saturating. Timestamps are never subtracted, so
 //!   equal or backwards times cannot underflow. Deadlines use the latest frame time.
+//! - One finger keeps the drag only with `drag_continue_with_one` (ThreeFingerDragOnWindows
+//!   issue #103). It then emits nothing unless `drag_one_finger_moves`: under the Windows pointer
+//!   engine Windows already moves the pointer for one finger, with the button still held.
 //! - Re-placing three fingers during `Releasing` resumes only with `count == 3`. Two fingers do
 //!   not resume (libinput parity).
 //! - After a deadline end, a later three-finger touch re-arms from zero travel. It does not
@@ -473,9 +476,15 @@ impl Recognizer for ThreeFingerDragRecognizer {
             DragState::Releasing { deadline } => self.releasing_step(s, cfg, deadline),
             DragState::Dragging => {
                 let n = self.track(s);
-                let keeps =
-                    self.origin.peak == 3 && (n == 3 || (n == 2 && cfg.drag_continue_with_two));
-                if keeps {
+                let keeps = self.origin.peak == 3
+                    && (n == 3
+                        || (n == 2 && cfg.drag_continue_with_two)
+                        || (n == 1 && cfg.drag_continue_with_one));
+                if n == 1 && keeps && !cfg.drag_one_finger_moves {
+                    // Windows moves the pointer for one finger; the button just stays held.
+                    self.state = DragState::Dragging;
+                    Proposal::Continue(EventBuf::new())
+                } else if keeps {
                     self.drag_step(s, cfg)
                 } else {
                     self.begin_release(s.t, cfg)
@@ -1361,6 +1370,40 @@ mod tests {
         );
         assert_eq!(p, Proposal::Continue(EventBuf::new()));
         assert_eq!(r.state(), DragState::Dragging);
+    }
+
+    /// Lifting to one finger: off by default (release), on with `continue_with_one`. Under the
+    /// Windows pointer engine the drag then only holds the button (Windows moves the pointer).
+    #[test]
+    fn three_to_one_keeps_dragging_only_when_asked() {
+        let one = || {
+            vec![
+                finger(0, Vec2::new(1.0, 0.0), true),
+                lift(finger(1, Vec2::ZERO, true)),
+                lift(finger(2, Vec2::ZERO, true)),
+            ]
+        };
+        let base = cfg();
+        let mut r = dragging(&base);
+        r.update(&touch(at(32), one(), 3, false), &base);
+        assert!(
+            matches!(r.state(), DragState::Releasing { .. }),
+            "off by default"
+        );
+
+        let mut held = cfg();
+        held.drag_continue_with_one = true;
+        held.drag_one_finger_moves = false;
+        let mut r = dragging(&held);
+        let p = r.update(&touch(at(32), one(), 3, false), &held);
+        assert!(events(&p).is_empty(), "Windows moves the pointer");
+        assert_eq!(r.state(), DragState::Dragging);
+
+        let mut moves = held;
+        moves.drag_one_finger_moves = true;
+        let mut r = dragging(&moves);
+        let p = r.update(&touch(at(32), one(), 3, false), &moves);
+        assert_eq!(delta_of(&events(&p)[0]), Vec2::new(1.0, 0.0));
     }
 
     #[test]

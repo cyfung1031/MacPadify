@@ -49,11 +49,18 @@ export component PointClickPane inherits ScrollView {
         Disclosure {
             Row {
                 title: "Pointer engine";
-                subtitle: "MacPadify uses a macOS-like acceleration curve";
+                subtitle: Bridge.pointer-engine-ready
+                    ? "MacPadify uses a macOS-like acceleration curve"
+                    : "MacPadify's own pointer engine comes in a later version; Windows moves the pointer";
                 key: "point_click.pointer_engine";
-                Choice { accessible-label: "Pointer engine"; model: Bridge.engine-options; current-index <=> Bridge.pointer-engine; }
+                Choice {
+                    accessible-label: "Pointer engine";
+                    enabled: Bridge.loaded && Bridge.pointer-engine-ready;
+                    model: Bridge.engine-options;
+                    current-index <=> Bridge.pointer-engine;
+                }
             }
-            if Bridge.pointer-engine == 1: Row {
+            if Bridge.pointer-engine-ready && Bridge.pointer-engine == 1: Row {
                 title: "Acceleration";
                 key: "point_click.acceleration";
                 TickSlider { label: "Acceleration"; low: "Linear"; high: "Strong"; value <=> Bridge.acceleration; }

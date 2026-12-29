@@ -14,7 +14,7 @@
 //! answers. Both fields are optional, so a peer that sends or echoes neither still interoperates.
 
 use mp_config::{Settings, Warning};
-use mp_core::{DeviceInfo, Frame};
+use mp_core::{DeviceId, DeviceInfo, Frame};
 use serde::{Deserialize, Serialize};
 
 /// Protocol version spoken by this build. Exact match is required; there is no range negotiation.
@@ -77,10 +77,25 @@ pub enum UiToAgent {
         /// `true` to pause, `false` to resume.
         paused: bool,
     },
+    /// Settings the agent could not read are held back (`AgentStatus::settings_held`): read the
+    /// file again.
+    RetrySettings,
+    /// The same situation: start over with default settings. The old file is kept as a backup.
+    ResetSettings,
     /// One UAC prompt; agent relaunches through the elevated task (WINDOWS_INTEGRATION.md §6).
+    /// This is the only way to change `general.work_with_admin_apps`: the agent ignores the value
+    /// in `SetSettings`, because the change is only true once the new agent runs.
     SetWorkWithAdminApps {
         /// `true` to enable the elevated logon task, `false` to remove it.
         enabled: bool,
+    },
+    /// The user approved the change shown in [`AgentStatus::startup_conflict`]: that change of that
+    /// entry, and nothing else.
+    ClaimAutostart {
+        /// [`StartupConflict::id`] of what the user saw. The agent ignores an id that is not the
+        /// current one.
+        #[serde(default)]
+        id: u64,
     },
     /// Record raw reports to a `.mprec` file until stopped; agent replies with the path.
     Record {
@@ -88,6 +103,10 @@ pub enum UiToAgent {
         enabled: bool,
         /// Free-text note stored with the recording. Empty when not set.
         note: String,
+        /// The touchpad to record. `None` (a peer that predates this field) records the first.
+        /// An agent without [`Capabilities::record_device`] ignores it and records the first.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device: Option<DeviceId>,
     },
     /// Open the agent's log folder in the file manager.
     OpenLogsFolder,
@@ -148,6 +167,16 @@ pub enum AgentToUi {
     RecordingSaved {
         /// Path of the `.mprec` file on the agent's machine.
         path: String,
+        /// Reports in the file. `None`: the agent predates the count, which says nothing about
+        /// the file.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reports: Option<u64>,
+        /// Reports lost because the disk was too slow. `None` as for `reports`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dropped: Option<u64>,
+        /// The touchpad was disconnected during the recording. Only certain when `reports` is set.
+        #[serde(default)]
+        disconnected: bool,
     },
     /// A request failed or the agent refused it.
     Error {
@@ -194,6 +223,47 @@ pub struct AgentStatus {
     pub hook_active: bool,
     /// Agent version string, e.g. `"0.1.0"`.
     pub version: String,
+    /// A recording (`Record`) is in progress.
+    #[serde(default)]
+    pub recording: bool,
+    /// Name of the touchpad being recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recording_device: Option<String>,
+    /// A possible touchpad is connected but cannot be read yet.
+    #[serde(default)]
+    pub touchpad_unavailable: bool,
+    /// The settings file exists but could not be used, so the settings are stand-in defaults:
+    /// gestures are off and nothing in Windows is changed until `RetrySettings` works or the user
+    /// chooses `ResetSettings`. Edits are refused meanwhile.
+    #[serde(default)]
+    pub settings_held: bool,
+    /// An entry at sign-in that has MacPadify's name but is not known to be this installation's. It
+    /// is left alone until the user sends `ClaimAutostart`. When there are two, the second one
+    /// follows after the first is resolved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub startup_conflict: Option<StartupConflict>,
+}
+
+/// An entry at sign-in that is in the way, and what MacPadify would do with it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartupConflict {
+    /// Names this entry, as it was read, together with `action`. Starts at 1.
+    pub id: u64,
+    /// The place of the entry and its command, for the user.
+    pub entry: String,
+    /// What approval means. `None`: another Windows user's entry, which cannot be approved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<StartupAction>,
+}
+
+/// What MacPadify does with a foreign entry once the user approves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StartupAction {
+    /// MacPadify's own entry takes its place.
+    Replace,
+    /// It is removed.
+    Remove,
 }
 
 /// What the system touchpad interface supports on this machine.
@@ -205,6 +275,10 @@ pub struct Capabilities {
     pub click_force: bool,
     /// SPI_SETTOUCHPADPARAMETERS available (else registry-only, may need sign-out).
     pub live_system_settings: bool,
+    /// The agent records the touchpad named in `Record::device`. Missing from an older agent,
+    /// which always records the first one.
+    #[serde(default)]
+    pub record_device: bool,
 }
 
 /// One row in the gesture log. Text is pre-rendered by the agent from the mapper result.

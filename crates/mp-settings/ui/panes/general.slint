@@ -1,8 +1,8 @@
 // General — SETTINGS_SPEC.md §1, §7 and diagnostics.
 import { Bridge } from "../bridge.slint";
-import { Button, LineEdit, ScrollView, VerticalBox } from "std-widgets.slint";
+import { Button, LineEdit, ScrollView, Switch, VerticalBox } from "std-widgets.slint";
 import { Row, Disclosure, Heading } from "../components/row.slint";
-import { Toggle, Choice } from "common.slint";
+import { Toggle, Choice, TickSlider } from "common.slint";
 
 export component GeneralPane inherits ScrollView {
     VerticalBox {
@@ -12,11 +12,29 @@ export component GeneralPane inherits ScrollView {
             key: "general.launch_at_login";
             Toggle { accessible-label: "Launch at login"; checked <=> Bridge.launch-at-login; }
         }
+        if Bridge.startup-conflict != "": Row {
+            title: "Other entry at sign-in";
+            subtitle: Bridge.startup-conflict;
+            if Bridge.startup-conflict-action != "": Button {
+                text: Bridge.startup-conflict-action;
+                accessible-description: Bridge.startup-conflict;
+                enabled: Bridge.loaded;
+                clicked => { Bridge.approve-startup-change(); }
+            }
+        }
         Row {
             title: "Work with administrator apps";
-            subtitle: "Needs one administrator approval";
+            subtitle: Bridge.admin-pending
+                ? "Restarting MacPadify…"
+                : "Needs one administrator approval. MacPadify restarts";
             key: "general.work_with_admin_apps";
-            Toggle { accessible-label: "Work with administrator apps"; checked <=> Bridge.work-with-admin-apps; }
+            // Not a Toggle: the agent restarts into the other mode, so this is not an ordinary edit.
+            Switch {
+                accessible-label: "Work with administrator apps";
+                enabled: Bridge.loaded && !Bridge.admin-pending;
+                checked <=> Bridge.work-with-admin-apps;
+                toggled => { Bridge.set-admin-mode(self.checked); }
+            }
         }
         Row {
             title: "Manage Windows gestures";
@@ -59,10 +77,50 @@ export component GeneralPane inherits ScrollView {
         }
 
         Heading { text: "DEVICES"; }
-        // TODO [P5]: per-device rename / enable / speed overrides (SETTINGS_SPEC.md §7).
-        for d[i] in Bridge.devices: Row {
-            title: d;
+        if Bridge.devices.length == 0: Row {
+            title: "No touchpad found";
+            subtitle: "Touchpad settings appear here once a precision touchpad is connected";
+        }
+        // The touchpad picked at the top of the window (SETTINGS_SPEC.md §7).
+        if Bridge.devices.length > 0: Row {
+            title: "Name";
+            subtitle: "Shown instead of the device name. Empty = the device name";
             key: "devices";
+            LineEdit {
+                accessible-label: "Touchpad name";
+                width: 220px;
+                enabled: Bridge.loaded;
+                text <=> Bridge.device-name;
+                accepted => { Bridge.edited(); }
+            }
+        }
+        if Bridge.devices.length > 0: Row {
+            title: "Use this touchpad";
+            subtitle: "Off: MacPadify ignores its gestures";
+            Toggle { accessible-label: "Use this touchpad"; checked <=> Bridge.device-enabled; }
+        }
+        if Bridge.devices.length > 0 && Bridge.drag-style == 1: Row {
+            title: "Three-finger drag on this touchpad";
+            subtitle: "Off: three fingers swipe here instead";
+            Toggle { accessible-label: "Three-finger drag on this touchpad"; checked <=> Bridge.device-three-finger-drag; }
+        }
+        if Bridge.devices.length > 0 && Bridge.drag-style == 1: Row {
+            title: "Own drag speed";
+            subtitle: "Off: the drag speed from Dragging";
+            Toggle { accessible-label: "Own drag speed"; checked <=> Bridge.device-custom-drag-speed; }
+        }
+        if Bridge.devices.length > 0 && Bridge.drag-style == 1 && Bridge.device-custom-drag-speed: Row {
+            title: "Drag speed on this touchpad";
+            TickSlider { label: "Drag speed on this touchpad"; low: "Slow"; high: "Fast"; value <=> Bridge.device-drag-speed; }
+        }
+        if Bridge.devices.length > 0 && Bridge.drag-style == 1: Row {
+            title: "Own drag acceleration";
+            subtitle: "Off: the drag acceleration from Dragging";
+            Toggle { accessible-label: "Own drag acceleration"; checked <=> Bridge.device-custom-drag-acceleration; }
+        }
+        if Bridge.devices.length > 0 && Bridge.drag-style == 1 && Bridge.device-custom-drag-acceleration: Row {
+            title: "Drag acceleration on this touchpad";
+            TickSlider { label: "Drag acceleration on this touchpad"; low: "Linear"; high: "Strong"; value <=> Bridge.device-drag-acceleration; }
         }
 
         Heading { text: "APP RULES"; }
@@ -82,8 +140,14 @@ export component GeneralPane inherits ScrollView {
             }
             Row {
                 title: "Record a gesture";
-                subtitle: "Saves a .mprec file for bug reports";
-                Button { text: "Record"; clicked => { Bridge.record(true); } }
+                subtitle: Bridge.recording
+                    ? "Recording " + Bridge.recording-device + ". Do the gesture, then stop (at most 5 minutes)"
+                    : "Saves a .mprec file of raw input from the touchpad picked at the top, for bug reports";
+                Button {
+                    text: Bridge.recording ? "Stop and save" : "Record";
+                    enabled: Bridge.loaded;
+                    clicked => { Bridge.record(!Bridge.recording); }
+                }
             }
         }
     }

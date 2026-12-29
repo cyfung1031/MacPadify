@@ -68,7 +68,9 @@ fn normalize_with(s: &mut Settings, pinch_ready: bool) -> Vec<Warning> {
     // arrives from IPC JSON and must not survive a save.
     s.version = CURRENT_VERSION;
     clamp_ranges(s);
-    normalize_text(s);
+    if normalize_text(s) {
+        w.push(Warning::new("general.pause_hotkey", "warn-hotkey-invalid"));
+    }
 
     // Rule 1: three-finger drag owns three-finger motion.
     if s.dragging.style == DragStyle::ThreeFinger {
@@ -250,6 +252,7 @@ fn clamp_ranges(s: &mut Settings) {
     for dev in s.devices.values_mut() {
         optional_unit(&mut dev.tracking_speed);
         optional_unit(&mut dev.dragging_cursor_speed);
+        optional_unit(&mut dev.dragging_cursor_acceleration);
     }
 
     // Fine tuning (§8). The ranges are the implementation's safety bounds; the spec lists the
@@ -309,17 +312,21 @@ fn bindings_mut(b: &mut Bindings) -> [(&'static str, &mut Action); 24] {
 }
 
 /// Text fields: language, the pause hotkey, key-chord bindings, and per-app rules. Problems are
-/// logged and reset.
-fn normalize_text(s: &mut Settings) {
+/// logged and reset. Returns whether the pause hotkey was reset because it cannot be one.
+fn normalize_text(s: &mut Settings) -> bool {
+    let mut hotkey_reset = false;
     let g = &mut s.general;
     g.language = normalize_language(&g.language);
     if let Some(chord) = g.pause_hotkey.take() {
         let text = chord.0.trim();
         if !text.is_empty() && !text.eq_ignore_ascii_case("none") {
             let chord = KeyChord(text.to_owned());
-            match chord.parse() {
+            match chord.parse_hotkey() {
                 Ok(_) => g.pause_hotkey = Some(chord),
-                Err(e) => log::warn!("settings: pause hotkey {text:?} reset: {e}"),
+                Err(e) => {
+                    log::warn!("settings: pause hotkey {text:?} reset: {e}");
+                    hotkey_reset = true;
+                }
             }
         }
     }
@@ -364,6 +371,7 @@ fn normalize_text(s: &mut Settings) {
         });
         true
     });
+    hotkey_reset
 }
 
 /// `"system"`, or a basic BCP-47 tag such as `en-US`, `zh-Hant-TW` or `ja`. Anything else
@@ -832,12 +840,15 @@ mod tests {
                 enabled: true,
                 tracking_speed: Some(f32::NAN),
                 dragging_cursor_speed: Some(3.0),
+                dragging_cursor_acceleration: Some(-1.0),
+                three_finger_drag: true,
             },
         );
         normalize(&mut s);
         let dev = &s.devices[&key];
         assert_eq!(dev.tracking_speed, None, "NaN is no override");
         assert_eq!(dev.dragging_cursor_speed, Some(1.0));
+        assert_eq!(dev.dragging_cursor_acceleration, Some(0.0));
     }
 
     #[test]
@@ -851,6 +862,8 @@ mod tests {
                 enabled: false,
                 tracking_speed: Some(0.25),
                 dragging_cursor_speed: None,
+                dragging_cursor_acceleration: Some(0.5),
+                three_finger_drag: false,
             },
         );
         let before = s.clone();
@@ -942,13 +955,36 @@ mod tests {
         }
     }
 
+    /// MP-23: chords that parse but cannot be a hotkey are refused with a note on their row.
+    #[test]
+    fn a_pause_hotkey_needs_exactly_one_ordinary_key() {
+        for bad in ["Ctrl+Alt", "Win", "A+B", "Ctrl+A+B"] {
+            let mut s = Settings::default();
+            s.general.pause_hotkey = Some(KeyChord::new(bad));
+            assert_eq!(
+                warns(&mut s),
+                vec![(
+                    "general.pause_hotkey".to_string(),
+                    "warn-hotkey-invalid".to_string()
+                )],
+                "{bad}"
+            );
+            assert_eq!(s.general.pause_hotkey, None, "{bad}");
+        }
+        for good in ["F9", "Ctrl+Alt+P", "Win+Shift+F1"] {
+            let mut s = Settings::default();
+            s.general.pause_hotkey = Some(KeyChord::new(good));
+            assert!(warns(&mut s).is_empty(), "{good}");
+        }
+    }
+
     #[test]
     fn pause_hotkey_that_does_not_parse_is_reset() {
         let mut s = Settings::default();
         s.general.pause_hotkey = Some(KeyChord::new("Ctrl+Hyper+P"));
         let w = normalize(&mut s);
         assert_eq!(s.general.pause_hotkey, None);
-        assert!(w.is_empty(), "logged, not shown: the UI has no row for it");
+        assert_eq!(w[0].message_id, "warn-hotkey-invalid", "shown on its row");
         s.general.pause_hotkey = Some(KeyChord::new("Ctrl+"));
         normalize(&mut s);
         assert_eq!(s.general.pause_hotkey, None);

@@ -1,7 +1,9 @@
 //! Size-capped file log (ARCHITECTURE.md §7): `logs/<name>.log`, rotated to `<name>.1.log` at
 //! 1 MiB, so logs never exceed 2 MiB per process kind. Unbuffered writes: the last line before
 //! a crash is on disk. Level: `MACPADIFY_LOG` (error|warn|info|debug|trace), default info.
-//! Debug builds also print to stderr. TODO \[P2\]: apply `general.log_level` via `log::set_max_level`.
+//! Debug builds also print to stderr. Once settings are loaded, the agent applies
+//! `general.log_level` (`mp_agent::level_filter`) unless `MACPADIFY_LOG` is set. Release builds
+//! keep at most debug lines (`release_max_level_debug`).
 
 use std::fs::{File, OpenOptions};
 use std::io::Write;

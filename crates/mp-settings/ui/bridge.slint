@@ -6,6 +6,7 @@ export struct BindingRow {
     key: string,          // Bindings field name, e.g. "mission_control"
     title: string,
     action: int,          // index into Bridge.action-options
+    note: string,         // row subtitle, e.g. that the gesture comes in a later version
 }
 
 export struct LiveContact {
@@ -45,8 +46,27 @@ export global Bridge {
     in property <bool> paused;
     in property <bool> elevated;
     in property <string> status-text;
+    // A note about the settings file as a whole, shown above every pane until it is resolved.
+    in property <string> banner;
+    // The settings file exists but could not be used: nothing can be edited, only retried or reset.
+    in property <bool> held;
+    // An entry at sign-in that is not MacPadify's but has its name; empty when there is none.
+    in property <string> startup-conflict;
+    // What the button does with it; empty when it cannot be approved.
+    in property <string> startup-conflict-action;
+    // "Work with administrator apps" was switched and the agent has not answered yet.
+    in property <bool> admin-pending;
     in property <[string]> devices;
     in-out property <int> device-index;
+    // Settings of the touchpad picked in `device-index` (SETTINGS_SPEC.md §7). Rust writes them
+    // when the pick or the settings change and reads them back on `edited`.
+    in-out property <string> device-name;
+    in-out property <bool> device-enabled: true;
+    in-out property <bool> device-three-finger-drag: true;
+    in-out property <bool> device-custom-drag-speed;
+    in-out property <float> device-drag-speed: 0.5;
+    in-out property <bool> device-custom-drag-acceleration;
+    in-out property <float> device-drag-acceleration: 0.5;
 
     // ── capabilities (CAP rows) ──
     in property <bool> cap-haptics;
@@ -80,6 +100,9 @@ export global Bridge {
     // ── point & click ──
     in-out property <float> tracking-speed;
     in-out property <int> pointer-engine;
+    /// Whether the MacPadify pointer engine works (`ENGINE_POINTER_READY`); until then the
+    /// choice is shown but cannot be changed.
+    in property <bool> pointer-engine-ready;
     in-out property <float> acceleration;
     in-out property <int> click-pressure;
     in-out property <bool> force-click-haptics;
@@ -92,6 +115,15 @@ export global Bridge {
     // ── scroll & zoom ──
     in-out property <bool> natural-scrolling;
     in-out property <int> scroll-engine;
+    /// Whether the MacPadify scroll engine works (`ENGINE_SCROLL_READY`).
+    in property <bool> scroll-engine-ready;
+    /// Whether the engine recognizes pinches (`ENGINE_PINCH_READY`).
+    in property <bool> pinch-ready;
+    /// Whether the engine recognizes rotation (`ENGINE_ROTATE_READY`).
+    in property <bool> rotate-ready;
+    /// Whether the engine recognizes thumb pinches (`ENGINE_THUMB_PINCH_READY`): Launchpad and
+    /// Show Desktop.
+    in property <bool> thumb-pinch-ready;
     in-out property <float> scroll-speed;
     in-out property <int> momentum;
     in-out property <bool> zoom-in-out;
@@ -117,6 +149,8 @@ export global Bridge {
     in-out property <float> drag-cursor-acceleration;
     in-out property <float> drag-start-distance-mm;
     in-out property <bool> drag-continue-with-two;
+    in-out property <bool> drag-continue-with-one;
+    in-out property <bool> drag-move-cursor-only;
     in-out property <float> drag-max-jump-mm;
     in-out property <int> drag-smoothing-frames;
 
@@ -148,6 +182,10 @@ export global Bridge {
 
     // ── callbacks into Rust ──
     callback edited();                          // any settings property changed
+    callback set-admin-mode(bool);              // restarts the agent; not part of an edit
+    callback approve-startup-change();
+    callback retry-settings();
+    callback reset-settings();
     callback set-binding(string, int);          // key, action index
     callback set-device(int);
     callback open-sandbox(bool);
@@ -155,4 +193,8 @@ export global Bridge {
     callback start-agent();
     callback open-logs();
     callback record(bool);
+    /// A recording is in progress (from the agent's status).
+    in property <bool> recording;
+    /// The touchpad being recorded, which may not be the one picked now.
+    in property <string> recording-device;
 }

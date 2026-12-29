@@ -3,13 +3,20 @@
 
 #![warn(missing_docs)]
 
+use std::collections::BTreeMap;
+
 use crossbeam_channel::Sender;
 use mp_config::{KeyChord, SystemPlan, SystemTouchpadKey};
 use mp_core::{DeviceId, DeviceInfo, OutputCommand, RawReport};
 
+pub mod hid;
+pub mod hotkey_slot;
+pub mod inject;
 pub mod ipc;
 pub mod mock;
 pub mod perf;
+pub mod probe;
+pub mod startup;
 // The one module allowed `unsafe` (workspace lint `unsafe_code = "deny"`, ARCHITECTURE §1).
 #[cfg(windows)]
 #[allow(unsafe_code)]
@@ -35,6 +42,13 @@ pub enum Error {
     #[error("user cancelled the elevation prompt")]
     /// The user dismissed the UAC prompt.
     ElevationCancelled,
+    #[error("another program already uses this hotkey")]
+    /// The hotkey belongs to another program. Trying again does not help until it lets go.
+    HotkeyTaken,
+    /// An entry that starts something else at sign-in has the name MacPadify's would have. It is
+    /// left alone until the user decides ([`startup::Ownership`]).
+    #[error("something else uses MacPadify's name at sign-in ({0})")]
+    AutostartConflict(Box<startup::Conflict>),
 }
 
 /// Result of a platform operation.
@@ -53,11 +67,59 @@ pub fn now() -> mp_core::Micros {
 }
 
 /// Release every mouse button MacPadify is holding, using only atomics and `SendInput`
-/// (no locks, no allocation). Called from the panic hook and on session end, where the output
-/// thread may be gone; a crash must never leave the user with a stuck button.
+/// (no locks, no allocation). Only for a process that is about to exit: the output thread presses
+/// nothing after it. A panic the engine thread recovers from releases through the output thread
+/// instead, in order with everything else. A crash must never leave the user with a stuck button.
 pub fn emergency_release() {
     #[cfg(windows)]
     windows::sendinput::emergency_release();
+}
+
+/// Start a new agent after `--apply-elevation` changed the autostart mode. `elevated` starts
+/// it through the elevated logon task (no UAC prompt); otherwise it starts through the shell,
+/// so it runs unelevated even when the caller is elevated. Only Windows starts anything.
+pub fn launch_agent(elevated: bool) -> Result<()> {
+    #[cfg(windows)]
+    return windows::autostart::launch_agent(elevated);
+    #[cfg(not(windows))]
+    {
+        log::info!("launch_agent(elevated: {elevated}) does nothing on this platform");
+        Ok(())
+    }
+}
+
+/// Lets any process take the foreground once: called just before asking the settings window
+/// to show itself, or starting one. Windows lets a background process (the settings window)
+/// bring itself to the front only when the process the user is working with (the agent, after
+/// a tray click, or a second launch of the exe) hands its right over. Best effort.
+pub fn allow_foreground_handoff() {
+    #[cfg(windows)]
+    windows::foreground::allow_any();
+}
+
+/// Opens `dir` in the file manager (Explorer), creating it first so a fresh data folder works.
+/// Elsewhere (the mock platform's development loop) it only logs.
+pub fn open_folder(dir: &std::path::Path) -> Result<()> {
+    std::fs::create_dir_all(dir).map_err(|e| Error::Os {
+        api: "create folder",
+        detail: format!("{}: {e}", dir.display()),
+    })?;
+    #[cfg(windows)]
+    {
+        std::process::Command::new("explorer.exe")
+            .arg(dir)
+            .spawn()
+            .map(drop)
+            .map_err(|e| Error::Os {
+                api: "explorer.exe",
+                detail: e.to_string(),
+            })
+    }
+    #[cfg(not(windows))]
+    {
+        log::info!("open folder {}", dir.display());
+        Ok(())
+    }
 }
 
 // ───────────────────────────── input ─────────────────────────────
@@ -73,6 +135,9 @@ pub enum InputEvent {
     DeviceAdded(DeviceInfo),
     /// A touchpad went away.
     DeviceRemoved(DeviceId),
+    /// Whether a connected device that may be a touchpad cannot be read. It is tried again; when
+    /// it turns out to be a touchpad, a `DeviceAdded` comes first.
+    DeviceUnavailable(bool),
 }
 
 /// Stops the source when dropped.
@@ -137,17 +202,40 @@ pub struct SystemCapabilities {
     pub live_apply: bool,
 }
 
+/// Where a touchpad setting is read and written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum TouchpadBackend {
+    /// `SystemParametersInfoW` (Windows 11 24H2 and later): applies at once.
+    Live,
+    /// The PrecisionTouchPad registry values.
+    Registry,
+}
+
+/// The current state of one touchpad setting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Reading {
+    /// Where the value was read, and where it has to be written and restored.
+    pub backend: TouchpadBackend,
+    /// `None` when the registry has no value. A live setting always has one.
+    pub value: Option<u32>,
+}
+
 /// The Windows touchpad settings (SPI and the PrecisionTouchPad registry values).
 pub trait SystemTouchpad: Send {
     /// What the system supports.
     fn capabilities(&self) -> Result<SystemCapabilities>;
-    /// The current value of `key`, or `None` when it is not set.
-    fn read(&self, key: SystemTouchpadKey) -> Result<Option<u32>>;
-    /// Apply every key in the plan. Returns keys that need sign-out to take effect.
-    fn apply(&mut self, plan: &SystemPlan) -> Result<Vec<SystemTouchpadKey>>;
-    /// Delete the value of each key, returning it to "not set". Used for keys that had no value
-    /// before MacPadify first wrote them, by restore and by `apply_plan` when a key leaves the
-    /// plan. It must not write a default instead.
+    /// The current value of each key, all read from one snapshot, and where each value lives.
+    fn read(&self, keys: &[SystemTouchpadKey]) -> Result<BTreeMap<SystemTouchpadKey, Reading>>;
+    /// Writes every key of `plan` to `backend`, and nowhere else. Fails, with nothing written
+    /// there, when `backend` is unavailable, or a live value is outside its documented range. Returns
+    /// keys that need sign-out to take effect.
+    fn apply(
+        &mut self,
+        backend: TouchpadBackend,
+        plan: &SystemPlan,
+    ) -> Result<Vec<SystemTouchpadKey>>;
+    /// Delete the registry value of each key, returning it to "not set". Used for keys that had
+    /// no value before MacPadify first wrote them. It must not write a default instead.
     fn remove(&mut self, keys: &[SystemTouchpadKey]) -> Result<()>;
 }
 
@@ -169,8 +257,10 @@ pub trait Autostart: Send {
     /// An entry that launches a different executable path reports `Off`, so the agent
     /// re-registers it with the current path (a portable exe that was moved keeps working).
     fn mode(&self) -> Result<AutostartMode>;
-    /// Installs `mode` and removes the other mechanisms.
-    fn set_mode(&mut self, mode: AutostartMode) -> Result<()>;
+    /// Makes `mode` the only entry and verifies it; changes nothing when it already is, and no
+    /// entry that is not this installation's by `ownership`. An error means an entry may be left
+    /// behind.
+    fn set_mode(&mut self, mode: AutostartMode, ownership: &startup::Ownership) -> Result<()>;
 }
 
 /// Administrator rights, for working with elevated apps.
@@ -215,12 +305,24 @@ pub enum TrayCommand {
     EndSession,
 }
 
+/// What the notification-area icon shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TrayState {
+    /// Gestures run.
+    #[default]
+    Active,
+    /// Paused for now; the menu and the hotkey resume.
+    Paused,
+    /// Switched off in the settings: only the settings window switches it on again.
+    Off,
+}
+
 /// The notification-area icon.
 pub trait Tray: Send {
     /// Shows or hides the icon.
     fn show(&mut self, visible: bool) -> Result<()>;
-    /// Shows the paused or running state.
-    fn set_paused(&mut self, paused: bool) -> Result<()>;
+    /// Shows whether gestures run.
+    fn set_state(&mut self, state: TrayState) -> Result<()>;
     /// Sets the hover text.
     fn set_tooltip(&mut self, text: &str) -> Result<()>;
 }

@@ -21,11 +21,27 @@ MACPADIFY_CONFIG_DIR=/tmp/tf cargo run -p macpadify -- --mock                # a
 MACPADIFY_CONFIG_DIR=/tmp/tf cargo run -p macpadify -- --mock --background   # agent only
 cargo run -p macpadify -- --settings                           # a second window against it
 cargo run -p macpadify -- --mock --script my.mprec --loop      # replay a recording as input
-cargo run -p mp-replay -- run my.mprec [--settings s.toml]     # print events and commands
+cargo run -p mp-replay -- run my.mprec [--settings s.toml]     # what the agent would do
+cargo run -p mp-replay -- run my.mprec --mode raw --dpi 144 --app code.exe   # other assumptions
+cargo run -p mp-replay -- record my.mprec --note "3-finger drag" --seconds 20   # Windows only
 ```
 
-No recordings are committed yet: `fixtures/` gets them in P2, once `macpadify-replay record`
-works on Windows (§3). Until then `--mock` without `--script` runs a pad that never touches.
+A mock run keeps its saved Windows originals in `mock/` inside the data folder, so it cannot touch the
+real ones. It still shares `settings.toml`; use `MACPADIFY_CONFIG_DIR` to keep that apart too.
+
+`run` reads the settings like the agent (migrated and normalized, never rewritten; a file the agent
+would refuse is an error) and applies the settings of the recorded touchpad. `--mode agent` (default)
+prints nothing for a touchpad or a MacPadify that is switched off; `--mode raw` ignores that. DPI
+(96) and the foreground app (unknown) are not in a recording: the first line of the output lists what
+was assumed. Wrong options exit with 2 before any file is opened or created.
+
+Recordings come from two places, both writing raw reports of one Precision Touchpad: the settings
+window (General → Diagnostics → **Record a gesture**, the touchpad picked at the top, at most 5
+minutes, saved to `recordings/recording-<UTC time>.mprec` in the data folder) and
+`macpadify-replay record` (the first touchpad). Both say so when a recording is incomplete.
+Reports are recorded before pause and per-device filtering, so a replay sees what the pad sent.
+No recordings are committed yet: `fixtures/` gets them once they are recorded on hardware (§3).
+Until then `--mock` without `--script` runs a pad that never touches.
 
 Lifecycle checks that run on macOS with the mock (no Windows needed):
 - a second `macpadify --mock --background` exits 0 while the first keeps running;
@@ -40,7 +56,15 @@ Lifecycle checks that run on macOS with the mock (no Windows needed):
 {"device":1,"t":1203,"scan_time":12,"contact_count":2,"contacts":[{"id":0,"x":412,"y":233,"tip":true,"confidence":true,"width":null,"height":null},…],"button":false}
 ...
 ```
-Raw (pre-assembler) reports are stored so the assembler is covered by replay too.
+Raw (pre-assembler) reports are stored so the assembler is covered by replay too. A line is at most
+64 KiB, line ending included. The writer refuses a header (its note) that would be longer, before it
+creates the file.
+
+## 2a. Windows code without Windows
+
+The decisions behind the Win32 calls are in portable modules of `mp-platform` that every platform
+tests: `inject` (held buttons, owed releases), `probe` (device queries), `startup` (whose autostart entries),
+`hotkey_slot` (replacing the hotkey) and `hid`. `windows/` turns them into system calls.
 
 ## 3. Golden tests
 

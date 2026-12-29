@@ -3,7 +3,8 @@
 //! Content problems never fail startup (ARCHITECTURE.md §7, docs/SETTINGS_SPEC.md §10):
 //! - missing file: defaults, written out;
 //! - not-UTF-8 or invalid TOML or invalid values: the file is moved to `settings.toml.bad`
-//!   (never over an earlier backup), defaults are used, a warning is shown;
+//!   (never over an earlier backup), defaults are written, a warning is shown. When either step
+//!   fails, nothing is lost and defaults only stand in ([`LoadHealth::Damaged`]);
 //! - unreadable (I/O error): the file is left alone, defaults are used, a warning is shown;
 //! - newer `version`: the file is left byte-for-byte, defaults are used, saving is refused so
 //!   the newer file is never overwritten;
@@ -60,6 +61,8 @@ const WARN_RESET: &str = "warn-settings-reset";
 const WARN_UNWRITABLE: &str = "warn-settings-unwritable";
 const WARN_UNREADABLE: &str = "warn-settings-unreadable";
 const WARN_NEWER: &str = "warn-settings-newer";
+const WARN_DAMAGED: &str = "warn-settings-damaged";
+const WARN_MOVED: &str = "warn-settings-moved";
 
 /// Numbered backups tried after `settings.toml.bad` (`.bad.1` … `.bad.MAX_BACKUPS`).
 const MAX_BACKUPS: u32 = 99;
@@ -79,6 +82,61 @@ type Migrator = fn(&mut Table) -> Result<bool, MigrateError>;
 /// Loads, normalizes and saves `settings.toml`, recovering from damaged files.
 pub struct SettingsStore {
     path: PathBuf,
+}
+
+/// Whether the user's own settings are in effect. The agent changes nothing outside its process
+/// (Windows touchpad settings, autostart) on settings that are only a guess.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LoadHealth {
+    /// Read from the file, or first-run defaults, or defaults after a corrupt file was moved
+    /// aside (`settings.toml` then holds them).
+    #[default]
+    Good,
+    /// A settings file exists but cannot be read; defaults stand in for it.
+    Unreadable,
+    /// A settings file from a newer MacPadify exists; defaults stand in for it.
+    Newer,
+    /// The settings file was damaged and could not be replaced: it is still in place, or it was
+    /// moved aside and no new one could be written. Defaults stand in for it.
+    Damaged,
+}
+
+impl LoadHealth {
+    /// The settings in memory are the user's (or a fresh start), not a stand-in.
+    pub fn intent_known(self) -> bool {
+        self == LoadHealth::Good
+    }
+}
+
+/// The result of [`SettingsStore::load_checked`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Loaded {
+    /// The settings to run on.
+    pub settings: Settings,
+    /// Notes for the settings window.
+    pub warnings: Vec<Warning>,
+    /// Whether `settings` are the user's own.
+    pub health: LoadHealth,
+}
+
+/// Reads `path` for a tool: migrated and normalized like the agent does, but strictly read-only
+/// (nothing is rewritten, moved or cleaned up). Unlike [`SettingsStore::load`], a missing,
+/// damaged or newer file is an error, so a tool never runs on defaults by accident.
+pub fn read_settings(path: &Path) -> Result<(Settings, Vec<Warning>), String> {
+    let fail = |why: String| Err(format!("{}: {why}", path.display()));
+    match SettingsStore::new(path.to_owned()).read_disk(migrate::migrate) {
+        Disk::Valid { settings, .. } => {
+            let mut settings = *settings;
+            let warnings = normalize(&mut settings);
+            Ok((settings, warnings))
+        }
+        Disk::Missing => fail("no such file".into()),
+        Disk::Unreadable(e) => fail(e.to_string()),
+        Disk::Newer(found) => fail(format!(
+            "settings version {found} is newer than this build reads ({CURRENT_VERSION})"
+        )),
+        Disk::Corrupt(reason) => fail(reason),
+    }
 }
 
 /// What the file on disk currently holds.
@@ -122,20 +180,59 @@ impl SettingsStore {
         self.load_with(migrate::migrate)
     }
 
+    /// [`SettingsStore::load`], also saying whether the settings are the user's own.
+    pub fn load_checked(&self) -> Loaded {
+        self.load_full(migrate::migrate)
+    }
+
+    /// The user chose to start over: moves the existing file aside (never deletes it) and writes
+    /// defaults. This is the only way a newer or unreadable file is replaced.
+    pub fn reset(&self) -> Result<Settings, StoreError> {
+        if self.path.exists() {
+            let kept = self.back_up().map_err(|e| self.io_error(e))?;
+            log::warn!(
+                "settings reset by the user; the old file is {}",
+                kept.display()
+            );
+        }
+        let s = Settings::default();
+        self.write(&s, None)?;
+        Ok(s)
+    }
+
     /// [`SettingsStore::load`] with an injected migration, so tests can exercise a rewrite.
     fn load_with(&self, migrate: Migrator) -> (Settings, Vec<Warning>) {
+        let loaded = self.load_full(migrate);
+        (loaded.settings, loaded.warnings)
+    }
+
+    fn load_full(&self, migrate: Migrator) -> Loaded {
         // A crash during an earlier save can strand its temp file; clear those out here.
         remove_stale_temp_files(&self.path, SystemTime::now());
         let mut warnings = Vec::new();
+        let mut health = LoadHealth::Good;
         let settings = match self.read_disk(migrate) {
             Disk::Missing => {
                 let s = Settings::default();
-                self.write_or_warn(&s, None, &mut warnings);
+                match self.write(&s, None) {
+                    Ok(()) => {}
+                    // Not a first run: an earlier file was moved aside and never replaced.
+                    Err(e) if self.backup_name(0).exists() => {
+                        log::error!("cannot write settings after a reset: {e}");
+                        warnings.push(warning(WARN_MOVED));
+                        health = LoadHealth::Damaged;
+                    }
+                    Err(e) => {
+                        log::error!("cannot write settings: {e}; using them in memory only");
+                        warnings.push(warning(WARN_UNWRITABLE));
+                    }
+                }
                 s
             }
             Disk::Unreadable(e) => {
                 log::error!("cannot read {} ({e}); using defaults", self.path.display());
                 warnings.push(warning(WARN_UNREADABLE));
+                health = LoadHealth::Unreadable;
                 Settings::default()
             }
             Disk::Newer(found) => {
@@ -144,21 +241,34 @@ impl SettingsStore {
                     self.path.display()
                 );
                 warnings.push(warning(WARN_NEWER));
+                health = LoadHealth::Newer;
                 Settings::default()
             }
             Disk::Corrupt(reason) => {
-                log::warn!("settings file is unreadable ({reason}); backing up and using defaults");
-                warnings.push(warning(WARN_RESET));
-                match self.back_up() {
+                log::warn!("settings file is damaged ({reason}); backing up and using defaults");
+                let s = Settings::default();
+                // The file is reset only once both steps worked.
+                let note = match self.back_up() {
                     Ok(bad) => {
-                        log::warn!("corrupt settings moved to {}", bad.display());
-                        self.write_or_warn(&Settings::default(), None, &mut warnings);
+                        log::warn!("damaged settings moved to {}", bad.display());
+                        match self.write(&s, None) {
+                            Ok(()) => WARN_RESET,
+                            Err(e) => {
+                                log::error!("cannot write settings after the reset: {e}");
+                                WARN_MOVED
+                            }
+                        }
                     }
-                    Err(e) => log::error!(
-                        "cannot back up corrupt settings ({e}); keeping the file, using defaults"
-                    ),
+                    Err(e) => {
+                        log::error!("cannot back up damaged settings ({e}); keeping the file");
+                        WARN_DAMAGED
+                    }
+                };
+                warnings.push(warning(note));
+                if note != WARN_RESET {
+                    health = LoadHealth::Damaged;
                 }
-                Settings::default()
+                s
             }
             Disk::Valid {
                 settings,
@@ -188,7 +298,11 @@ impl SettingsStore {
             }
         };
         // Defaults are already normal; the valid branch normalized above.
-        (settings, warnings)
+        Loaded {
+            settings,
+            warnings,
+            health,
+        }
     }
 
     /// Writes `s` to disk, keeping unknown keys from the existing file. Clamps and resolves
@@ -286,6 +400,10 @@ impl SettingsStore {
             }
         }
         let text = toml::to_string_pretty(&table)?;
+        // Moving a slider and back leaves the file as it was: no temp file, fsync and rename.
+        if fs::read(&self.path).is_ok_and(|now| now == text.as_bytes()) {
+            return Ok(());
+        }
         atomic_write(&self.path, text.as_bytes()).map_err(|e| self.io_error(e))
     }
 
@@ -308,14 +426,8 @@ impl SettingsStore {
     /// free-name check and the rename are separate steps, so two concurrent writers could pick
     /// the same name; that case is out of scope rather than guarded.
     fn back_up(&self) -> io::Result<PathBuf> {
-        let name = self.path.file_name().map_or_else(
-            || "settings.toml".into(),
-            |n| n.to_string_lossy().into_owned(),
-        );
-        let dir = self.path.parent().unwrap_or_else(|| Path::new("."));
-        let target = std::iter::once(format!("{name}.bad"))
-            .chain((1..=MAX_BACKUPS).map(|n| format!("{name}.bad.{n}")))
-            .map(|file| dir.join(file))
+        let target = (0..=MAX_BACKUPS)
+            .map(|n| self.backup_name(n))
             .find(|candidate| !candidate.exists())
             .ok_or_else(|| {
                 io::Error::new(
@@ -325,6 +437,16 @@ impl SettingsStore {
             })?;
         fs::rename(&self.path, &target)?;
         Ok(target)
+    }
+
+    /// `settings.toml.bad` for 0, else `settings.toml.bad.<n>`.
+    fn backup_name(&self, n: u32) -> PathBuf {
+        let mut name = self.path.clone().into_os_string();
+        name.push(".bad");
+        if n > 0 {
+            name.push(format!(".{n}"));
+        }
+        name.into()
     }
 
     fn io_error(&self, source: io::Error) -> StoreError {
@@ -518,6 +640,70 @@ mod tests {
         let (second, w) = store.load();
         assert_eq!(first, second);
         assert!(w.is_empty());
+        cleanup(dir);
+    }
+
+    /// MP-10: a newer or unreadable file is not a first run, and nothing touches it until the
+    /// user resets, which keeps the old bytes.
+    #[test]
+    fn load_health_separates_first_run_from_unknown_intent() {
+        let (dir, store) = fixture("health");
+        assert_eq!(store.load_checked().health, LoadHealth::Good, "first run");
+
+        let newer = "version = 99\n[general]\nenabled = false\n";
+        write_raw(&store, newer);
+        let loaded = store.load_checked();
+        assert_eq!(loaded.health, LoadHealth::Newer);
+        assert!(!loaded.health.intent_known());
+        assert_eq!(fs::read_to_string(store.path()).unwrap(), newer);
+
+        store.reset().unwrap();
+        assert_eq!(fs::read_to_string(bad_path(&store)).unwrap(), newer);
+        assert_eq!(store.load_checked().health, LoadHealth::Good);
+
+        // A directory in the file's place is a portable read error.
+        fs::remove_file(store.path()).unwrap();
+        fs::create_dir(store.path()).unwrap();
+        assert_eq!(store.load_checked().health, LoadHealth::Unreadable);
+        cleanup(dir);
+    }
+
+    /// MP-24: the tool reader normalizes like the agent and never writes.
+    #[test]
+    fn read_settings_normalizes_and_leaves_the_file_alone() {
+        let (dir, store) = fixture("readonly");
+        assert!(read_settings(store.path()).is_err(), "missing is an error");
+        assert!(!store.path().exists());
+
+        let text =
+            "[dragging]\nstyle = \"three_finger\"\n[gestures]\nmission_control = \"three\"\n";
+        write_raw(&store, text);
+        let (s, w) = read_settings(store.path()).unwrap();
+        assert_eq!(s.gestures.mission_control, FingerChoice::Four);
+        assert_eq!(w.len(), 1);
+        assert_eq!(fs::read_to_string(store.path()).unwrap(), text);
+
+        write_raw(&store, "version = 99\n");
+        assert!(read_settings(store.path()).unwrap_err().contains("99"));
+        write_raw(&store, "broken = [");
+        assert!(read_settings(store.path()).is_err());
+        assert!(!bad_path(&store).exists(), "nothing is moved aside");
+        cleanup(dir);
+    }
+
+    #[test]
+    fn saving_unchanged_settings_does_not_rewrite_the_file() {
+        let (dir, store) = fixture("unchanged");
+        let (s, _) = store.load();
+        let old = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        fs::File::options()
+            .write(true)
+            .open(store.path())
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        store.save(&s).unwrap();
+        assert_eq!(fs::metadata(store.path()).unwrap().modified().unwrap(), old);
         cleanup(dir);
     }
 
@@ -727,9 +913,10 @@ mod tests {
         for n in 1..100 {
             fs::create_dir_all(dir.join(format!("settings.toml.bad.{n}"))).unwrap();
         }
-        let (s, w) = store.load();
-        assert_eq!(s, Settings::default());
-        assert!(has(&w, WARN_RESET));
+        let loaded = store.load_checked();
+        assert_eq!(loaded.settings, Settings::default());
+        assert_eq!(loaded.health, LoadHealth::Damaged);
+        assert!(!has(&loaded.warnings, WARN_RESET), "nothing was reset");
         assert_eq!(
             fs::read_to_string(store.path()).unwrap(),
             "broken = = ",
@@ -753,9 +940,22 @@ mod tests {
             )
             .unwrap();
         }
-        let (s, w) = store.load();
-        assert_eq!(s, Settings::default());
-        assert!(has(&w, WARN_RESET));
+        // MP-10: the file was not reset, so nobody is told that it was, and the defaults count
+        // as a stand-in.
+        for _ in 0..2 {
+            let loaded = store.load_checked();
+            assert_eq!(loaded.settings, Settings::default());
+            assert_eq!(loaded.health, LoadHealth::Damaged);
+            assert!(!loaded.health.intent_known());
+            assert!(has(&loaded.warnings, WARN_DAMAGED) && !has(&loaded.warnings, WARN_RESET));
+        }
+        for n in 1..=MAX_BACKUPS {
+            assert_eq!(
+                fs::read_to_string(store.backup_name(n)).unwrap(),
+                format!("backup {n}")
+            );
+        }
+        assert!(store.reset().is_err(), "starting over needs a backup too");
         assert_eq!(
             fs::read_to_string(store.path().with_file_name("settings.toml.bad.99")).unwrap(),
             "backup 99",
@@ -766,6 +966,44 @@ mod tests {
             "fresh = = bad",
             "with no free name the corrupt file stays where it is"
         );
+
+        // The user frees one name: the next try backs up, resets and says so.
+        fs::remove_file(store.backup_name(7)).unwrap();
+        let loaded = store.load_checked();
+        assert_eq!(loaded.health, LoadHealth::Good);
+        assert!(has(&loaded.warnings, WARN_RESET));
+        assert_eq!(
+            fs::read_to_string(store.backup_name(7)).unwrap(),
+            "fresh = = bad"
+        );
+        assert!(store.load_checked().warnings.is_empty());
+        cleanup(dir);
+    }
+
+    /// MP-10: the damaged file is moved aside, but no new one can be written. That is neither a
+    /// reset nor, on the next start, a first run.
+    #[test]
+    fn a_reset_that_could_not_be_written_is_not_a_first_run() {
+        let (dir, _) = fixture("movedonly");
+        // Room for `.bad` within the 255 characters of a file name, but not for a temp file's
+        // suffix: the backup works and every write fails, on every platform and for every user.
+        let store = SettingsStore::new(dir.join("s".repeat(248)));
+        write_raw(&store, "broken = = ");
+        for start in 0..2 {
+            let loaded = store.load_checked();
+            assert_eq!(loaded.health, LoadHealth::Damaged, "start {start}");
+            assert!(has(&loaded.warnings, WARN_MOVED), "{:?}", loaded.warnings);
+            assert_eq!(loaded.warnings.len(), 1);
+        }
+        assert_eq!(
+            fs::read_to_string(store.backup_name(0)).unwrap(),
+            "broken = = "
+        );
+        // Without a backup it is a first run in a folder that cannot be written.
+        fs::remove_file(store.backup_name(0)).unwrap();
+        let loaded = store.load_checked();
+        assert_eq!(loaded.health, LoadHealth::Good);
+        assert!(has(&loaded.warnings, WARN_UNWRITABLE));
         cleanup(dir);
     }
 
@@ -1096,6 +1334,8 @@ mod tests {
                 enabled: false,
                 tracking_speed: Some(0.9),
                 dragging_cursor_speed: None,
+                dragging_cursor_acceleration: Some(0.25),
+                three_finger_drag: false,
             },
         );
         let mut rule = AppRule {

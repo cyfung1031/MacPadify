@@ -26,7 +26,7 @@ use mp_agent::AgentOptions;
 use mp_config::Paths;
 use mp_platform::mock::MockOptions;
 
-use cli::{Command, Mode};
+use cli::{Command, Mode, Run};
 
 /// Crash restarts before giving up (a crash loop must not spin forever).
 const MAX_RESTARTS: u32 = 3;
@@ -64,7 +64,7 @@ fn main() {
         "agent"
     };
     logging::init(paths.as_ref().map(|p| p.logs()), log_name);
-    install_panic_hook(run.mode, run.restarts);
+    install_panic_hook(&run);
 
     let Some(paths) = paths else {
         notify::fatal(
@@ -73,6 +73,14 @@ fn main() {
             dialog,
         );
         std::process::exit(1);
+    };
+    let done = |result: Result<(), String>| match result {
+        Ok(()) => 0,
+        Err(message) => {
+            log::error!("{message}");
+            notify::fatal(Some(paths.logs()), &message, dialog);
+            1
+        }
     };
     let code = match run.mode {
         Mode::Agent => mp_agent::run(
@@ -85,21 +93,24 @@ fn main() {
                 open_settings: run.open_settings,
                 wait_for_previous: run.restarts > 0,
             },
-            paths,
+            paths.clone(),
         ),
         Mode::Settings => mp_settings::run(),
-        Mode::RestoreWindows => mp_agent::restore_windows(&paths),
-        Mode::Uninstall => mp_agent::uninstall(&paths),
-        Mode::ApplyElevation(on) => mp_agent::apply_elevation(on),
+        Mode::RestoreWindows => done(mp_agent::restore_windows(&paths)),
+        Mode::Uninstall => done(mp_agent::uninstall(&paths)),
+        Mode::ApplyElevation(on) => done(mp_agent::apply_elevation(on, &paths)),
     };
     log::logger().flush();
     std::process::exit(code);
 }
 
-/// Every panic is logged with a backtrace. In the agent, held mouse buttons are released at
-/// once. A panic on the engine thread is recovered there (ARCHITECTURE.md §8); on any other
-/// agent thread the process is no longer trustworthy, so it restarts itself (bounded) and exits.
-fn install_panic_hook(mode: Mode, restarts: u32) {
+/// Every panic is logged with a backtrace. A panic on the engine thread is recovered there, and
+/// held buttons are released through the output thread, in order with everything else
+/// (ARCHITECTURE.md §8). On any other agent thread the process is no longer trustworthy: held
+/// mouse buttons are released here, and it restarts itself (bounded, in the same mode) and exits.
+fn install_panic_hook(run: &Run) {
+    let mode = run.mode;
+    let restart = (run.restarts < MAX_RESTARTS).then(|| cli::restart_args(run));
     std::panic::set_hook(Box::new(move |info| {
         let thread = std::thread::current()
             .name()
@@ -113,17 +124,12 @@ fn install_panic_hook(mode: Mode, restarts: u32) {
         if mode != Mode::Agent {
             return;
         }
-        mp_platform::emergency_release();
         if thread == "engine" {
             return;
         }
-        if restarts < MAX_RESTARTS {
-            if let Ok(exe) = std::env::current_exe() {
-                let _ = std::process::Command::new(exe)
-                    .arg("--background")
-                    .arg(format!("--restarts={}", restarts + 1))
-                    .spawn();
-            }
+        mp_platform::emergency_release();
+        if let (Some(args), Ok(exe)) = (&restart, std::env::current_exe()) {
+            let _ = std::process::Command::new(exe).args(args).spawn();
         }
         std::process::exit(70);
     }));

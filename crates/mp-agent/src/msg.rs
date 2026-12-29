@@ -8,6 +8,8 @@ use mp_core::{DeviceInfo, Frame};
 use mp_ipc::{AgentToUi, GestureLogEntry, UiToAgent};
 use mp_platform::TrayCommand;
 
+use crate::ipc_server::Closer;
+
 pub type ClientId = u64;
 
 /// Everything the main thread reacts to.
@@ -17,6 +19,8 @@ pub enum AgentMsg {
     ClientConnected {
         client: ClientId,
         tx: Sender<AgentToUi>,
+        /// Cuts the connection when the client has to be evicted.
+        closer: Closer,
     },
     ClientGone {
         client: ClientId,
@@ -26,7 +30,11 @@ pub enum AgentMsg {
         msg: UiToAgent,
     },
     Tray(TrayCommand),
+    /// The touchpads connected now. Several changes may arrive as one, so what happened to a
+    /// recording in between is told by the recording itself (`Recorder::is_lost`).
     Devices(Vec<DeviceInfo>),
+    /// Whether a possible touchpad is connected but cannot be read (it is retried).
+    DeviceUnavailable(bool),
     Frame(Frame),
     Gesture(GestureLogEntry),
     EnginePanicked(String),
@@ -44,5 +52,7 @@ pub enum EngineCtl {
     },
     TeeFrames(bool),
     TeeGestures(bool),
+    /// Start (`Some`) or stop (`None`) handing raw reports to a recording.
+    Record(Option<crate::recorder::RecordTap>),
     Shutdown,
 }

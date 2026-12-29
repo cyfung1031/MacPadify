@@ -109,10 +109,9 @@ mod tests {
     /// the host clock can lag it) is handled at the engine clock, so event times never go back.
     #[test]
     fn events_are_stamped_no_earlier_than_any_earlier_input() {
-        let mut e = Engine::new(EngineConfig::compile(
-            &Settings::default(),
-            &DeviceInfo::mock(),
-        ));
+        let mut settings = Settings::default();
+        settings.bindings.tap_three = mp_config::Action::system(mp_config::SystemAction::Copy);
+        let mut e = Engine::new(EngineConfig::compile(&settings, &DeviceInfo::mock()));
         let mut out = Vec::new();
         let late = Micros::from_ms(10_000);
         e.on_tick(late, &mut out);

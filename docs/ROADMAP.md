@@ -21,8 +21,10 @@ protocol, Slint shell with all tabs and rows bound, mock platform, docs.
 - Synthetic tests from `testkit`.
 
 ## P2 — Windows input/output (needs Windows)
-Status: the agent threads are wired and `macpadify-replay run`/`info` work. The Win32 pieces below
-are still `todo!("[P2]")` (`grep -rn 'todo!("\[P2\]' crates`).
+Status: implemented, awaiting the manual checks below. The agent threads are wired, the Win32
+pieces below are written (no `todo!("[P2]")` remains) and their portable parts are unit-tested.
+Recording works from the settings window (General → Diagnostics → Record a gesture) and from
+`macpadify-replay record`; the fixture list still needs recording on hardware.
 - `rawinput.rs`, `sendinput.rs` (incl. `emergency_release`), `instance.rs`, `tray.rs` (incl.
   session/power/end-session events), `perf.rs`, agent threads wired; log level from settings.
 - `macpadify-replay record` working; record the fixture list in `TESTING.md`.
@@ -33,8 +35,8 @@ are still `todo!("[P2]")` (`grep -rn 'todo!("\[P2\]' crates`).
 
 ## P3 — Settings UI end-to-end
 Status: the view model, every row, offline-safe edits, the one-window rule and the live
-visualizer work against the mock platform. `pipe.rs` (the Windows transport) is still
-`todo!("[P3]")`.
+visualizer work against the mock platform. `pipe.rs` (the Windows transport) is implemented
+(overlapped, per-user SDDL, server-owner check); the manual checks remain.
 - `pipe.rs` (named pipe + SDDL), vm, every row live; Try-it sandbox; live visualizer;
   `Activate` brings the window to the front.
 - Manual: every row changes behaviour without restart; warnings shown on conflicts.
@@ -43,6 +45,8 @@ visualizer work against the mock platform. `pipe.rs` (the Windows transport) is 
   "Frozen window": the reply is expected to be delivered in the modal loop).
 
 ## P4 — System integration
+Status: implemented, awaiting the manual checks below. The logon task is created with
+`schtasks` and task XML, and read through `ITaskService`.
 - `system_touchpad.rs` (SPI + registry), originals restore, autostart (self-healing path),
   elevation task, `--apply-elevation`.
 - Manual: Windows gestures switch off/on with MacPadify enabled/disabled; works with an
@@ -52,7 +56,16 @@ visualizer work against the mock platform. `pipe.rs` (the Windows transport) is 
 Status: `Scroll`, `Pinch`, `Rotate`, `ThumbPinch`, `Pointer` and `Click` exist as inert
 `stub_recognizer!`s that propose nothing; the tracker already classifies pinch thumbs.
 - `Scroll` (macpadify engine + momentum), `Pinch`, `Rotate`, `ThumbPinch`, `Pointer`,
-  `hook.rs` suppressor, bottom-left secondary click, app rules, per-device overrides.
+  bottom-left secondary click (the `hook.rs` suppressor already swallows touchpad motion and
+  wheel), the app rules editor, per-device tracking speed (per-device name, on/off,
+  three-finger drag on/off and drag speed/acceleration are done).
+- Exit item: when `Click`, `Rotate` or `ThumbPinch` work, set `ENGINE_CLICK_READY`,
+  `ENGINE_ROTATE_READY` or `ENGINE_THUMB_PINCH_READY` (`mp-config::system_plan`). Until then
+  the settings window marks their rows "later version" (SETTINGS_SPEC §9), and
+  `secondary_click = bottom_left` keeps Windows' two-finger tap right-click on.
+- Exit item: when `Pointer` / `Scroll` work, set `ENGINE_POINTER_READY` / `ENGINE_SCROLL_READY`
+  (`mp-config::system_plan`); until then choosing the MacPadify engines changes nothing and
+  the settings window shows them as unavailable.
 - Exit item: when `Pinch` and the mapper emit zoom, set `ENGINE_PINCH_READY` to `true`
   (`mp-config::system_plan`). Then re-check the zoom gate, the `warn-zoom-macpadify-pinch`
   advisory and its text (`en-US.ftl`, `vm.rs`), SETTINGS_SPEC §3 and §9 rule 4, and the two
@@ -61,7 +74,7 @@ Status: `Scroll`, `Pinch`, `Rotate`, `ThumbPinch`, `Pointer` and `Click` exist a
 
 ## P6 — Polish
 - Gesture previews, i18n (5 languages), exe icon + version info, code signing, Windows CI
-  (x64 + ARM64 release builds, size budget gate, clean-VM run, 24 h soak test; TESTING.md §6).
+  (x64 + ARM64 release builds: the manual `Pre-release` workflow builds both, size budget gate, clean-VM run, 24 h soak test; TESTING.md §6).
 - Distribution is the portable `macpadify.exe` (zip with an optional `MacPadifyData` folder).
   An installed edition (uiAccess, Program Files) is optional (open question 6).
 

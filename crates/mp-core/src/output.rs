@@ -60,14 +60,19 @@ pub enum OutputCommand {
     /// Key sequence sent atomically in one `SendInput` call.
     Keys(Vec<KeyStroke>),
     /// Start a program.
-    Launch {
-        /// Executable path.
-        path: String,
-        /// Command-line arguments.
-        args: Vec<String>,
-    },
+    Launch(Box<LaunchCommand>),
     /// Release every button/modifier the sink currently holds (stuck-button guard).
     ReleaseAll,
+}
+
+/// The program an [`OutputCommand::Launch`] starts. Boxed there: it is rare, and every slot of the
+/// output queue is as large as the largest command.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LaunchCommand {
+    /// Executable path.
+    pub path: String,
+    /// Command-line arguments.
+    pub args: Vec<String>,
 }
 
 /// Most commands one engine event can map to. The worst case is a drag Begin that switches
@@ -79,3 +84,6 @@ pub const MAX_COMMANDS_PER_EVENT: usize = 8;
 /// The commands for one engine event, held inline so the per-frame path never allocates.
 /// Sent as one unit to the output thread.
 pub type CommandBatch = ArrayVec<OutputCommand, MAX_COMMANDS_PER_EVENT>;
+
+// A batch is moved for every report and stored for every slot of the output queue.
+const _: () = assert!(std::mem::size_of::<OutputCommand>() <= 24);

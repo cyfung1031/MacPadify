@@ -142,6 +142,7 @@ fn gen_context(rng: &mut Rng) -> MapContext<'static> {
         foreground_process: rng.pick(&[None, Some("chrome.exe"), Some("notepad.exe")]),
         dpi: rng.pick(&[96.0, 144.0, 0.0, -1.0, f32::NAN, f32::INFINITY, 1.0e-30]),
         sandbox: rng.chance(10),
+        device: None,
     }
 }
 
@@ -378,7 +379,7 @@ fn track_button(label: &str, held: &mut [bool; BUTTONS], cmd: &OutputCommand) ->
         OutputCommand::Move { .. }
         | OutputCommand::Wheel { .. }
         | OutputCommand::Keys(_)
-        | OutputCommand::Launch { .. } => false,
+        | OutputCommand::Launch(_) => false,
     }
 }
 

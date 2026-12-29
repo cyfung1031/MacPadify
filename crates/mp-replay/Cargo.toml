@@ -20,3 +20,5 @@ mp-core.workspace = true
 mp-config.workspace = true
 mp-engine.workspace = true
 mp-actions.workspace = true
+mp-platform.workspace = true
+crossbeam-channel.workspace = true
