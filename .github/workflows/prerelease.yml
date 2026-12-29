@@ -85,9 +85,17 @@ jobs:
         if: matrix.arch != 'arm64'
         run: cargo test --workspace --locked --target ${{ matrix.target }}
 
-      # .cargo/config.toml enables +crt-static, so the exe needs no Visual C++ Redistributable.
+      # .cargo/config.toml enables +crt-static for all three targets, so no exe needs the Visual
+      # C++ Redistributable.
       - name: Build release executable
         run: cargo build --release --locked -p macpadify --target ${{ matrix.target }}
+
+      # Every package is checked, not only the one CI builds: the flag is set per target.
+      - name: Check that no C runtime DLL is needed
+        shell: pwsh
+        env:
+          TARGET: ${{ matrix.target }}
+        run: .github/scripts/check-imports.ps1 "target/$env:TARGET/release/macpadify.exe"
 
       - name: Package
         shell: pwsh
@@ -101,7 +109,9 @@ jobs:
           New-Item -ItemType Directory -Force -Path $dist | Out-Null
           Copy-Item "target/$env:TARGET/release/macpadify.exe" $dist
           Copy-Item LICENSE $dist
-          Compress-Archive -Path "$dist/*" -DestinationPath "$name.zip" -Force
+          # Deflate, so Explorer opens it; 7-Zip searches longer for matches than Compress-Archive.
+          7z a -tzip -mm=Deflate -mx=9 -mfb=258 -mpass=15 "$name.zip" "$dist/*"
+          if ($LASTEXITCODE -ne 0) { throw "7z failed" }
           $hash = (Get-FileHash "$name.zip" -Algorithm SHA256).Hash.ToLower()
           "$hash  $name.zip" | Out-File -Encoding ascii "$name.zip.sha256"
           "- ``$name.zip`` SHA-256 ``$hash``" | Out-File -Append $env:GITHUB_STEP_SUMMARY

@@ -63,8 +63,13 @@ fn info_and_run_on_a_synthetic_recording() {
     let path = write_recording(&dir.0);
     let path_str = path.to_str().expect("utf-8 temp path");
 
+    let settings = dir.0.join("settings.toml");
+    let text = "[bindings.tap_three]\ntype = \"system\"\nname = \"copy\"\n";
+    std::fs::write(&settings, text).expect("settings");
+    let settings_str = settings.to_str().expect("utf-8 temp path");
+
     let info = cli(&["info", path_str]);
-    let run = cli(&["run", path_str]);
+    let run = cli(&["run", path_str, "--settings", settings_str]);
 
     assert!(info.status.success(), "info failed: {info:?}");
     let info_out = stdout(&info);
@@ -79,6 +84,44 @@ fn info_and_run_on_a_synthetic_recording() {
         .collect();
     assert_eq!(taps.len(), 2, "{run_out}");
     assert!(taps[1].contains("215.0 ms"), "{run_out}");
+    assert!(run_out.starts_with("# mode agent, 96 DPI"), "{run_out}");
+    let after = std::fs::read_to_string(&settings).expect("settings");
+    assert_eq!(after, text, "the settings file is only read");
+
+    // Switched off: the agent does nothing, the raw view still shows the taps.
+    std::fs::write(&settings, format!("[general]\nenabled = false\n{text}")).expect("settings");
+    let off = stdout(&cli(&["run", path_str, "--settings", settings_str]));
+    assert!(
+        off.contains("switched off") && !off.contains("Tap {"),
+        "{off}"
+    );
+    let raw = cli(&["run", path_str, "--settings", settings_str, "--mode", "raw"]);
+    assert_eq!(stdout(&raw).matches("Tap { fingers: 3 }").count(), 2);
+
+    // A settings file the agent would refuse is an error, not a run on defaults.
+    std::fs::write(&settings, "version = 99\n").expect("settings");
+    let newer = cli(&["run", path_str, "--settings", settings_str]);
+    assert_eq!(newer.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&newer.stderr).contains("newer"));
+}
+
+/// MP-29: usage errors exit with 2 before any file is opened or created.
+#[test]
+fn usage_errors_are_reported_and_create_nothing() {
+    let dir = TempDir::new("macpadify-replay-usage");
+    let out = dir.0.join("out.mprec");
+    let out_str = out.to_str().expect("utf-8 temp path");
+    for args in [
+        &["run", out_str, "--settings"][..],
+        &["record", out_str, "--seconds"],
+        &["record", out_str, "--seconds", "5", "--seconds", "6"],
+        &["record", out_str, "--sceonds", "5"],
+    ] {
+        let got = cli(args);
+        assert_eq!(got.status.code(), Some(2), "{args:?}");
+        assert!(String::from_utf8_lossy(&got.stderr).contains("usage:"));
+        assert!(!out.exists());
+    }
 }
 
 #[test]

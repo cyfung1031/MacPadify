@@ -34,15 +34,15 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIcon, CreatePopupMenu, DefWindowProcW, DestroyIcon, DestroyMenu,
     GetCursorPos, PostMessageW, PostQuitMessage, RegisterWindowMessageW, SetForegroundWindow,
-    TrackPopupMenu, HICON, MF_CHECKED, MF_SEPARATOR, MF_STRING, TPM_NONOTIFY, TPM_RETURNCMD,
-    TPM_RIGHTBUTTON, WM_APP, WM_CONTEXTMENU, WM_DESTROY, WM_ENDSESSION, WM_HOTKEY, WM_NULL,
-    WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_USER, WM_WTSSESSION_CHANGE,
+    TrackPopupMenu, HICON, MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING, TPM_NONOTIFY,
+    TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP, WM_CONTEXTMENU, WM_DESTROY, WM_ENDSESSION, WM_HOTKEY,
+    WM_NULL, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_USER, WM_WTSSESSION_CHANGE,
 };
 
-use super::hotkeys::{self, PAUSE_HOTKEY_ID, TRAY_WINDOW, WM_APP_HOTKEY};
+use super::hotkeys::{self, PAUSE_HOTKEY_IDS, TRAY_WINDOW, WM_APP_HOTKEY};
 use super::token::os_error;
 use super::window_thread::{create_window, pump, WindowThread};
-use crate::{Error, Result, Tray, TrayCommand};
+use crate::{Error, Result, Tray, TrayCommand, TrayState};
 
 /// Callback message of the notification icon.
 const WM_APP_TRAY: u32 = WM_APP + 1;
@@ -77,7 +77,9 @@ pub fn command_for(msg: u32, wparam: usize, lparam: isize) -> Option<TrayCommand
             NIN_SELECT | NIN_KEYSELECT => Some(TrayCommand::OpenSettings),
             _ => None,
         },
-        WM_HOTKEY if wparam == PAUSE_HOTKEY_ID as usize => Some(TrayCommand::TogglePaused),
+        WM_HOTKEY if PAUSE_HOTKEY_IDS.iter().any(|id| wparam == *id as usize) => {
+            Some(TrayCommand::TogglePaused)
+        }
         WM_WTSSESSION_CHANGE => match wparam {
             WTS_SESSION_LOCK | WTS_CONSOLE_DISCONNECT | WTS_REMOTE_DISCONNECT => {
                 Some(TrayCommand::SessionLocked)
@@ -100,7 +102,7 @@ pub fn command_for(msg: u32, wparam: usize, lparam: isize) -> Option<TrayCommand
 struct IconState {
     hwnd: isize,
     visible: bool,
-    paused: bool,
+    state: TrayState,
     tip: String,
     /// Running and paused icons (HICON as addresses, so the state is `Send`).
     icons: [isize; 2],
@@ -123,7 +125,7 @@ impl IconState {
             uID: ICON_ID,
             uFlags: flags,
             uCallbackMessage: WM_APP_TRAY,
-            hIcon: HICON(self.icons[usize::from(self.paused)] as *mut c_void),
+            hIcon: HICON(self.icons[usize::from(self.state != TrayState::Active)] as *mut c_void),
             ..Default::default()
         };
         data.Anonymous.uVersion = NOTIFYICON_VERSION_4;
@@ -211,21 +213,22 @@ fn make_icon(rgb: [u8; 3]) -> Result<isize> {
 }
 
 fn show_menu(hwnd: HWND, ctx: &Ctx) {
-    let paused = ctx
+    let state = ctx
         .shared
         .icon
         .lock()
         .unwrap_or_else(|p| p.into_inner())
-        .paused;
+        .state;
     // SAFETY: a new menu, destroyed below; our own window owns the popup.
     unsafe {
         let Ok(menu) = CreatePopupMenu() else {
             return;
         };
-        let pause_flags = if paused {
-            MF_STRING | MF_CHECKED
-        } else {
-            MF_STRING
+        let pause_flags = match state {
+            TrayState::Active => MF_STRING,
+            TrayState::Paused => MF_STRING | MF_CHECKED,
+            // Off in the settings: there is nothing to pause or resume.
+            TrayState::Off => MF_STRING | MF_GRAYED,
         };
         let _ = AppendMenuW(menu, MF_STRING, CMD_OPEN, w!("Open Settings"));
         let _ = AppendMenuW(menu, pause_flags, CMD_PAUSE, w!("Pause gestures"));
@@ -302,7 +305,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             LRESULT(0)
         }
         WM_DESTROY => {
-            TRAY_WINDOW.store(0, Ordering::SeqCst);
+            hotkeys::window_destroyed();
             // SAFETY: our own window, on its thread.
             unsafe {
                 let _ = WTSUnRegisterSessionNotification(hwnd);
@@ -341,7 +344,7 @@ impl NotifyIconTray {
             icon: Mutex::new(IconState {
                 hwnd: 0,
                 visible: false,
-                paused: false,
+                state: TrayState::Active,
                 tip: "MacPadify".into(),
                 icons,
             }),
@@ -426,9 +429,9 @@ impl Tray for NotifyIconTray {
         result
     }
 
-    fn set_paused(&mut self, paused: bool) -> Result<()> {
+    fn set_state(&mut self, state: TrayState) -> Result<()> {
         let mut icon = self.icon();
-        icon.paused = paused;
+        icon.state = state;
         if icon.visible {
             icon.notify(NIM_MODIFY);
         }
@@ -469,10 +472,12 @@ mod tests {
             Some(TrayCommand::OpenSettings)
         );
         assert_eq!(command_for(WM_APP_TRAY, 0, WM_CONTEXTMENU as isize), None);
-        assert_eq!(
-            command_for(WM_HOTKEY, PAUSE_HOTKEY_ID as usize, 0),
-            Some(TrayCommand::TogglePaused)
-        );
+        for id in PAUSE_HOTKEY_IDS {
+            assert_eq!(
+                command_for(WM_HOTKEY, id as usize, 0),
+                Some(TrayCommand::TogglePaused)
+            );
+        }
         assert_eq!(
             command_for(WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK, 0),
             Some(TrayCommand::SessionLocked)
@@ -506,7 +511,7 @@ mod tests {
         let (tx, _rx) = crossbeam_channel::unbounded();
         let mut tray = NotifyIconTray::new(tx).unwrap();
         assert_ne!(TRAY_WINDOW.load(Ordering::SeqCst), 0);
-        tray.set_paused(true).unwrap();
+        tray.set_state(TrayState::Paused).unwrap();
         tray.set_tooltip("MacPadify (paused)").unwrap();
         tray.show(false).unwrap();
         drop(tray);

@@ -39,6 +39,31 @@ component Header inherits HorizontalBox {
     }
 }
 
+// The settings file could not be used, or could not be saved: stays until it is resolved.
+component Banner inherits Rectangle {
+    background: #c7770022;
+    HorizontalBox {
+        Text {
+            text: "ⓘ " + Bridge.banner;
+            accessible-label: Bridge.banner;
+            accessible-live-region: assertive;
+            horizontal-stretch: 1;
+            vertical-alignment: center;
+            wrap: word-wrap;
+        }
+        if Bridge.held: Button {
+            text: "Try again";
+            accessible-description: "Read the settings file again";
+            clicked => { Bridge.retry-settings(); }
+        }
+        if Bridge.held: Button {
+            text: "Start over";
+            accessible-description: "Use default settings and keep the old file as a backup";
+            clicked => { Bridge.reset-settings(); }
+        }
+    }
+}
+
 component StatusBar inherits HorizontalBox {
     Text {
         text: !Bridge.connected ? "MacPadify isn't running" : Bridge.status-text;
@@ -107,6 +132,7 @@ export component AppWindow inherits Window {
 
     VerticalLayout {
         Header { }
+        if Bridge.banner != "": Banner { }
         HorizontalLayout {
             TabWidget {
                 horizontal-stretch: 1;

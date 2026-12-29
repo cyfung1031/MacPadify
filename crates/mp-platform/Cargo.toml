@@ -43,6 +43,9 @@ features = [
     "Win32_System_LibraryLoader",           # GetModuleHandleW
     "Win32_System_Com",                     # Task Scheduler
     "Win32_System_TaskScheduler",           # elevated logon task
+    "Win32_System_Variant",                 # ITaskService::Connect (autostart.rs)
+    "Win32_System_Ole",                     # ITaskService::Connect (autostart.rs)
+    "Win32_System_SystemInformation",       # GetSystemDirectoryW (autostart.rs)
     "Win32_System_Performance",             # QueryPerformanceCounter timestamps
     "Win32_Security",                       # token elevation, pipe ACL
     "Win32_Security_Authorization",         # pipe security descriptor from SDDL (pipe.rs)

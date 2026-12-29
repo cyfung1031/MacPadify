@@ -68,7 +68,7 @@ const BUSY_WAIT: Duration = Duration::from_secs(2);
 const ADMINISTRATORS: &str = "S-1-5-32-544";
 
 /// The named-pipe path for this user and session.
-pub fn endpoint_name() -> String {
+pub fn base_endpoint() -> String {
     let sid = user_sid().unwrap_or_else(|e| {
         log::warn!("user SID unavailable ({e}); using a shared pipe name");
         "unknown"
@@ -506,7 +506,7 @@ mod tests {
             sddl("S-1-5-21-9"),
             "D:P(A;;GA;;;S-1-5-21-9)(A;;GA;;;SY)S:(ML;;NW;;;ME)"
         );
-        assert!(endpoint_name().starts_with(r"\\.\pipe\MacPadify-S-1-"));
+        assert!(base_endpoint().starts_with(r"\\.\pipe\MacPadify-S-1-"));
     }
 
     #[test]

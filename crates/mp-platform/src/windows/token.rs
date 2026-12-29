@@ -6,11 +6,12 @@
 use std::ffi::c_void;
 use std::sync::OnceLock;
 
-use windows::core::PWSTR;
+use windows::core::{HSTRING, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, LocalFree, HANDLE, HLOCAL};
 use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows::Win32::Security::{
-    GetTokenInformation, TokenElevation, TokenUser, TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER,
+    GetTokenInformation, LookupAccountNameW, TokenElevation, TokenUser, PSID, SID_NAME_USE,
+    TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER,
 };
 use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows::Win32::System::Threading::{GetCurrentProcess, GetCurrentProcessId, OpenProcessToken};
@@ -78,10 +79,58 @@ fn query_user_sid() -> Result<String> {
     // SAFETY: on success the buffer starts with a TOKEN_USER whose SID points into `buf`,
     // which lives until the end of this function.
     let user = unsafe { &*buf.as_ptr().cast::<TOKEN_USER>() };
+    // SAFETY: the SID is valid (see above).
+    unsafe { sid_text(user.User.Sid) }
+}
+
+/// The SID of the account `name` (`user` or `DOMAIN\user`) as a string.
+pub fn account_sid(name: &str) -> Result<String> {
+    let name = HSTRING::from(name);
+    let (mut sid_len, mut domain_len) = (0u32, 0u32);
+    let mut kind = SID_NAME_USE::default();
+    // SAFETY: a size query: no buffers, the lengths receive the sizes. It fails with
+    // ERROR_INSUFFICIENT_BUFFER by design; for an unknown name the lengths stay 0.
+    let _ = unsafe {
+        LookupAccountNameW(
+            None,
+            &name,
+            None,
+            &mut sid_len,
+            None,
+            &mut domain_len,
+            &mut kind,
+        )
+    };
+    // u32 elements keep the buffer aligned for the SID.
+    let mut sid = vec![0u32; (sid_len as usize).div_ceil(4).max(1)];
+    let mut domain = vec![0u16; (domain_len as usize).max(1)];
+    let psid = PSID(sid.as_mut_ptr().cast::<c_void>());
+    // SAFETY: both buffers hold at least as many bytes and UTF-16 units as their lengths say.
+    unsafe {
+        LookupAccountNameW(
+            None,
+            &name,
+            Some(psid),
+            &mut sid_len,
+            Some(PWSTR(domain.as_mut_ptr())),
+            &mut domain_len,
+            &mut kind,
+        )
+    }
+    .map_err(|e| os_error("LookupAccountNameW", &e))?;
+    // SAFETY: on success `sid` holds a valid SID and lives until the end of this function.
+    unsafe { sid_text(psid) }
+}
+
+/// `sid` as a string (`S-1-5-21-…`).
+///
+/// # Safety
+/// `sid` points to a valid SID.
+unsafe fn sid_text(sid: PSID) -> Result<String> {
     let mut text = PWSTR::null();
     // SAFETY: the SID is valid (see above); `text` receives a LocalAlloc'd string that is
     // freed below after it is copied.
-    unsafe { ConvertSidToStringSidW(user.User.Sid, &mut text) }
+    unsafe { ConvertSidToStringSidW(sid, &mut text) }
         .map_err(|e| os_error("ConvertSidToStringSidW", &e))?;
     // SAFETY: `text` is a NUL-terminated UTF-16 string from ConvertSidToStringSidW.
     let sid = unsafe { text.to_string() };

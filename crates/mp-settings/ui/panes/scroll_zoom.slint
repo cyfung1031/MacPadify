@@ -67,13 +67,15 @@ export component ScrollZoomPane inherits ScrollView {
             }
             Row {
                 title: "Pinch threshold";
+                subtitle: Bridge.pinch-ready ? "" : "Comes in a later version: Windows recognizes the pinch for now";
                 key: "advanced.pinch_min_scale";
-                TickSlider { label: "Pinch threshold"; low: "Sensitive"; high: "Firm"; minimum: 0.02; maximum: 1; value <=> Bridge.pinch-min-scale; }
+                TickSlider { ready: Bridge.pinch-ready; label: "Pinch threshold"; low: "Sensitive"; high: "Firm"; minimum: 0.02; maximum: 1; value <=> Bridge.pinch-min-scale; }
             }
             Row {
                 title: "Rotate threshold (°)";
+                subtitle: Bridge.rotate-ready ? "" : "Comes in a later version: MacPadify does not recognize this gesture yet";
                 key: "advanced.rotate_min_deg";
-                TickSlider { label: "Rotate threshold (°)"; low: "5°"; high: "90°"; minimum: 5; maximum: 90; value <=> Bridge.rotate-min-deg; }
+                TickSlider { ready: Bridge.rotate-ready; label: "Rotate threshold (°)"; low: "5°"; high: "90°"; minimum: 5; maximum: 90; value <=> Bridge.rotate-min-deg; }
             }
             Row {
                 title: "Double-tap window (ms)";
