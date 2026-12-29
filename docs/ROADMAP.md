@@ -61,8 +61,12 @@ Status: implemented and covered by unit, pipeline and fuzz tests; not run on a t
   are judgements from the references, named constants to calibrate later.
 
 ## P6 — Polish
-- Gesture previews, i18n (5 languages), exe icon + version info, code signing, Windows CI
-  (x64 + ARM64 release builds: the manual `Pre-release` workflow builds both, size budget gate, clean-VM run, 24 h soak test; TESTING.md §6).
+Status: implemented. Open: a certificate for signing, and the checks that need a touchpad or days of time.
+- Gesture previews (still when Windows' animations are off), illustrated dragging styles, five languages,
+  exe icon and version info.
+- Windows CI: size budget, imports, icon, version and manifest are checked, and the release executable runs
+  (`.github/scripts/smoke.ps1`, TESTING.md §6). The manual `Soak test` workflow does it for up to 5 hours.
+- Code signing: the release workflows sign when the repository has a certificate (WINDOWS_INTEGRATION.md §8).
 - Distribution is the portable `macpadify.exe` (zip with an optional `MacPadifyData` folder).
   An installed edition (uiAccess, Program Files) is optional (open question 6).
 

@@ -300,8 +300,15 @@ window minimised, and behind another app, brings it to the front.
     workflows check the imports of each executable they build (`.github/scripts/check-imports.ps1`);
   - targets `x86_64-pc-windows-msvc`, `aarch64-pc-windows-msvc` and `i686-pc-windows-msvc`. Many
     touchpad laptops are ARM64, and the software renderer avoids their weak OpenGL drivers;
-  - icon and version info need `rc.exe` and are added on Windows CI [P6].
-- SmartScreen: an unsigned download warns on first run; Authenticode signing is P6.
+  - the icon (`assets/macpadify.ico`) and version info: `build.rs` writes them into a `.res` file itself
+    (`crates/macpadify/resources.rs`) and hands it to the linker.
+- Language: `GetUserDefaultUILanguage` → `LCIDToLocaleName`. Animations:
+  `SPI_GETCLIENTAREAANIMATION`, read when the settings window opens (`windows/shell.rs`).
+- SmartScreen: an unsigned download warns on first run. The release workflows sign the exe
+  (`.github/scripts/sign.ps1`, `signtool`, SHA-256 with a timestamp) when the repository has the secrets
+  `WINDOWS_CERTIFICATE` (a `.pfx` file, base64) and `WINDOWS_CERTIFICATE_PASSWORD`; without them the exe
+  stays unsigned. Public authorities now keep keys in hardware or a cloud service, which has a signing command of
+  its own: put it in `sign.ps1`.
 
 ## 9. IPC pipe (`windows/pipe.rs`)
 

@@ -79,7 +79,7 @@ a small "Action: Task View ▾" link that opens the action picker (bindings).
 ▸ Fine tuning: swipe distance, direction ratio, edge zone, cooldown, extra gestures
 (4-finger tap, 3-finger click …).
 
-**Dragging**: Dragging style (Off / Three Finger Drag / Double-tap drag / Double-tap with
+**Dragging**: Dragging style, as illustrated cards (Off / Three Finger Drag / Double-tap drag / Double-tap with
 drag lock) shown as 3 illustrated cards, Drag button, Release delay ("Keep holding for …"),
 Drag speed, Drag acceleration, Continue with two fingers, ▸ Fine tuning: start distance,
 max jump, smoothing.
@@ -130,7 +130,8 @@ Previews are data, not videos: `crates/mp-settings/src/previews.rs` holds a `Pre
 (`tap3`, `twofinger-tap`, `scroll-v`, `pinch`, `rotate`, `smart-zoom`, `swipe2-h`, `swipe3-h`,
 `swipe4-h`, `swipe4-up`, `swipe4-down`, `edge-right`, `thumb-pinch-in`, `thumb-spread`,
 `drag3`, `double-tap-drag`). A spec = finger count, thumb, motion (dx/dy/spread/rotate in pad
-fractions), taps, pressed, start-at-right-edge, caption. Looping 2.4 s. Respect "reduce motion" (static first frame).
+fractions), taps, pressed, start-at-right-edge, caption. Looping 2.4 s. When Windows' animation effects are off, the preview stands
+still on its first frame.
 
 ## 7. State flow (MVVM)
 
@@ -227,9 +228,16 @@ The UI never computes conflicts itself; it renders `warnings` returned by the ag
   - A row warning and the status line are polite live regions, so a screen reader reads them out
     when they appear.
   - The gesture preview and the live touchpad are images named by their caption.
-- Strings in `crates/mp-settings/i18n/<lang>.ftl` (Fluent) — keys mirror setting keys
-  (`point_click-tap_to_click-title`, `…-subtitle`).
-- Agent errors are shown as sentences (`vm::error_text`), never as a raw `err-…` id. Each id the
-  agent sends has an `en-US.ftl` entry; `{ $detail }` stands for the error's detail, and
-  templates leave out details that are developer text (a panic message). A unit test keeps
-  `vm.rs` and `en-US.ftl` in step.
+- Languages: English, French, Japanese, Simplified and Traditional Chinese. `general.language` picks
+  one; "Same as Windows" follows the language Windows shows itself in, and falls back to English. The
+  window and the tray menu change at once.
+- One catalogue for all text: `crates/mp-i18n/lang/<tag>/LC_MESSAGES/mp-settings.po` (gettext). The
+  English text is the key. Markup uses `@tr("…")`, for which Slint bundles the files; Rust uses
+  `mp_i18n::t` and `tf`, which read the same files. To change a text, change it in the source and in the four
+  files; to add a language, add a file, and the tag in `mp-i18n` (`build.rs` and `Lang`).
+- Tests fail when a text of the sources lacks a translation, when placeholders do not match, and when a
+  file has a text that the others do not have (`mp-i18n/tests/coverage.rs`, `vm.rs`).
+- Agent errors are shown as sentences (`vm::error_text`), never as a raw `err-…` id. Templates leave out
+  details that are developer text (a panic message). What Windows or the file system answered
+  stays English, as do the log, `--help` and command-line errors, so that they can be searched for.
+- The Try it log gets ids from the agent (`swipe:4:up`) and names them in the window's language.

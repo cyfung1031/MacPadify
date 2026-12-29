@@ -162,6 +162,7 @@ macpadify/
 │  │                Autostart, Elevation, ForegroundApp, Tray, SingleInstance), IPC byte
 │  │                transport, perf knobs; `windows` and `mock` implementations
 │  ├─ mp-agent      lib: wires platform + engine + actions + ipc; lifecycle
+│  ├─ mp-i18n       lib: translations (.po files) and the language in use
 │  ├─ mp-settings   lib: Slint UI; talks to the agent over mp-ipc
 │  ├─ macpadify     bin `macpadify.exe`: CLI modes, file logger, panic hook, manifest
 │  └─ mp-replay     bin (dev tool, not shipped): record/replay/inspect frame logs
@@ -176,7 +177,7 @@ mp-agent ──► mp-platform ──► mp-core
    │  └────► mp-actions ───► mp-engine ──► mp-core
    │  └────► mp-ipc ───────► mp-config ──► mp-core
    └──────► mp-config
-mp-settings ─► mp-ipc, mp-config, mp-core, mp-platform (IPC transport only)
+mp-settings ─► mp-ipc, mp-config, mp-core, mp-i18n, mp-platform (IPC transport, language, animations)
 mp-replay ──► mp-engine, mp-actions, mp-config, mp-core
 ```
 
@@ -493,8 +494,8 @@ Windows build measures them.
 
 | Budget | Target | How it is met |
 |---|---|---|
-| Download | one `macpadify.exe`, ≤ 8 MB (≤ 4 MB zipped), x64 and ARM64 | single binary; `opt-level="s"`, fat LTO, `codegen-units=1`, `strip`; Slint with the software renderer only (no OpenGL, Skia or femtovg); one TOML stack; no regex or env_logger |
-| Install | none: no installer, no VC++ redistributable, no .NET/WinUI/WebView runtime | static CRT (`.cargo/config.toml`), manifest embedded by `embed-manifest` (no `rc.exe`) |
+| Download | one `macpadify.exe`, ≤ 20 MB (about 8 MB zipped), x64 and ARM64; CI enforces it for every build. The first target was 8 MB; measured: 17.4 MB. Most of it is Slint's text layout, with the word-break data that Japanese and Chinese need, and its SVG and image code | single binary; `opt-level="s"`, fat LTO, `codegen-units=1`, `strip`; Slint with the software renderer only (no OpenGL, Skia or femtovg); one TOML stack; no regex or env_logger |
+| Install | none: no installer, no VC++ redistributable, no .NET/WinUI/WebView runtime | static CRT (`.cargo/config.toml`), manifest, icon and version info embedded by `build.rs` (no `rc.exe`) |
 | Agent memory | ≤ 10 MB private working set, flat over days | inline contact arrays; reused scratch buffers; bounded channels; size-capped logs; UI-only data lives in the settings process |
 | Settings window | ≤ 40 MB while open, 0 when closed | software renderer (no GPU driver in-process); models updated in place; process exits on close |
 | Idle CPU | 0 wakeups while no finger touches | engine blocks without a deadline; no polling (the keyboard is looked at every 10 ms only during a drag's release delay); 1 ms timers only while a deadline is near or a release delay runs |
@@ -508,7 +509,7 @@ also on timer ticks, and asks for the monitor's DPI only for motion. Its dispatc
 when an app rule exists, and then only at a gesture's `Begin`, for a one-shot gesture, and at
 most every 250 ms during one; `MapContext` borrows the name. The gesture tee (only while the
 Try-it log is open), the output channel, the logger and `SendInput` are not measured; neither are
-latency, channel depth or binary size (review PERF-02).
+latency or channel depth (review PERF-02).
 
 Hot crates (`mp-core`, `mp-engine`, `mp-actions`, Slint's software renderer) are built at
 `opt-level=3` inside the size-optimised profile; the settings window (`mp-settings`, mostly generated

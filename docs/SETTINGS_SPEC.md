@@ -26,7 +26,7 @@ Columns
 | `general.launch_at_login` | bool | `true` | `Autostart`. |
 | `general.work_with_admin_apps` | bool | `false` | Elevated scheduled task (UIPI). Changed only by the restart into the other mode, never by an ordinary edit (`WINDOWS_INTEGRATION.md` §6). |
 | `general.show_tray_icon` | bool | `true` | Hidden ⇒ relaunching the exe opens Settings. |
-| `general.language` | `"system"` or BCP-47 | `"system"` | en-US, fr-FR, ja-JP, zh-CN, zh-TW at launch (reference parity). A value that is not `"system"` or a basic language tag (`en`, `en-US`, `zh-Hant-TW`) resets to `"system"`. |
+| `general.language` | `"system"` or BCP-47 | `"system"` | en-US, fr-FR, ja-JP, zh-CN, zh-TW. A tag is matched by language, and Chinese also by script or region (`zh-HK` → zh-TW); a language MacPadify does not speak shows English, and the value stays. A value that is not `"system"` or a basic language tag (`en`, `en-US`, `zh-Hant-TW`) resets to `"system"`. |
 | `general.manage_windows_gestures` | bool | `true` | Let MacPadify switch off conflicting Windows gestures (§8). |
 | `general.restore_windows_gestures_on_exit` | bool | `true` | Restore originals on quit/disable. |
 | `general.pause_hotkey` | KeyChord or `"none"` | `Ctrl+Alt+Shift+T` | Pauses and resumes for now; `enabled` is not changed. While paused, Windows' settings stay as they are, so MacPadify goes on with what Windows left to it (pointer, scrolling, pinch zoom, the secondary click) and nothing else. Exactly one key besides Ctrl, Alt, Shift and Win. `"none"` (or an empty string) disables it. |

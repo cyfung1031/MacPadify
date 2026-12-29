@@ -24,7 +24,7 @@ Touchpad. Thank you: what you report decides what the first real release can pro
 3. Unzip it into a folder of its own, for example `C:\Tools\MacPadify`. For a fully portable
    test, create an empty `MacPadifyData` folder next to `macpadify.exe`; settings and logs then
    stay in that folder instead of `%APPDATA%\MacPadify`.
-4. The exe is not code-signed: Windows SmartScreen warns on the first start. Choose
+4. Unless the release notes say that the exe is code-signed, Windows SmartScreen warns on the first start. Choose
    **More info**, then **Run anyway**.
 
 ## First run

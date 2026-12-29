@@ -38,10 +38,19 @@ hardware yet. See `docs/ROADMAP.md` for the phases.
   - an editor for actions of your own (a shortcut that can be recorded, a mouse click, or a program, file or
     link), rules per app, and a Try it sheet with a card to drag, text to select and scroll, and a
     picture to zoom.
+- Polish (P6):
+  - the settings window, the tray menu and messages in English, French, Japanese, and Simplified and
+    Traditional Chinese; the language follows Windows or is picked under General;
+  - illustrated cards for the dragging style; previews stand still when Windows' animations are off;
+  - an icon and version information in the exe;
+  - release workflows sign the exe when the repository has a certificate;
+  - CI checks the size of the exe and runs it on Windows; a manual soak test workflow.
 - Three-finger drag: a key press, or pointing with one or two fingers, ends the release delay.
 
 ### Changed
 
+- The Try it log names each gesture once, in words. It listed every step in developer terms.
+- The size budget of the exe is 20 MB. The target of 8 MB was never met (17.4 MB before translations).
 - `dragging.continue_with_one_finger` is on by default, and includes two fingers.
 - A long touch on a touchpad that reports lifts survives report gaps of up to 120 ms.
 - Performance: command batches and event buffers are inline, and a test checks that the

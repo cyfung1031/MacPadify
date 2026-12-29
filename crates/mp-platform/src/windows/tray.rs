@@ -11,8 +11,8 @@
 //! broadcasts (`TaskbarCreated`, power, end of session). It also owns the pause hotkey
 //! (`hotkeys.rs`). Icon operations from the agent thread call `Shell_NotifyIconW` directly
 //! (it is not tied to a thread) under a lock, so they never wait on the tray thread, which may
-//! itself be waiting in `WM_ENDSESSION`. The icons are drawn at start-up; the executable has no
-//! icon resource yet (P6).
+//! itself be waiting in `WM_ENDSESSION`. The icons are drawn at start-up,
+//! because their colour shows the state.
 
 use std::cell::{OnceCell, RefCell};
 use std::ffi::c_void;
