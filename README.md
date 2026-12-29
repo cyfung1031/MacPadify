@@ -8,15 +8,14 @@ A ground-up redesign inspired by
 Grennerat (MIT). No code is copied from it; its behaviour is documented in
 `references/threefingerdragonwindows.md`.
 
-**Status: alpha, awaiting hardware verification.** The platform-independent core (ROADMAP P1)
-is implemented and tested: frame assembly, contact tracking, the arbiter, three-finger drag, tap,
-swipe and edge swipe, the action mapper, settings validation and migration, the agent, the IPC
-protocol and the settings window. The Win32 backend (P2–P4) is implemented and compiled for x64
-and ARM64: Raw Input from Precision Touchpads, `SendInput` with an emergency button release, the
-single-instance mutex, the named pipe, the tray, Windows' own touchpad settings with restore,
-autostart and the elevated logon task. It has not yet been checked on real touchpads; the items
-to check are marked **VERIFY** in `docs/WINDOWS_INTEGRATION.md`. The P5 recognizers (scroll,
-pinch, rotate, thumb pinch, pointer, click) are inert stubs, so Windows keeps handling those.
+**Status: alpha.** Every feature of the settings window is implemented (ROADMAP P1–P5): three-finger
+drag, taps, swipes, edge swipe, thumb pinch, rotate, clicks, smart zoom, Look up, drag lock, MacPadify's own
+pointer, scroll and pinch engines (Windows' are the default), actions of your own and rules per app.
+The Win32 backend is implemented and compiled for x64 and ARM64: Raw Input from Precision Touchpads,
+`SendInput` with an emergency button release, the mouse hook, the named pipe, the tray, Windows' own touchpad
+settings with restore, autostart and the elevated logon task. It is tested without hardware (unit, pipeline and
+fuzz tests); what only a real touchpad can confirm is marked **VERIFY** in `docs/WINDOWS_INTEGRATION.md`.
+Polish (P6: translations, exe icon, code signing) is still to come.
 Progress per phase: `docs/ROADMAP.md`.
 
 ## Try a test build
