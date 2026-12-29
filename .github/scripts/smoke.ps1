@@ -42,17 +42,20 @@ function Set-Language([string]$Tag) {
 # Process.MainWindowHandle does not do: the toolkit has an untitled helper window that is found first.
 Add-Type -Namespace Native -Name Window -MemberDefinition @'
 [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-public static extern IntPtr FindWindowW(string cls, string title);
+public static extern IntPtr FindWindowExW(IntPtr parent, IntPtr after, string cls, string title);
 [DllImport("user32.dll")]
 public static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
 [DllImport("user32.dll")]
 public static extern bool PostMessageW(IntPtr window, uint message, IntPtr w, IntPtr l);
 '@
 function Find-Window($Process) {
-    $handle = [Native.Window]::FindWindowW([NullString]::Value, 'MacPadify')
-    $owner = 0
-    $null = [Native.Window]::GetWindowThreadProcessId($handle, [ref]$owner)
-    if ($owner -eq $Process.Id) { $handle } else { [IntPtr]::Zero }
+    $handle = [IntPtr]::Zero
+    do {
+        $handle = [Native.Window]::FindWindowExW([IntPtr]::Zero, $handle, [NullString]::Value, 'MacPadify')
+        [uint32]$owner = 0
+        $null = [Native.Window]::GetWindowThreadProcessId($handle, [ref]$owner)
+    } until ($handle -eq [IntPtr]::Zero -or $owner -eq $Process.Id)
+    $handle
 }
 
 Add-Type -AssemblyName System.Drawing, System.Windows.Forms
