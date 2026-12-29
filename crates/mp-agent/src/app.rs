@@ -847,6 +847,23 @@ impl App {
         } else if enabled == current && enabled == self.settings.general.work_with_admin_apps {
             self.broadcast_settings(None);
             return;
+        } else if !enabled
+            && !self.status.elevated
+            && matches!(
+                self.autostart.mode(),
+                Ok(AutostartMode::Off | AutostartMode::User)
+            )
+        {
+            // The mode was never in effect: no elevated agent and no logon task. Only the setting is
+            // left to change. A helper could be refused (`elevate::check_user`), for ever.
+            let mut s = (*self.settings).clone();
+            s.general.work_with_admin_apps = false;
+            self.settings = Arc::new(s);
+            self.save_due = Some(Instant::now());
+            let _ = self.flush_save();
+            self.apply_side_effects();
+            self.broadcast_settings(None);
+            return;
         } else {
             let mode = if enabled {
                 "--apply-elevation=on"
@@ -2013,6 +2030,45 @@ mod tests {
             m,
             AgentToUi::Error { message_id, .. } if message_id == "err-elevation"
         )));
+    }
+
+    /// Saved "on" without an elevated agent or a logon task: a user who may not elevate their own
+    /// account can still turn it off.
+    #[test]
+    fn an_admin_mode_that_is_not_in_effect_is_turned_off_without_a_prompt() {
+        for (actual, prompts) in [(AutostartMode::User, 0), (AutostartMode::Elevated, 1)] {
+            let mut app = ui_test_app("admin-off-unreal");
+            let mut s = Settings::default();
+            s.general.work_with_admin_apps = true;
+            app.settings = Arc::new(s);
+            let fake = FakeElevation::default();
+            app.elevation = Box::new(fake.clone());
+            app.autostart
+                .set_mode(actual, &Ownership::default())
+                .unwrap();
+            app.apply_side_effects();
+            assert_eq!(app.autostart.mode().unwrap(), actual);
+            let rx = connect(&mut app, 1);
+            hello(&mut app, 1, true);
+            drain(&rx);
+            app.on_msg(AgentMsg::Ui {
+                client: 1,
+                msg: UiToAgent::SetWorkWithAdminApps { enabled: false },
+            });
+            assert_eq!(fake.calls.lock().unwrap().len(), prompts);
+            // With the task still there, the helper has to remove it.
+            let on = prompts == 1;
+            assert_eq!(app.settings.general.work_with_admin_apps, on);
+            if !on {
+                assert!(!app.store.load().0.general.work_with_admin_apps, "saved");
+                assert!(app.effect_warnings.is_empty());
+                assert!(drain(&rx).iter().any(|m| matches!(
+                    m,
+                    AgentToUi::SettingsApplied { settings, .. }
+                        if !settings.general.work_with_admin_apps
+                )));
+            }
+        }
     }
 
     #[test]

@@ -194,8 +194,11 @@ The engine recognizes a tap or custom swipe exactly when the plan takes it
   account, or when its own SID cannot be read, it shows a message, exits 1 and changes nothing; the agent
   keeps running and its switch goes back after 20 s (`ADMIN_SWITCH_WAIT`). `--for-user` is required and must
   be a SID in the form Windows writes (`mp_platform::sid`). An agent that cannot read its SID opens no prompt.
-  The mode therefore needs a user who is an administrator. **VERIFY**: Windows 11 "Administrator
-  protection" elevates into a separate, system-managed account, so the helper should refuse there too.
+  The mode therefore needs a user who is an administrator, with Windows 11 "Administrator protection"
+  off. **VERIFY**: that protection elevates into a separate, system-managed account, so the helper should
+  refuse there too.
+- Turning the mode off opens no prompt when it is not in effect: the agent is not elevated and there is no
+  logon task. The agent then saves the setting itself, so a user whose prompt would be refused can turn it off.
 - With **Launch at login** off there is no task: the mode holds for the agent started by the switch. An
   agent that is started later without the rights says so under the setting.
 - Status: the task is created from task XML with `schtasks.exe /Create /XML` (and started with

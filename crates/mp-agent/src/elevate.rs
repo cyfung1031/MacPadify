@@ -62,8 +62,8 @@ pub fn check_user(agent: &UserSid, own: mp_platform::Result<UserSid>) -> Result<
         Ok(own) if own == *agent => Ok(()),
         Ok(_) => Err(
             "the Windows prompt was approved with another Windows account than the one that runs \
-             MacPadify. Nothing was changed. This setting works only when your own account is an \
-             administrator"
+             MacPadify. Nothing was changed. This setting works only when Windows elevates your own \
+             account: it must be an administrator, and Windows' Administrator protection must be off"
                 .into(),
         ),
         Err(e) => Err(format!(
