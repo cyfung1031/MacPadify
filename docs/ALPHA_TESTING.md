@@ -79,14 +79,49 @@ started and after some use.
 - [ ] Start a drag as fast as you can, many times, left and right: the pointer never jumps.
 - [ ] Drag with your fingers close together: the pointer does not shake.
 - [ ] Scroll with two fingers and let your palm or thumb touch the pad: nothing is dragged.
-- [ ] Under **General**, turn off everything but Dragging: three fingers drag, and taps, scrolling and
-      four-finger swipes are as they were before MacPadify.
+- [ ] **General → Features → Three-finger drag only**: three fingers drag, and taps, scrolling and four-finger
+      swipes are as they were before MacPadify.
 - [ ] Bluetooth touchpad, if you have one: a long drag is never dropped.
 
-**Gestures**
-- [ ] Three- and four-finger swipes and taps as configured in Settings.
-- [ ] Pointer movement and two-finger scrolling still work normally (Windows does them).
-- [ ] Pinch zoom in a browser still works.
+- [ ] **Dragging style → Double-tap and drag**, then the same with drag lock: with the lock, lifting the finger
+      does not drop the item; a tap does.
+
+**First start and features**
+- [ ] The first start asks what MacPadify should do. Before you answer, Windows' own gestures all still work.
+- [ ] Close the window without choosing: the three-finger drag works and nothing else has changed.
+- [ ] Switch between the presets under **General → Features**. Each time a group is turned off, Windows does that
+      part again as before; if that takes a sign-out, the row says so.
+
+**Gestures** (with **Full Mac-style trackpad**)
+- [ ] Pointer movement, two-finger scrolling and pinch zoom in a browser work as before (Windows does them).
+- [ ] Tap to click, and a two-finger tap for the context menu. The menu comes a moment later than before,
+      because MacPadify waits for the second tap of smart zoom. Is that delay acceptable?
+- [ ] **Smart zoom**: double-tap with two fingers in a browser. It zooms, and no menu opens.
+- [ ] **Look up**: tap a word with three fingers. The browser opens a search for that word.
+- [ ] Four-finger swipes left, right, up and down: desktops, Task View and the windows of the app.
+- [ ] Set the dragging style to **Double-tap and drag** and pick three fingers for these swipes: they work with
+      three fingers as well.
+- [ ] Swipe in from the right edge with two fingers: notifications open. Scrolling near the edge does not do it.
+- [ ] Pinch with the thumb and three fingers: Start opens. Spread them: the desktop shows.
+- [ ] Turn **Rotate** on and give it a shortcut under **Actions**, such as one that turns a picture. Rotate two
+      fingers both ways. It is off, and without an action, until you do.
+- [ ] Secondary click in the bottom right corner, then in the bottom left one.
+- [ ] Nothing happens that you did not mean: rest your palm, type, and scroll fast for a few minutes.
+
+**MacPadify's own engines** (under **Fine tuning**)
+- [ ] **Pointer engine → MacPadify**: slow movement is precise, fast movement crosses the screen, and the pointer
+      never stops or jumps. Say how it compares with a Mac if you have one.
+- [ ] **Scroll engine → MacPadify**: scrolling follows the fingers, runs on after a flick and stops when you touch
+      the pad. Try a browser, Explorer and Office. Pinch zoom works, and a two-finger swipe goes back a page.
+- [ ] Set both back to **Windows**: everything is as before.
+
+**Actions, apps and the window**
+- [ ] Give a gesture a shortcut of your own with **Record**, and another one a program to start.
+- [ ] Add a rule for an app under **General**: turn gestures off there, or change one. Other apps keep theirs.
+- [ ] **Try it**: the live touchpad shows your fingers, and the log names each gesture.
+- [ ] Change the language. Tell us about wrong or odd wording: no native speaker has read the translations.
+- [ ] Use Windows' dark theme and 150 % or 200 % scaling: everything is readable and nothing is cut off.
+- [ ] If your touchpad has haptic feedback: click pressure, intensity and force click.
 
 **Safety**
 - [ ] Pause and resume from the tray and the hotkey.

@@ -565,6 +565,9 @@ fn on_incoming(ui: &AppWindow, st: &mut State, incoming: Incoming) {
             st.loaded_on = ipc_client::NO_LINK;
             b.set_connected(false);
             b.set_loaded(false);
+            // Nobody takes the answer; the window with its "Start" button shows instead. The next
+            // agent asks again.
+            b.set_setup_pending(false);
             // The sheet's mode belonged to that connection. A new agent does not know of it and
             // would really perform what the user tries out.
             b.set_sandbox_open(false);

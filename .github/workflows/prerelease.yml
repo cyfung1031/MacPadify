@@ -176,6 +176,8 @@ jobs:
           willing to try it on a Precision Touchpad and report problems.
 
           - ${signing}
+          - The first start asks whether you want the three-finger drag only or the full set. Nothing
+            in Windows changes before you choose.
           - It changes some of Windows' own touchpad gesture settings while it runs and puts them
             back when you quit. If anything goes wrong, run \`macpadify --restore-windows\` from a
             terminal in the folder of the exe; \`macpadify --uninstall\` also removes autostart.
