@@ -26,6 +26,9 @@ test-support = []
 [dev-dependencies]
 mp-ipc.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+mp-i18n.workspace = true                        # the tray menu (tray.rs)
+
 [target.'cfg(windows)'.dependencies.windows]
 version = "0.101"
 features = [
@@ -38,6 +41,7 @@ features = [
     "Win32_UI_Accessibility",               # UI Automation (lookup.rs)
     "Win32_UI_HiDpi",                       # GetDpiForMonitor
     "Win32_Graphics_Gdi",
+    "Win32_Globalization",                  # the language of Windows (shell.rs)
     "Win32_Media",                          # timeBeginPeriod / timeEndPeriod (perf.rs)                   # MonitorFromPoint
     "Win32_System_Registry",                # PrecisionTouchPad, Run key
     "Win32_System_Threading",               # mutex, process image name

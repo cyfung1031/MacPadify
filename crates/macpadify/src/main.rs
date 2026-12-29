@@ -64,6 +64,8 @@ fn main() {
     };
 
     let paths = Paths::resolve();
+    // The settings are read only once the user is known to be the right one.
+    mp_agent::use_language(None);
     // Before the log is opened: for another user even that would be in the wrong data folder.
     let refused = match &run.mode {
         Mode::ApplyElevation { user, .. } => mp_agent::check_elevation_user(user)
@@ -102,6 +104,9 @@ fn main() {
         );
         std::process::exit(1);
     };
+    if !matches!(run.mode, Mode::Agent | Mode::Settings) {
+        mp_agent::use_language(Some(&paths));
+    }
     let done = |result: Result<(), String>| match result {
         Ok(()) => 0,
         Err(message) => {

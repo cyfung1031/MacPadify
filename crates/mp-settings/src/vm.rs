@@ -2,6 +2,7 @@
 //! truth for dropdown order (the markup only shows the labels Rust gives it).
 
 use mp_config::*;
+use mp_i18n::{t, tf, Lang};
 use slint::{ModelRc, SharedString, VecModel};
 
 use crate::{BindingRow, Bridge};
@@ -118,11 +119,12 @@ pub fn value_at<T: Copy>(table: &[(&str, T)], i: i32, fallback: T) -> T {
         .unwrap_or(fallback)
 }
 
-fn labels<T>(table: &[(&str, T)]) -> ModelRc<SharedString> {
+/// The picker entries of a table, in the language of the window.
+fn labels<T>(table: &[(&'static str, T)]) -> ModelRc<SharedString> {
     ModelRc::new(VecModel::from(
         table
             .iter()
-            .map(|(l, _)| SharedString::from(*l))
+            .map(|(l, _)| SharedString::from(t(l)))
             .collect::<Vec<_>>(),
     ))
 }
@@ -138,18 +140,28 @@ const INHERIT_LABEL: &str = "Same as everywhere";
 /// Picker entries: "None", every SystemAction, then [`CUSTOM_LABEL`].
 pub fn action_labels() -> Vec<String> {
     let shell = mp_platform::shell();
-    let mut v = vec!["None".to_string()];
+    let mut v = vec![t("None").to_string()];
     v.extend(
         SystemAction::ALL
             .iter()
             .map(|a| system_action_label(*a, shell)),
     );
-    v.push(CUSTOM_LABEL.into());
+    v.push(t(CUSTOM_LABEL).into());
     v
 }
 
 /// The action's name and the shortcut it has in `shell`.
 pub fn system_action_label(a: SystemAction, shell: Shell) -> String {
+    let name = system_action_name(a);
+    let name = mp_i18n::language().translate(&name).unwrap_or(&name);
+    match a.chord_in(shell) {
+        Some(chord) => format!("{name} ({chord})"),
+        None => name.to_owned(),
+    }
+}
+
+/// The English name: `TaskView` → "Task View".
+fn system_action_name(a: SystemAction) -> String {
     let name = format!("{a:?}");
     let mut out = String::new();
     for (i, ch) in name.chars().enumerate() {
@@ -158,10 +170,7 @@ pub fn system_action_label(a: SystemAction, shell: Shell) -> String {
         }
         out.push(ch);
     }
-    match a.chord_in(shell) {
-        Some(chord) => format!("{out} ({chord})"),
-        None => out,
-    }
+    out
 }
 
 pub fn action_index(a: &Action) -> i32 {
@@ -222,7 +231,7 @@ fn binding_note(key: &str, s: &Settings) -> String {
     let action = binding_mut(&mut s.bindings.clone(), key).cloned();
     match (key, action) {
         ("tap_three", _) if look_up_taps && s.bindings.look_up.is_effective() => {
-            "Look up uses the three-finger tap, so this action does not run".into()
+            t("Look up uses the three-finger tap, so this action does not run").into()
         }
         (_, Some(a)) => action_note(&a),
         _ => String::new(),
@@ -234,18 +243,18 @@ fn action_note(a: &Action) -> String {
     match a {
         Action::System {
             name: SystemAction::LookUp,
-        } => "Searches the web for the word under the pointer, in your browser".into(),
+        } => t("Searches the web for the word under the pointer, in your browser").into(),
         Action::None | Action::System { .. } => String::new(),
-        Action::Keys { chord } => format!("Sends {}", chord.0),
+        Action::Keys { chord } => tf("Sends {}", &[&chord.0]),
         Action::Mouse { button, kind } => {
-            let name = MOUSE[index_of(MOUSE, button) as usize].0.to_lowercase();
+            let name = t(MOUSE[index_of(MOUSE, button) as usize].0).to_lowercase();
             match kind {
-                MouseClickKind::Click => format!("Clicks the {name} button"),
-                MouseClickKind::DoubleClick => format!("Double-clicks the {name} button"),
+                MouseClickKind::Click => tf("Clicks the {} button", &[&name]),
+                MouseClickKind::DoubleClick => tf("Double-clicks the {} button", &[&name]),
             }
         }
-        Action::Launch { path, args } if args.is_empty() => format!("Opens {path}"),
-        Action::Launch { path, args } => format!("Opens {path} {}", join_args(args)),
+        Action::Launch { path, args } if args.is_empty() => tf("Opens {}", &[path]),
+        Action::Launch { path, args } => tf("Opens {}", &[&format!("{path} {}", join_args(args))]),
     }
 }
 
@@ -253,7 +262,7 @@ fn is_custom(a: &Action) -> bool {
     !matches!(a, Action::None | Action::System { .. })
 }
 
-fn binding_rows(s: &Settings, table: &[(&str, &str)]) -> ModelRc<BindingRow> {
+fn binding_rows(s: &Settings, table: &[(&'static str, &'static str)]) -> ModelRc<BindingRow> {
     let mut b = s.bindings.clone();
     let rows: Vec<BindingRow> = table
         .iter()
@@ -261,7 +270,7 @@ fn binding_rows(s: &Settings, table: &[(&str, &str)]) -> ModelRc<BindingRow> {
             let action = binding_mut(&mut b, key).cloned().unwrap_or_default();
             BindingRow {
                 key: (*key).into(),
-                title: (*title).into(),
+                title: t(title).into(),
                 action: action_index(&action),
                 custom: is_custom(&action),
                 note: binding_note(key, s).into(),
@@ -339,9 +348,9 @@ impl EditorView {
             ActionKind::Keys => {
                 let chord = KeyChord::new(self.chord.trim());
                 if chord.0.is_empty() {
-                    return Err("Record a shortcut or type one, such as Ctrl+Shift+K".into());
+                    return Err(t("Record a shortcut or type one, such as Ctrl+Shift+K").into());
                 }
-                chord.parse().map_err(|e| format!("Not a shortcut: {e}"))?;
+                chord.parse().map_err(|e| chord_error_text(&e))?;
                 Ok(Action::Keys { chord })
             }
             ActionKind::Mouse => Ok(Action::Mouse {
@@ -356,7 +365,7 @@ impl EditorView {
                 // Explorer's "Copy as path" puts quotation marks around it.
                 let path = self.path.trim().trim_matches('"').trim();
                 if path.is_empty() {
-                    return Err("Type the path of a program or file, or a web address".into());
+                    return Err(t("Type the path of a program or file, or a web address").into());
                 }
                 Ok(Action::Launch {
                     path: path.into(),
@@ -364,6 +373,17 @@ impl EditorView {
                 })
             }
         }
+    }
+}
+
+/// Why a typed shortcut is none.
+fn chord_error_text(e: &mp_config::chord::ChordError) -> String {
+    use mp_config::chord::ChordError as E;
+    match e {
+        E::Empty => t("Record a shortcut or type one, such as Ctrl+Shift+K").into(),
+        E::EmptyKey => t("A key is missing. The + key is written Plus").into(),
+        E::UnknownKey(key) => tf("There is no key named {}", &[key]),
+        E::TooManyKeys => t("Too many keys for one shortcut").into(),
     }
 }
 
@@ -504,7 +524,7 @@ pub fn process_name(text: &str) -> Option<String> {
 
 /// Entries of a picker for one app.
 fn app_action_labels() -> Vec<String> {
-    let mut v = vec![INHERIT_LABEL.to_owned()];
+    let mut v = vec![t(INHERIT_LABEL).to_owned()];
     v.extend(action_labels());
     v
 }
@@ -535,7 +555,7 @@ fn app_binding_rows(rule: &AppRule) -> ModelRc<BindingRow> {
             let own = rule.bindings.get(*key);
             BindingRow {
                 key: (*key).into(),
-                title: (*title).into(),
+                title: t(title).into(),
                 action: own.map_or(0, |a| action_index(a) + 1),
                 custom: own.is_some_and(is_custom),
                 note: own.map(action_note).unwrap_or_default().into(),
@@ -570,10 +590,93 @@ pub fn add_app_rule(rules: &mut Vec<AppRule>, process: &str) -> usize {
     })
 }
 
-// ───────────────────────────── warnings (i18n stub) ─────────────────────────────
+// ───────────────────────────── gesture log ─────────────────────────────
 
-/// English text for warning message ids. TODO [P6]: Fluent files in i18n/.
+/// What the log of Try it calls a gesture. `id` comes from the agent (`mp-agent`
+/// `gesture_id`); one this window does not know is shown as it is.
+pub fn gesture_text(id: &str) -> String {
+    let mut parts = id.split(':');
+    let (kind, a, b) = (parts.next(), parts.next(), parts.next());
+    let text = match (kind.unwrap_or_default(), a, b) {
+        ("pointer", ..) => t("Pointer"),
+        ("tap", Some("2"), _) => t("Two-finger tap"),
+        ("tap", Some("3"), _) => t("Three-finger tap"),
+        ("tap", Some("4"), _) => t("Four-finger tap"),
+        ("double_tap", ..) => t("Two-finger double tap"),
+        ("click", Some("corner"), _) => t("Click in bottom left corner"),
+        ("click", Some("three"), _) => t("Three-finger click"),
+        ("click", Some("force"), _) => t("Force click with one finger"),
+        ("scroll", ..) => t("Two-finger scroll"),
+        ("pages", Some("left"), _) => t("Swipe pages left"),
+        ("pages", Some("right"), _) => t("Swipe pages right"),
+        ("pinch", ..) => t("Two-finger pinch"),
+        ("rotate", Some("cw"), _) => t("Rotate clockwise"),
+        ("rotate", Some("ccw"), _) => t("Rotate counter-clockwise"),
+        ("swipe", Some("3"), Some("up")) => t("Three-finger swipe up"),
+        ("swipe", Some("3"), Some("down")) => t("Three-finger swipe down"),
+        ("swipe", Some("3"), Some("left")) => t("Three-finger swipe left"),
+        ("swipe", Some("3"), Some("right")) => t("Three-finger swipe right"),
+        ("swipe", Some("4"), Some("up")) => t("Four-finger swipe up"),
+        ("swipe", Some("4"), Some("down")) => t("Four-finger swipe down"),
+        ("swipe", Some("4"), Some("left")) => t("Four-finger swipe left"),
+        ("swipe", Some("4"), Some("right")) => t("Four-finger swipe right"),
+        ("edge", ..) => t("Swipe from the right edge"),
+        ("thumb", Some("in"), _) => t("Pinch with thumb and three fingers"),
+        ("thumb", Some("out"), _) => t("Spread with thumb and three fingers"),
+        ("drag", Some("begin"), _) => t("Drag: picked up"),
+        ("drag", Some("end"), _) => t("Drag: dropped"),
+        _ => return id.to_owned(),
+    };
+    text.to_owned()
+}
+
+/// What the log says an action does.
+pub fn action_text(a: &Action) -> String {
+    match a {
+        Action::None => String::new(),
+        Action::System { name } => system_action_label(*name, mp_platform::shell()),
+        custom => action_note(custom),
+    }
+}
+
+// ───────────────────────────── language ─────────────────────────────
+
+/// Picker entries: the system's language, then every language by its own name.
+fn language_labels() -> Vec<SharedString> {
+    let mut v = vec![SharedString::from(t("Same as Windows"))];
+    v.extend(Lang::ALL.iter().map(|l| SharedString::from(l.name())));
+    v
+}
+
+fn language_index(setting: &str) -> i32 {
+    match Lang::from_tag(setting) {
+        Some(lang) => lang as i32 + 1,
+        None => 0,
+    }
+}
+
+/// The setting for picker entry `i`. A tag such as `fr-CA`, or one MacPadify does not speak, stays
+/// until another entry is picked.
+fn language_at(i: i32, current: &str) -> String {
+    if i == language_index(current) {
+        return current.to_owned();
+    }
+    let lang = usize::try_from(i - 1).ok().and_then(|i| Lang::ALL.get(i));
+    lang.map_or("system", |l| l.tag()).to_owned()
+}
+
+// ───────────────────────────── warnings ─────────────────────────────
+
+/// The text for a warning message id, in the language of the window.
 pub fn warning_text(message_id: &str) -> &'static str {
+    match warning_id_text(message_id) {
+        "" => "",
+        text => t(text),
+    }
+}
+
+/// The English text for a warning message id.
+fn warning_id_text(message_id: &str) -> &'static str {
     match message_id {
         "warn-moved-to-four-fingers-drag" => {
             "Set to four fingers because Three finger drag uses three."
@@ -634,27 +737,25 @@ pub fn warning_text(message_id: &str) -> &'static str {
     }
 }
 
-/// English template for an agent error id, as in `i18n/en-US.ftl`. `{ $detail }` stands for the
+/// English template for an agent error id. `{}` stands for the
 /// error's detail. `None` for an id this window does not know.
 ///
 /// Some details are developer text (a panic message, a roadmap tag); their templates leave the
 /// detail out, and it still reaches the log.
 pub fn error_template(message_id: &str) -> Option<&'static str> {
     Some(match message_id {
-        "err-settings-save" => "Couldn't save settings: { $detail }",
-        "err-windows-originals" => {
-            "The saved Windows touchpad originals need attention: { $detail }"
-        }
+        "err-settings-save" => "Couldn't save settings: {}",
+        "err-windows-originals" => "The saved Windows touchpad originals need attention: {}",
         "err-engine-recovered" => {
             "The gesture engine hit a problem and restarted. Gestures in progress were cancelled."
         }
         "err-protocol-mismatch" => {
             "The settings window and MacPadify are different versions. Restart MacPadify."
         }
-        "err-elevation" => "Couldn't restart MacPadify as administrator: { $detail }",
+        "err-elevation" => "Couldn't restart MacPadify as administrator: {}",
         "err-not-implemented" => "This isn't available in this version of MacPadify yet.",
-        "err-recording" => "Couldn't record: { $detail }",
-        "err-open-folder" => "Couldn't open the folder: { $detail }",
+        "err-recording" => "Couldn't record: {}",
+        "err-open-folder" => "Couldn't open the folder: {}",
         "err-settings-unresponsive" => "The settings window stopped responding and was closed.",
         "err-settings-open" => "A settings window is already open.",
         _ => return None,
@@ -665,15 +766,16 @@ pub fn error_template(message_id: &str) -> Option<&'static str> {
 /// still gives a sentence, with the detail when there is one, never the raw id alone.
 pub fn error_text(message_id: &str, detail: &str) -> String {
     match error_template(message_id) {
-        Some(t) => t.replace("{ $detail }", detail),
-        None if detail.is_empty() => format!("MacPadify reported a problem ({message_id})."),
-        None => format!("MacPadify reported a problem: {detail}"),
+        Some(template) => tf(template, &[detail]),
+        None if detail.is_empty() => tf("MacPadify reported a problem ({}).", &[message_id]),
+        None => tf("MacPadify reported a problem: {}", &[detail]),
     }
 }
 
 // ───────────────────────────── Settings ⇄ Bridge ─────────────────────────────
 
 pub fn install_options(b: &Bridge<'_>) {
+    b.set_language_options(ModelRc::new(VecModel::from(language_labels())));
     b.set_look_up_options(labels(LOOK_UP));
     b.set_secondary_click_options(labels(SECONDARY_CLICK));
     b.set_action_kind_options(labels(ACTION_KIND));
@@ -699,7 +801,7 @@ pub fn write(b: &Bridge<'_>, s: &Settings) {
     b.set_launch_at_login(g.launch_at_login);
     b.set_work_with_admin_apps(g.work_with_admin_apps);
     b.set_show_tray_icon(g.show_tray_icon);
-    b.set_language(g.language.as_str().into());
+    b.set_language(language_index(&g.language));
     b.set_manage_windows_gestures(g.manage_windows_gestures);
     b.set_restore_windows_gestures_on_exit(g.restore_windows_gestures_on_exit);
     b.set_pause_hotkey(
@@ -782,7 +884,7 @@ pub fn read(b: &Bridge<'_>, base: &Settings) -> Settings {
     g.enabled = b.get_enabled();
     g.launch_at_login = b.get_launch_at_login();
     g.show_tray_icon = b.get_show_tray_icon();
-    g.language = b.get_language().to_string();
+    g.language = language_at(b.get_language(), &g.language);
     g.manage_windows_gestures = b.get_manage_windows_gestures();
     g.restore_windows_gestures_on_exit = b.get_restore_windows_gestures_on_exit();
     let hotkey = b.get_pause_hotkey().trim().to_string();
@@ -1132,32 +1234,79 @@ mod tests {
         assert_eq!(o.tracking_speed, Some(0.2));
     }
 
-    /// `key = value` pairs of the Fluent file, comments and blank lines skipped.
-    fn ftl_entries() -> Vec<(String, String)> {
-        include_str!("../i18n/en-US.ftl")
-            .lines()
-            .filter(|l| !l.trim_start().starts_with('#') && l.contains(" = "))
-            .map(|l| {
-                let (k, v) = l.split_once(" = ").expect("key = value");
-                (k.trim().to_owned(), v.trim().to_owned())
-            })
-            .collect()
+    /// Text that is looked up by a value, which the search through the sources in `mp-i18n` does
+    /// not see.
+    #[test]
+    fn tables_warnings_errors_and_previews_are_translated() {
+        let mut texts: Vec<String> = vec![CUSTOM_LABEL.into(), INHERIT_LABEL.into()];
+        fn table<T>(texts: &mut Vec<String>, table: &[(&str, T)]) {
+            texts.extend(table.iter().map(|(l, _)| (*l).to_owned()));
+        }
+        table(&mut texts, LOOK_UP);
+        table(&mut texts, SECONDARY_CLICK);
+        table(&mut texts, ENGINE);
+        table(&mut texts, PRESSURE);
+        table(&mut texts, MOMENTUM);
+        table(&mut texts, PAGE_SWIPE);
+        table(&mut texts, FINGERS);
+        table(&mut texts, DRAG_STYLE);
+        table(&mut texts, DRAG_BUTTON);
+        table(&mut texts, PALM);
+        table(&mut texts, LOG_LEVEL);
+        table(&mut texts, ACTION_KIND);
+        table(&mut texts, MOUSE);
+        let titles = MAIN_BINDINGS.iter().chain(EXTRA_BINDINGS);
+        texts.extend(titles.map(|(_, title)| (*title).to_owned()));
+        texts.extend(SystemAction::ALL.iter().map(|a| system_action_name(*a)));
+        // The ids in the source of this file.
+        let source = include_str!("vm.rs");
+        let mut ids = 0;
+        for id in source.split('"').filter(|s| !s.contains(' ')) {
+            let text = if id.starts_with("warn-") {
+                warning_id_text(id)
+            } else {
+                error_template(id).unwrap_or_default()
+            };
+            if !text.is_empty() {
+                ids += 1;
+                texts.push(text.to_owned());
+            }
+        }
+        assert!(ids >= 30, "{ids}");
+        texts.extend(crate::previews::captions().map(str::to_owned));
+        let mut missing = Vec::new();
+        for lang in &Lang::ALL[1..] {
+            for text in &texts {
+                match lang.translate(text) {
+                    Some(t) => assert_eq!(t.contains("{}"), text.contains("{}"), "{t}"),
+                    None => missing.push(format!("{lang:?}: {text}")),
+                }
+            }
+        }
+        missing.sort();
+        missing.dedup();
+        assert!(missing.is_empty(), "{}", missing.join("\n"));
     }
 
     #[test]
-    fn warning_and_error_texts_match_the_fluent_file() {
-        let entries = ftl_entries();
-        let mut checked = 0;
-        for (k, v) in &entries {
-            if k.starts_with("warn-") {
-                assert_eq!(warning_text(k), v, "{k}");
-                checked += 1;
-            } else if k.starts_with("err-") {
-                assert_eq!(error_template(k), Some(v.as_str()), "{k}");
-                checked += 1;
-            }
+    fn a_language_tag_stays_until_another_language_is_picked() {
+        assert_eq!(language_labels().len(), Lang::ALL.len() + 1);
+        for (setting, index) in [("system", 0), ("en-US", 1), ("fr-CA", 2), ("de-DE", 0)] {
+            assert_eq!(language_index(setting), index, "{setting}");
+            assert_eq!(language_at(index, setting), setting);
         }
-        assert!(checked >= 10, "the Fluent file was read");
+        assert_eq!(language_at(5, "fr-CA"), "zh-TW");
+        assert_eq!(language_at(0, "fr-CA"), "system");
+        assert_eq!(language_at(99, "fr-CA"), "system");
+    }
+
+    #[test]
+    fn the_log_names_gestures_and_actions() {
+        assert_eq!(gesture_text("swipe:4:up"), "Four-finger swipe up");
+        assert_eq!(gesture_text("something:new"), "something:new");
+        assert_eq!(action_text(&Action::None), "");
+        let a = Action::system(SystemAction::TaskView);
+        assert_eq!(action_text(&a), "Task View (Win+Tab)");
     }
 
     #[test]
@@ -1173,10 +1322,6 @@ mod tests {
             crate::SETTINGS_OPEN_ERROR,
         ] {
             assert!(error_template(id).is_some(), "{id} has no text");
-            assert!(
-                ftl_entries().iter().any(|(k, _)| k == id),
-                "{id} is missing from en-US.ftl"
-            );
         }
     }
 

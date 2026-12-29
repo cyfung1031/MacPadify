@@ -21,7 +21,8 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use crossbeam_channel::Sender;
-use windows::core::{w, HSTRING};
+use mp_i18n::t;
+use windows::core::HSTRING;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::RemoteDesktop::{
     WTSRegisterSessionNotification, WTSUnRegisterSessionNotification,
@@ -284,10 +285,25 @@ fn show_menu(hwnd: HWND, ctx: &Ctx) {
             // Off in the settings: there is nothing to pause or resume.
             TrayState::Off => MF_STRING | MF_GRAYED,
         };
-        let _ = AppendMenuW(menu, MF_STRING, CMD_OPEN, w!("Open Settings"));
-        let _ = AppendMenuW(menu, pause_flags, CMD_PAUSE, w!("Pause gestures"));
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            CMD_OPEN,
+            &HSTRING::from(t("Open Settings")),
+        );
+        let _ = AppendMenuW(
+            menu,
+            pause_flags,
+            CMD_PAUSE,
+            &HSTRING::from(t("Pause gestures")),
+        );
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
-        let _ = AppendMenuW(menu, MF_STRING, CMD_QUIT, w!("Quit MacPadify"));
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            CMD_QUIT,
+            &HSTRING::from(t("Quit MacPadify")),
+        );
         let mut pt = POINT::default();
         let _ = GetCursorPos(&mut pt);
         // Without this the menu does not close when the user clicks elsewhere.

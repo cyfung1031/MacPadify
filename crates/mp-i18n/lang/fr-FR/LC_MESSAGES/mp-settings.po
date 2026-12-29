@@ -1,0 +1,1166 @@
+# MacPadify in French. The settings window and Rust both use this file (docs/UI_DESIGN.md §8).
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Language: fr_FR\n"
+
+msgid " and "
+msgstr " et "
+
+msgid "5°"
+msgstr "5°"
+
+msgid "90°"
+msgstr "90°"
+
+msgid "A key is missing. The + key is written Plus"
+msgstr "Il manque une touche. La touche + s’écrit Plus"
+
+msgid "A settings window is already open."
+msgstr "Une fenêtre de réglages est déjà ouverte."
+
+msgid "A tap with two fingers is a right click. Swipe with four fingers to change the desktop or to see every window."
+msgstr "Un appui avec deux doigts est un clic droit. Balayez avec quatre doigts pour changer de bureau ou voir toutes les fenêtres."
+
+msgid "A touchpad is connected but cannot be read yet. Trying again"
+msgstr "Un pavé tactile est connecté mais illisible pour l’instant. Nouvel essai en cours"
+
+msgid "A two-finger tap waits a moment for the second tap of smart zoom"
+msgstr "Un appui à deux doigts attend un instant le second appui du zoom intelligent"
+
+msgid "ACTIONS"
+msgstr "ACTIONS"
+
+msgid "APP RULES"
+msgstr "RÈGLES PAR APPLICATION"
+
+msgid "Acceleration"
+msgstr "Accélération"
+
+msgid "Action for {}"
+msgstr "Action pour {}"
+
+msgid "Actions in this app"
+msgstr "Actions dans cette application"
+
+msgid "Active · v{}"
+msgstr "Actif · v{}"
+
+msgid "Add"
+msgstr "Ajouter"
+
+msgid "Add an app"
+msgstr "Ajouter une application"
+
+msgid "Add the app"
+msgstr "Ajouter l’application"
+
+msgid "After all fingers lift. Ends early when you point elsewhere or press a key. 0 = drop at once"
+msgstr "Une fois tous les doigts levés. S’arrête plus tôt si vous pointez ailleurs ou appuyez sur une touche. 0 = lâcher aussitôt"
+
+msgid "Always on while \"Continue with one finger\" is on"
+msgstr "Toujours actif quand « Continuer avec un doigt » est activé"
+
+msgid "An entry at sign-in was left alone, because it does not start this MacPadify ({}). If nothing needs it, remove it yourself"
+msgstr "Une entrée d’ouverture de session a été laissée telle quelle, car elle ne démarre pas ce MacPadify ({}). Si rien n’en a besoin, supprimez-la vous-même"
+
+msgid "Another gesture uses this finger count and direction, so this action never runs."
+msgstr "Un autre geste utilise ce nombre de doigts et cette direction ; cette action ne s’exécute donc jamais."
+
+msgid "Another program already uses this shortcut. The previous one still works."
+msgstr "Un autre programme utilise déjà ce raccourci. Le précédent fonctionne toujours."
+
+msgid "App"
+msgstr "Application"
+
+msgid "App Exposé"
+msgstr "App Exposé"
+
+msgid "App Switcher"
+msgstr "Sélecteur d’applications"
+
+msgid "Arguments"
+msgstr "Arguments"
+
+msgid "Arguments, with quotation marks around one that has spaces"
+msgstr "Arguments, entre guillemets s’ils contiennent des espaces"
+
+msgid "Back"
+msgstr "Retour"
+
+msgid "Browser Back"
+msgstr "Page précédente"
+
+msgid "Browser Forward"
+msgstr "Page suivante"
+
+msgid "Cancel"
+msgstr "Annuler"
+
+msgid "Card"
+msgstr "Carte"
+
+msgid "Changing “Work with administrator apps” failed: {}."
+msgstr "Échec du changement de « Fonctionner avec les applications administrateur » : {}."
+
+msgid "Click"
+msgstr "Clic"
+
+msgid "Click in bottom left corner"
+msgstr "Clic dans le coin inférieur gauche"
+
+msgid "Click in bottom right corner"
+msgstr "Clic dans le coin inférieur droit"
+
+msgid "Click or tap with two fingers"
+msgstr "Clic ou appui à deux doigts"
+
+msgid "Clicks the {} button"
+msgstr "Clique avec le bouton {}"
+
+msgid "Close Window"
+msgstr "Fermer la fenêtre"
+
+msgid "Content tracks finger movement"
+msgstr "Le contenu suit le mouvement des doigts"
+
+msgid "Continue with one finger"
+msgstr "Continuer avec un doigt"
+
+msgid "Continue with two fingers"
+msgstr "Continuer avec deux doigts"
+
+msgid "Cooldown between gestures (ms)"
+msgstr "Pause entre les gestes (ms)"
+
+msgid "Copy"
+msgstr "Copier"
+
+msgid "Couldn't open the folder: {}"
+msgstr "Impossible d’ouvrir le dossier : {}"
+
+msgid "Couldn't record: {}"
+msgstr "Impossible d’enregistrer le geste : {}"
+
+msgid "Couldn't restart MacPadify as administrator: {}"
+msgstr "Impossible de redémarrer MacPadify en tant qu’administrateur : {}"
+
+msgid "Couldn't save settings: {}"
+msgstr "Impossible d’enregistrer les réglages : {}"
+
+msgid "Custom…"
+msgstr "Personnalisé…"
+
+msgid "DEVICES"
+msgstr "APPAREILS"
+
+msgid "Debug"
+msgstr "Débogage"
+
+msgid "Diagnostics"
+msgstr "Diagnostic"
+
+msgid "Direction strictness"
+msgstr "Rigueur de la direction"
+
+msgid "Done"
+msgstr "Terminé"
+
+msgid "Double-click"
+msgstr "Double-clic"
+
+msgid "Double-clicks the {} button"
+msgstr "Double-clique avec le bouton {}"
+
+msgid "Double-tap and drag"
+msgstr "Double appui et glisser"
+
+msgid "Double-tap and drag with drag lock"
+msgstr "Double appui et glisser avec verrouillage"
+
+msgid "Double-tap window (ms)"
+msgstr "Délai du double appui (ms)"
+
+msgid "Double-tap with two fingers"
+msgstr "Double appui à deux doigts"
+
+msgid "Drag acceleration"
+msgstr "Accélération du glisser"
+
+msgid "Drag acceleration on this touchpad"
+msgstr "Accélération du glisser sur ce pavé tactile"
+
+msgid "Drag button"
+msgstr "Bouton du glisser"
+
+msgid "Drag speed"
+msgstr "Vitesse du glisser"
+
+msgid "Drag speed on this touchpad"
+msgstr "Vitesse du glisser sur ce pavé tactile"
+
+msgid "Drag the card"
+msgstr "Glissez la carte"
+
+msgid "Drag with three fingers"
+msgstr "Glisser avec trois doigts"
+
+msgid "Drag: dropped"
+msgstr "Glisser : lâché"
+
+msgid "Drag: picked up"
+msgstr "Glisser : saisi"
+
+msgid "Dragging"
+msgstr "Glisser"
+
+msgid "Dragging style"
+msgstr "Style du glisser"
+
+msgid "Edge zone (mm)"
+msgstr "Zone du bord (mm)"
+
+msgid "Edit the action for {}"
+msgstr "Modifier l’action pour {}"
+
+msgid "Edit…"
+msgstr "Modifier…"
+
+msgid "Errors"
+msgstr "Erreurs"
+
+msgid "Fast"
+msgstr "Rapide"
+
+msgid "Fine tuning"
+msgstr "Réglages fins"
+
+msgid "Finger settle time (ms)"
+msgstr "Temps de pose des doigts (ms)"
+
+msgid "Firm"
+msgstr "Ferme"
+
+msgid "Force Click and haptic feedback"
+msgstr "Clic forcé et retour haptique"
+
+msgid "Force click with one finger"
+msgstr "Clic forcé à un doigt"
+
+msgid "Forward"
+msgstr "Suivant"
+
+msgid "Four-finger swipe down"
+msgstr "Balayage à quatre doigts vers le bas"
+
+msgid "Four-finger swipe left"
+msgstr "Balayage à quatre doigts vers la gauche"
+
+msgid "Four-finger swipe right"
+msgstr "Balayage à quatre doigts vers la droite"
+
+msgid "Four-finger swipe up"
+msgstr "Balayage à quatre doigts vers le haut"
+
+msgid "Four-finger tap"
+msgstr "Appui à quatre doigts"
+
+msgid "General"
+msgstr "Général"
+
+msgid "Haptic intensity"
+msgstr "Intensité haptique"
+
+msgid "Held"
+msgstr "Tenue"
+
+msgid "Hover an option to see the gesture"
+msgstr "Survolez une option pour voir le geste"
+
+msgid "Ignore jumps above (mm, 0 = off)"
+msgstr "Ignorer les sauts au-delà de (mm, 0 = non)"
+
+msgid "Ignore touchpad when a mouse is connected"
+msgstr "Ignorer le pavé tactile quand une souris est connectée"
+
+msgid "Incomplete recording: {}. {}"
+msgstr "Enregistrement incomplet : {}. {}"
+
+msgid "Info"
+msgstr "Informations"
+
+msgid "Keep holding after lifting fingers (ms)"
+msgstr "Garder la prise après avoir levé les doigts (ms)"
+
+msgid "Keep holding while at least one finger stays down"
+msgstr "Garder la prise tant qu’un doigt reste posé"
+
+msgid "Keyboard shortcut"
+msgstr "Raccourci clavier"
+
+msgid "Kind of action"
+msgstr "Type d’action"
+
+msgid "Language"
+msgstr "Langue"
+
+msgid "Launch at login"
+msgstr "Lancer à l’ouverture de session"
+
+msgid "Launchpad"
+msgstr "Launchpad"
+
+msgid "Light"
+msgstr "Léger"
+
+msgid "Linear"
+msgstr "Linéaire"
+
+msgid "Log level"
+msgstr "Niveau du journal"
+
+msgid "Logon task of another Windows user: {}"
+msgstr "Tâche d’ouverture de session d’un autre utilisateur Windows : {}"
+
+msgid "Logon task: {}"
+msgstr "Tâche d’ouverture de session : {}"
+
+msgid "Logs"
+msgstr "Journaux"
+
+msgid "Long"
+msgstr "Longue"
+
+msgid "Look Up"
+msgstr "Définition"
+
+msgid "Look up"
+msgstr "Rechercher le mot"
+
+msgid "Look up & data detectors"
+msgstr "Recherche et détection de données"
+
+msgid "Look up uses the three-finger tap, so this action does not run"
+msgstr "La recherche utilise l’appui à trois doigts ; cette action ne s’exécute donc pas"
+
+msgid "Loose"
+msgstr "Souple"
+
+msgid "MacPadify"
+msgstr "MacPadify"
+
+msgid "MacPadify adds macOS-style momentum"
+msgstr "MacPadify ajoute l’inertie façon macOS"
+
+msgid "MacPadify could not put the Windows touchpad settings back: {}."
+msgstr "MacPadify n’a pas pu rétablir les réglages Windows du pavé tactile : {}."
+
+msgid "MacPadify could not remove its entry at sign-in: {}"
+msgstr "MacPadify n’a pas pu supprimer son entrée d’ouverture de session : {}"
+
+msgid "MacPadify gestures"
+msgstr "Gestes MacPadify"
+
+msgid "MacPadify isn't running"
+msgstr "MacPadify n’est pas lancé"
+
+msgid "MacPadify reported a problem ({})."
+msgstr "MacPadify a signalé un problème ({})."
+
+msgid "MacPadify reported a problem: {}"
+msgstr "MacPadify a signalé un problème : {}"
+
+msgid "MacPadify runs still with administrator rights"
+msgstr "MacPadify a toujours les droits d’administrateur"
+
+msgid "MacPadify runs without administrator rights"
+msgstr "MacPadify n’a pas les droits d’administrateur"
+
+msgid "MacPadify still runs with administrator rights. To drop them, quit it from the tray and start it again."
+msgstr "MacPadify a encore les droits d’administrateur. Pour les retirer, quittez-le depuis la zone de notification et relancez-le."
+
+msgid "MacPadify uses a macOS-like acceleration curve"
+msgstr "MacPadify utilise une courbe d’accélération proche de macOS"
+
+msgid "Magnifier Toggle"
+msgstr "Activer ou couper la loupe"
+
+msgid "Manage Windows gestures"
+msgstr "Gérer les gestes Windows"
+
+msgid "Maximize"
+msgstr "Agrandir"
+
+msgid "Media Next"
+msgstr "Piste suivante"
+
+msgid "Media Play Pause"
+msgstr "Lecture/Pause"
+
+msgid "Media Prev"
+msgstr "Piste précédente"
+
+msgid "Medium"
+msgstr "Moyen"
+
+msgid "Middle"
+msgstr "Milieu"
+
+msgid "Minimize"
+msgstr "Réduire"
+
+msgid "Mission Control"
+msgstr "Mission Control"
+
+msgid "Momentum"
+msgstr "Inertie"
+
+msgid "More Gestures"
+msgstr "Autres gestes"
+
+msgid "Mouse button"
+msgstr "Bouton de la souris"
+
+msgid "Mouse click"
+msgstr "Clic de souris"
+
+msgid "Move the pointer only"
+msgstr "Déplacer seulement le pointeur"
+
+msgid "Mute"
+msgstr "Muet"
+
+msgid "Name"
+msgstr "Nom"
+
+msgid "Natural"
+msgstr "Naturelle"
+
+msgid "Natural scrolling"
+msgstr "Défilement naturel"
+
+msgid "Next Desktop"
+msgstr "Bureau suivant"
+
+msgid "No precision touchpad"
+msgstr "Pas de pavé tactile de précision"
+
+msgid "No precision touchpad found"
+msgstr "Aucun pavé tactile de précision trouvé"
+
+msgid "No touchpad found"
+msgstr "Aucun pavé tactile trouvé"
+
+msgid "None"
+msgstr "Aucune"
+
+msgid "Normal"
+msgstr "Normale"
+
+msgid "Not a program name. Type it as Task Manager shows it under Details, such as photoshop.exe"
+msgstr "Ce n’est pas un nom de programme. Écrivez-le comme dans l’onglet Détails du Gestionnaire des tâches, par exemple photoshop.exe"
+
+msgid "Not in effect: MacPadify runs without administrator rights. Switch this off and on again."
+msgstr "Sans effet : MacPadify n’a pas les droits d’administrateur. Désactivez puis réactivez cette option."
+
+msgid "Not in effect: Windows did not let MacPadify watch the mouse, so Windows keeps doing this itself. MacPadify keeps trying."
+msgstr "Sans effet : Windows n’a pas laissé MacPadify surveiller la souris et continue donc de s’en charger. MacPadify réessaie."
+
+msgid "Not used: a shortcut needs exactly one key besides Ctrl, Alt, Shift and Win."
+msgstr "Non utilisé : un raccourci doit avoir exactement une touche en plus de Ctrl, Alt, Maj et Win."
+
+msgid "Nothing was changed: {}."
+msgstr "Rien n’a été modifié : {}."
+
+msgid "Notification Center"
+msgstr "Centre de notifications"
+
+msgid "Off"
+msgstr "Désactivé"
+
+msgid "Off: MacPadify ignores its gestures"
+msgstr "Désactivé : MacPadify ignore ses gestes"
+
+msgid "Off: the drag acceleration from Dragging"
+msgstr "Désactivé : l’accélération réglée dans Glisser"
+
+msgid "Off: the drag speed from Dragging"
+msgstr "Désactivé : la vitesse réglée dans Glisser"
+
+msgid "Off: the settings file could not be used"
+msgstr "Désactivé : le fichier de réglages est inutilisable"
+
+msgid "Off: the tracking speed from Point & Click"
+msgstr "Désactivé : la vitesse réglée dans Pointer et cliquer"
+
+msgid "Off: three fingers swipe here instead"
+msgstr "Désactivé : trois doigts balaient à la place"
+
+msgid "On"
+msgstr "Activé"
+
+msgid "Only with the MacPadify scroll engine: Windows recognizes the pinch now"
+msgstr "Seulement avec le moteur de défilement MacPadify : pour l’instant, Windows reconnaît le pincement"
+
+msgid "Open Settings"
+msgstr "Ouvrir les réglages"
+
+msgid "Open a program, file or link"
+msgstr "Ouvrir un programme, un fichier ou un lien"
+
+msgid "Open folder"
+msgstr "Ouvrir le dossier"
+
+msgid "Opens {}"
+msgstr "Ouvre {}"
+
+msgid "Other entry at sign-in"
+msgstr "Autre entrée d’ouverture de session"
+
+msgid "Own drag acceleration"
+msgstr "Accélération du glisser propre"
+
+msgid "Own drag speed"
+msgstr "Vitesse du glisser propre"
+
+msgid "Own tracking speed"
+msgstr "Vitesse du pointeur propre"
+
+msgid "Palm rejection"
+msgstr "Rejet de la paume"
+
+msgid "Paste"
+msgstr "Coller"
+
+msgid "Pause gestures"
+msgstr "Suspendre les gestes"
+
+msgid "Pause shortcut"
+msgstr "Raccourci de pause"
+
+msgid "Paused"
+msgstr "En pause"
+
+msgid "Perform system actions"
+msgstr "Exécuter les actions système"
+
+msgid "Pinch or Ctrl + scroll: {} %"
+msgstr "Pincement ou Ctrl + défilement : {} %"
+
+msgid "Pinch threshold"
+msgstr "Seuil du pincement"
+
+msgid "Pinch thumb and three fingers"
+msgstr "Pincez avec le pouce et trois doigts"
+
+msgid "Pinch with thumb and three fingers"
+msgstr "Pincement avec le pouce et trois doigts"
+
+msgid "Pinch with thumb and three fingers — opens Start"
+msgstr "Pincement avec le pouce et trois doigts : ouvre Démarrer"
+
+msgid "Pinch with two fingers"
+msgstr "Pincement à deux doigts"
+
+msgid "Point & Click"
+msgstr "Pointer et cliquer"
+
+msgid "Pointer"
+msgstr "Pointeur"
+
+msgid "Pointer engine"
+msgstr "Moteur du pointeur"
+
+msgid "Pointer, scrolling, zoom and the secondary click go on"
+msgstr "Le pointeur, le défilement, le zoom et le clic secondaire continuent de fonctionner"
+
+msgid "Press the keys…"
+msgstr "Appuyez sur les touches…"
+
+msgid "Prev Desktop"
+msgstr "Bureau précédent"
+
+msgid "Primary"
+msgstr "Principal"
+
+msgid "Program to add"
+msgstr "Programme à ajouter"
+
+msgid "Program, file or link"
+msgstr "Programme, fichier ou lien"
+
+msgid "Program, file or link, such as C:\\Windows\\notepad.exe"
+msgstr "Programme, fichier ou lien, par exemple C:\\Windows\\notepad.exe"
+
+msgid "Put three fingers on a word and move them to select it. Lift and set them down again soon to go on."
+msgstr "Posez trois doigts sur un mot et déplacez-les pour le sélectionner. Levez-les et reposez-les vite pour continuer."
+
+msgid "Quick Settings"
+msgstr "Paramètres rapides"
+
+msgid "Quit MacPadify"
+msgstr "Quitter MacPadify"
+
+msgid "Read the settings file again"
+msgstr "Relire le fichier de réglages"
+
+msgid "Record"
+msgstr "Enregistrer"
+
+msgid "Record a gesture"
+msgstr "Enregistrer un geste"
+
+msgid "Record a shortcut or type one, such as Ctrl+Shift+K"
+msgstr "Enregistrez un raccourci ou saisissez-le, par exemple Ctrl+Shift+K"
+
+msgid "Record it, or type it with + between the keys. Shortcuts with the Windows key are typed: Win+E"
+msgstr "Enregistrez-le ou saisissez-le avec + entre les touches. Les raccourcis avec la touche Windows se saisissent : Win+E"
+
+msgid "Record {}"
+msgstr "Enregistrer : {}"
+
+msgid "Recording saved: {} (number of reports unknown)"
+msgstr "Enregistrement sauvegardé : {} (nombre de rapports inconnu)"
+
+msgid "Recording saved: {} ({} reports)"
+msgstr "Enregistrement sauvegardé : {} ({} rapports)"
+
+msgid "Recording {}. Do the gesture, then stop (at most 5 minutes)"
+msgstr "Enregistrement de {}. Faites le geste, puis arrêtez (5 minutes au plus)"
+
+msgid "Remove"
+msgstr "Supprimer"
+
+msgid "Remove it"
+msgstr "La supprimer"
+
+msgid "Remove the app"
+msgstr "Supprimer l’application"
+
+msgid "Replace it"
+msgstr "La remplacer"
+
+msgid "Restarting MacPadify…"
+msgstr "Redémarrage de MacPadify…"
+
+msgid "Restore Windows gestures on exit"
+msgstr "Rétablir les gestes Windows à la fermeture"
+
+msgid "Rotate"
+msgstr "Rotation"
+
+msgid "Rotate clockwise"
+msgstr "Rotation dans le sens horaire"
+
+msgid "Rotate counter-clockwise"
+msgstr "Rotation dans le sens antihoraire"
+
+msgid "Rotate threshold (°)"
+msgstr "Seuil de rotation (°)"
+
+msgid "Rotate two fingers"
+msgstr "Tournez deux doigts"
+
+msgid "Rotate with two fingers"
+msgstr "Rotation à deux doigts"
+
+msgid "Run entry of another Windows user: {}"
+msgstr "Entrée Run d’un autre utilisateur Windows : {}"
+
+msgid "Run entry: {}"
+msgstr "Entrée Run : {}"
+
+msgid "Same as Windows"
+msgstr "Comme Windows"
+
+msgid "Same as everywhere"
+msgstr "Comme partout"
+
+msgid "Save"
+msgstr "Enregistrer"
+
+msgid "Saves a .mprec file of raw input from the touchpad picked at the top, for bug reports"
+msgstr "Crée un fichier .mprec avec les données brutes du pavé tactile choisi en haut, pour les rapports de bogues"
+
+msgid "Scroll & Zoom"
+msgstr "Défiler et zoomer"
+
+msgid "Scroll engine"
+msgstr "Moteur de défilement"
+
+msgid "Scroll left or right with two fingers"
+msgstr "Défiler à gauche ou à droite avec deux doigts"
+
+msgid "Scroll with two fingers. With the MacPadify scroll engine the text glides on after a flick, and stops as soon as you touch the pad."
+msgstr "Faites défiler avec deux doigts. Avec le moteur de défilement MacPadify, le texte continue sur sa lancée et s’arrête dès que vous touchez le pavé."
+
+msgid "Scrolling speed"
+msgstr "Vitesse de défilement"
+
+msgid "Search"
+msgstr "Recherche"
+
+msgid "Searches the web for the word under the pointer, in your browser"
+msgstr "Recherche sur le Web le mot sous le pointeur, dans votre navigateur"
+
+msgid "Secondary"
+msgstr "Secondaire"
+
+msgid "Secondary click"
+msgstr "Clic secondaire"
+
+msgid "Select a sentence, or scroll"
+msgstr "Sélectionnez une phrase ou faites défiler"
+
+msgid "Sends {}"
+msgstr "Envoie {}"
+
+msgid "Sensitive"
+msgstr "Sensible"
+
+msgid "Set to four fingers because Three finger drag uses three."
+msgstr "Réglé sur quatre doigts, car « Glisser avec trois doigts » en utilise trois."
+
+msgid "Set to two fingers because Three finger drag uses three."
+msgstr "Réglé sur deux doigts, car « Glisser avec trois doigts » en utilise trois."
+
+msgid "Settings can't be saved in the data folder. Changes last until MacPadify quits."
+msgstr "Impossible d’enregistrer les réglages dans le dossier de données. Les changements durent jusqu’à la fermeture de MacPadify."
+
+msgid "Settings file was unreadable and has been reset."
+msgstr "Le fichier de réglages était illisible et a été réinitialisé."
+
+msgid "Short"
+msgstr "Courte"
+
+msgid "Shortcut"
+msgstr "Raccourci"
+
+msgid "Show App Windows"
+msgstr "Afficher les fenêtres de l’application"
+
+msgid "Show Desktop"
+msgstr "Afficher le bureau"
+
+msgid "Show icon in the taskbar tray"
+msgstr "Afficher l’icône dans la zone de notification"
+
+msgid "Shown instead of the device name. Empty = the device name"
+msgstr "Affiché à la place du nom de l’appareil. Vide = nom de l’appareil"
+
+msgid "Sign out of Windows and in again if a gesture still does what Windows set: some touchpad changes only take effect then."
+msgstr "Fermez puis rouvrez la session Windows si un geste fait encore ce que Windows avait défini : certains changements du pavé tactile ne prennent effet qu’à ce moment-là."
+
+msgid "Slide two fingers to scroll"
+msgstr "Faites glisser deux doigts pour défiler"
+
+msgid "Slow"
+msgstr "Lent"
+
+msgid "Smart zoom"
+msgstr "Zoom intelligent"
+
+msgid "Smoothing (frames)"
+msgstr "Lissage (images)"
+
+msgid "Snap Left"
+msgstr "Ancrer à gauche"
+
+msgid "Snap Right"
+msgstr "Ancrer à droite"
+
+msgid "Something else starts at sign-in under MacPadify's name, so MacPadify left it alone."
+msgstr "Autre chose démarre à l’ouverture de session sous le nom de MacPadify ; MacPadify n’y a donc pas touché."
+
+msgid "Spread or pinch two fingers to zoom"
+msgstr "Écartez ou pincez deux doigts pour zoomer"
+
+msgid "Spread thumb and three fingers"
+msgstr "Écartez le pouce et trois doigts"
+
+msgid "Spread with thumb and three fingers"
+msgstr "Écartement du pouce et de trois doigts"
+
+msgid "Start"
+msgstr "Démarrer"
+
+msgid "Start MacPadify"
+msgstr "Démarrer MacPadify"
+
+msgid "Start Menu"
+msgstr "Menu Démarrer"
+
+msgid "Start distance (mm)"
+msgstr "Distance de départ (mm)"
+
+msgid "Start over"
+msgstr "Repartir de zéro"
+
+msgid "Stop and save"
+msgstr "Arrêter et enregistrer"
+
+msgid "Stop recording"
+msgstr "Arrêter l’enregistrement"
+
+msgid "Strict"
+msgstr "Stricte"
+
+msgid "Strict also ignores touches near the edges while you type"
+msgstr "Stricte ignore aussi les contacts près des bords pendant la frappe"
+
+msgid "Strong"
+msgstr "Fort"
+
+msgid "Swipe between desktops"
+msgstr "Balayer entre les bureaux"
+
+msgid "Swipe between pages"
+msgstr "Balayer entre les pages"
+
+msgid "Swipe desktops left"
+msgstr "Changer de bureau vers la gauche"
+
+msgid "Swipe desktops right"
+msgstr "Changer de bureau vers la droite"
+
+msgid "Swipe distance (mm)"
+msgstr "Distance de balayage (mm)"
+
+msgid "Swipe down"
+msgstr "Balayage vers le bas"
+
+msgid "Swipe down to see this app's windows"
+msgstr "Balayez vers le bas pour voir les fenêtres de l’application"
+
+msgid "Swipe from the right edge"
+msgstr "Balayage depuis le bord droit"
+
+msgid "Swipe left from the right edge"
+msgstr "Balayage vers la gauche depuis le bord droit"
+
+msgid "Swipe left from the right edge with two fingers"
+msgstr "Balayez vers la gauche depuis le bord droit avec deux doigts"
+
+msgid "Swipe left or right"
+msgstr "Balayez vers la gauche ou la droite"
+
+msgid "Swipe left or right between desktops"
+msgstr "Balayez à gauche ou à droite entre les bureaux"
+
+msgid "Swipe left or right with three fingers"
+msgstr "Balayage à gauche ou à droite avec trois doigts"
+
+msgid "Swipe pages left"
+msgstr "Changer de page vers la gauche"
+
+msgid "Swipe pages right"
+msgstr "Changer de page vers la droite"
+
+msgid "Swipe up to see all windows"
+msgstr "Balayez vers le haut pour voir toutes les fenêtres"
+
+msgid "Swipe up — opens Task View"
+msgstr "Balayage vers le haut : ouvre la Vue des tâches"
+
+msgid "Swipe with four fingers"
+msgstr "Balayage à quatre doigts"
+
+msgid "Swipe with three fingers"
+msgstr "Balayage à trois doigts"
+
+msgid "Swipe with two or three fingers"
+msgstr "Balayage à deux ou trois doigts"
+
+msgid "Tap a word with three fingers to look it up. Tap twice with two fingers for smart zoom."
+msgstr "Touchez un mot avec trois doigts pour le rechercher. Touchez deux fois avec deux doigts pour le zoom intelligent."
+
+msgid "Tap duration limit (ms)"
+msgstr "Durée maximale d’un appui (ms)"
+
+msgid "Tap movement limit (mm)"
+msgstr "Mouvement maximal d’un appui (mm)"
+
+msgid "Tap to click"
+msgstr "Toucher pour cliquer"
+
+msgid "Tap with one finger"
+msgstr "Appui avec un doigt"
+
+msgid "Tap with one finger to click"
+msgstr "Touchez avec un doigt pour cliquer"
+
+msgid "Tap with three fingers"
+msgstr "Appui avec trois doigts"
+
+msgid "Tap with three fingers to look up"
+msgstr "Touchez avec trois doigts pour rechercher le mot"
+
+msgid "Tap, then touch and move. The item stays held when you lift; tap once to drop it"
+msgstr "Touchez, puis reposez le doigt et déplacez-le. L’élément reste tenu quand vous levez le doigt ; touchez une fois pour le lâcher"
+
+msgid "Task View"
+msgstr "Vue des tâches"
+
+msgid "The MacPadify that runs is older and records only the first touchpad. Restart MacPadify"
+msgstr "Le MacPadify en cours est plus ancien et n’enregistre que le premier pavé tactile. Redémarrez MacPadify"
+
+msgid "The Windows touchpad settings were not put back: {}."
+msgstr "Les réglages Windows du pavé tactile n’ont pas été rétablis : {}."
+
+msgid "The entry that starts MacPadify at sign-in could not be fully changed. MacPadify keeps trying; an entry made with administrator rights can only be removed with them."
+msgstr "L’entrée qui lance MacPadify à l’ouverture de session n’a pas pu être entièrement modifiée. MacPadify réessaie ; une entrée créée avec les droits d’administrateur ne peut être supprimée qu’avec ces droits."
+
+msgid "The gesture engine hit a problem and restarted. Gestures in progress were cancelled."
+msgstr "Le moteur de gestes a rencontré un problème et a redémarré. Les gestes en cours ont été annulés."
+
+msgid "The list below shows each gesture as MacPadify sees it, and what it does."
+msgstr "La liste ci-dessous montre chaque geste tel que MacPadify le perçoit, et ce qu’il fait."
+
+msgid "The program's file name, such as photoshop.exe. Its gestures can then differ"
+msgstr "Le nom de fichier du programme, par exemple photoshop.exe. Ses gestes peuvent alors être différents"
+
+msgid "The recording is empty: no touchpad input arrived ({})"
+msgstr "L’enregistrement est vide : aucune donnée du pavé tactile n’est arrivée ({})"
+
+msgid "The recording is empty: {} ({})"
+msgstr "L’enregistrement est vide : {} ({})"
+
+msgid "The rows below apply to this app only"
+msgstr "Les lignes ci-dessous ne concernent que cette application"
+
+msgid "The saved Windows touchpad originals need attention: {}"
+msgstr "Les réglages d’origine du pavé tactile Windows, sauvegardés, demandent votre attention : {}"
+
+msgid "The settings file can't be read, so MacPadify is off and changes nothing in Windows."
+msgstr "Le fichier de réglages est illisible ; MacPadify est donc désactivé et ne change rien dans Windows."
+
+msgid "The settings file is damaged and could not be backed up, so MacPadify is off and changes nothing in Windows. The file is unchanged. Delete old settings.toml.bad files in the data folder, then try again."
+msgstr "Le fichier de réglages est endommagé et n’a pas pu être sauvegardé ; MacPadify est donc désactivé et ne change rien dans Windows. Le fichier est intact. Supprimez les anciens fichiers settings.toml.bad du dossier de données, puis réessayez."
+
+msgid "The settings file was damaged and is kept as settings.toml.bad, but a new one can't be written. MacPadify is off and changes nothing in Windows."
+msgstr "Le fichier de réglages était endommagé et est conservé sous le nom settings.toml.bad, mais il est impossible d’en écrire un nouveau. MacPadify est désactivé et ne change rien dans Windows."
+
+msgid "The settings were saved by a newer MacPadify, so this one is off and changes nothing in Windows. The file is unchanged."
+msgstr "Les réglages ont été enregistrés par un MacPadify plus récent ; celui-ci est donc désactivé et ne change rien dans Windows. Le fichier est intact."
+
+msgid "The settings window and MacPadify are different versions. Restart MacPadify."
+msgstr "La fenêtre de réglages et MacPadify n’ont pas la même version. Redémarrez MacPadify."
+
+msgid "The settings window stopped responding and was closed."
+msgstr "La fenêtre de réglages ne répondait plus et a été fermée."
+
+msgid "There is no key named {}"
+msgstr "Aucune touche ne s’appelle {}"
+
+msgid "This command was started with another Windows account than the one that is signed in, so it would work on the wrong settings. Nothing was changed. Run it from your own account; if your account is not an administrator, without “Run as administrator”."
+msgstr "Cette commande a été lancée avec un autre compte Windows que celui de la session ouverte ; elle agirait donc sur les mauvais réglages. Rien n’a été modifié. Lancez-la depuis votre propre compte ; s’il n’est pas administrateur, sans « Exécuter en tant qu’administrateur »."
+
+msgid "This is the end of the text."
+msgstr "C’est la fin du texte."
+
+msgid "This isn't available in this version of MacPadify yet."
+msgstr "Ce n’est pas encore disponible dans cette version de MacPadify."
+
+msgid "This touchpad does not report how hard you press, so it has no force click. Pick another way"
+msgstr "Ce pavé tactile n’indique pas la force d’appui ; il n’a donc pas de clic forcé. Choisissez une autre méthode"
+
+msgid "Three finger drag"
+msgstr "Glisser avec trois doigts"
+
+msgid "Three fingers move the pointer without holding a button"
+msgstr "Trois doigts déplacent le pointeur sans maintenir de bouton"
+
+msgid "Three-finger click"
+msgstr "Clic à trois doigts"
+
+msgid "Three-finger drag on this touchpad"
+msgstr "Glisser à trois doigts sur ce pavé tactile"
+
+msgid "Three-finger horizontal swipes switch desktops."
+msgstr "Les balayages horizontaux à trois doigts changent de bureau."
+
+msgid "Three-finger swipe down"
+msgstr "Balayage à trois doigts vers le bas"
+
+msgid "Three-finger swipe left"
+msgstr "Balayage à trois doigts vers la gauche"
+
+msgid "Three-finger swipe right"
+msgstr "Balayage à trois doigts vers la droite"
+
+msgid "Three-finger swipe up"
+msgstr "Balayage à trois doigts vers le haut"
+
+msgid "Three-finger tap"
+msgstr "Appui à trois doigts"
+
+msgid "Thumb zone (mm)"
+msgstr "Zone du pouce (mm)"
+
+msgid "Too many keys for one shortcut"
+msgstr "Trop de touches pour un seul raccourci"
+
+msgid "Touchpad"
+msgstr "Pavé tactile"
+
+msgid "Touchpad name"
+msgstr "Nom du pavé tactile"
+
+msgid "Touchpad settings appear here once a precision touchpad is connected"
+msgstr "Les réglages du pavé tactile apparaissent ici dès qu’un pavé tactile de précision est connecté"
+
+msgid "Touchpad, {} contacts"
+msgstr "Pavé tactile, {} contacts"
+
+msgid "Trace"
+msgstr "Trace"
+
+msgid "Tracking speed"
+msgstr "Vitesse du pointeur"
+
+msgid "Tracking speed on this touchpad"
+msgstr "Vitesse du pointeur sur ce pavé tactile"
+
+msgid "Try again"
+msgstr "Réessayer"
+
+msgid "Try it"
+msgstr "Essayer"
+
+msgid "Turn gestures off in this app"
+msgstr "Désactiver les gestes dans cette application"
+
+msgid "Turn off Windows gestures that conflict with MacPadify"
+msgstr "Désactiver les gestes Windows en conflit avec MacPadify"
+
+msgid "Two-finger double tap"
+msgstr "Double appui à deux doigts"
+
+msgid "Two-finger pinch"
+msgstr "Pincement à deux doigts"
+
+msgid "Two-finger scroll"
+msgstr "Défilement à deux doigts"
+
+msgid "Two-finger tap"
+msgstr "Appui à deux doigts"
+
+msgid "Type the path of a program or file, or a web address"
+msgstr "Saisissez le chemin d’un programme ou d’un fichier, ou une adresse Web"
+
+msgid "Undo"
+msgstr "Annuler l’action"
+
+msgid "Use default settings and keep the old file as a backup"
+msgstr "Utiliser les réglages par défaut et conserver l’ancien fichier comme sauvegarde"
+
+msgid "Use this touchpad"
+msgstr "Utiliser ce pavé tactile"
+
+msgid "Volume Down"
+msgstr "Baisser le volume"
+
+msgid "Volume Up"
+msgstr "Monter le volume"
+
+msgid "Warnings"
+msgstr "Avertissements"
+
+msgid "While Windows scrolls, browsers do the two-finger swipe themselves"
+msgstr "Quand Windows gère le défilement, les navigateurs traitent eux-mêmes le balayage à deux doigts"
+
+msgid "Windows"
+msgstr "Windows"
+
+msgid "Windows did not accept this shortcut yet. MacPadify keeps trying."
+msgstr "Windows n’a pas encore accepté ce raccourci. MacPadify réessaie."
+
+msgid "Windows did not say which account approved the prompt ({}). Nothing was changed"
+msgstr "Windows n’a pas indiqué quel compte a validé l’invite ({}). Rien n’a été modifié"
+
+msgid "Windows pinch zoom is off because the MacPadify scroll engine owns pinch."
+msgstr "Le zoom par pincement de Windows est désactivé, car le moteur de défilement MacPadify gère le pincement."
+
+msgid "Windows' touchpad settings are not all changed yet. MacPadify keeps trying."
+msgstr "Les réglages Windows du pavé tactile ne sont pas encore tous modifiés. MacPadify réessaie."
+
+msgid "Work with administrator apps"
+msgstr "Fonctionner avec les applications administrateur"
+
+msgid "Your own account must be an administrator. MacPadify restarts"
+msgstr "Votre compte doit être administrateur. MacPadify redémarre"
+
+msgid "Zoom In"
+msgstr "Zoom avant"
+
+msgid "Zoom Out"
+msgstr "Zoom arrière"
+
+msgid "Zoom Reset"
+msgstr "Zoom d’origine"
+
+msgid "Zoom in or out"
+msgstr "Zoom avant ou arrière"
+
+msgid "nothing was changed, because Windows did not say how MacPadify starts at sign-in ({})"
+msgstr "rien n’a été modifié, car Windows n’a pas indiqué comment MacPadify démarre à l’ouverture de session ({})"
+
+msgid "the Windows prompt was approved with another Windows account than the one that runs MacPadify. Nothing was changed. This setting works only when Windows elevates your own account: it must be an administrator, and Windows' Administrator protection must be off"
+msgstr "l’invite Windows a été validée avec un autre compte Windows que celui qui exécute MacPadify. Rien n’a été modifié. Ce réglage ne fonctionne que si Windows élève votre propre compte : il doit être administrateur, et la protection administrateur de Windows doit être désactivée"
+
+msgid "the Windows prompt was not approved with your own Windows account, or Windows did not say with which. Nothing was changed"
+msgstr "l’invite Windows n’a pas été validée avec votre propre compte Windows, ou Windows n’a pas indiqué lequel. Rien n’a été modifié"
+
+msgid "the helper failed (exit code {})"
+msgstr "l’assistant a échoué (code de sortie {})"
+
+msgid "the new agent does not answer: {}"
+msgstr "le nouvel agent ne répond pas : {}"
+
+msgid "the running MacPadify could not be stopped; quit it and try again"
+msgstr "impossible d’arrêter le MacPadify en cours ; quittez-le et réessayez"
+
+msgid "the running agent did not stop in time. If MacPadify is not running, start it again yourself"
+msgstr "l’agent en cours ne s’est pas arrêté à temps. Si MacPadify n’est pas lancé, relancez-le vous-même"
+
+msgid "the settings file could not be read"
+msgstr "le fichier de réglages n’a pas pu être lu"
+
+msgid "the settings file could not be used"
+msgstr "le fichier de réglages n’a pas pu être utilisé"
+
+msgid "the touchpad was disconnected"
+msgstr "le pavé tactile a été déconnecté"
+
+msgid "windows-originals.toml is kept; run macpadify --restore-windows again once the cause is fixed."
+msgstr "windows-originals.toml est conservé ; relancez macpadify --restore-windows une fois la cause corrigée."
+
+msgid "would run: {}"
+msgstr "exécuterait : {}"
+
+msgid "{} does not say whose touchpad settings it holds, and Windows did not say who is signed in. Sign in to Windows as the user of MacPadify and run this command from that desktop"
+msgstr "{} n’indique pas à qui appartiennent les réglages du pavé tactile qu’il contient, et Windows n’a pas indiqué qui a ouvert la session. Ouvrez la session Windows de l’utilisateur de MacPadify et lancez cette commande depuis ce bureau"
+
+msgid "{} holds the touchpad settings of another Windows account, so no Windows touchpad setting is changed: run macpadify --restore-windows as that account, then start MacPadify again here. If that account no longer exists, delete the file"
+msgstr "{} contient les réglages du pavé tactile d’un autre compte Windows ; aucun réglage Windows du pavé tactile n’est donc modifié : lancez macpadify --restore-windows avec ce compte, puis redémarrez MacPadify ici. Si ce compte n’existe plus, supprimez le fichier"
+
+msgid "{} in {}"
+msgstr "{} dans {}"
+
+msgid "{} reports were lost"
+msgstr "{} rapports ont été perdus"
+
+msgid "{} to {}"
+msgstr "de {} à {}"
+
+msgid "{}, and it does not stop: {}"
+msgstr "{}, et il ne s’arrête pas : {}"
+
+msgid "{}. Quit MacPadify if it runs, then start it again yourself"
+msgstr "{}. Quittez MacPadify s’il est lancé, puis relancez-le vous-même"
+
+msgid "{}. The previous mode could not be put back: {}"
+msgstr "{}. Le mode précédent n’a pas pu être rétabli : {}"
+
+msgid "{}. The rights MacPadify had are not known, so it starts without administrator rights"
+msgstr "{}. Les droits qu’avait MacPadify sont inconnus ; il démarre donc sans droits d’administrateur"

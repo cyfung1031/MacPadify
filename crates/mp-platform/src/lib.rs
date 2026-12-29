@@ -400,6 +400,22 @@ pub fn shell() -> mp_config::Shell {
     mp_config::Shell::Windows11
 }
 
+/// The tag of the language Windows shows its own windows in, such as `fr-FR`. Empty when unknown.
+pub fn ui_language() -> String {
+    #[cfg(windows)]
+    return windows::shell::ui_language();
+    #[cfg(not(windows))]
+    std::env::var("LANG").unwrap_or_default()
+}
+
+/// Whether the user turned Windows' animation effects off.
+pub fn reduce_motion() -> bool {
+    #[cfg(windows)]
+    return windows::shell::reduce_motion();
+    #[cfg(not(windows))]
+    std::env::var_os("MACPADIFY_REDUCE_MOTION").is_some()
+}
+
 /// Whether this process is the agent.
 pub enum InstanceRole {
     /// We are the agent.

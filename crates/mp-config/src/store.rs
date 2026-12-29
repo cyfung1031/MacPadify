@@ -56,7 +56,7 @@ pub enum StoreError {
     },
 }
 
-/// Warning ids shown by the UI (`crates/mp-settings/i18n/*.ftl`).
+/// Warning ids shown by the UI (text in `crates/mp-settings/src/vm.rs`).
 const WARN_RESET: &str = "warn-settings-reset";
 const WARN_UNWRITABLE: &str = "warn-settings-unwritable";
 const WARN_UNREADABLE: &str = "warn-settings-unreadable";
@@ -183,6 +183,13 @@ impl SettingsStore {
     /// [`SettingsStore::load`], also saying whether the settings are the user's own.
     pub fn load_checked(&self) -> Loaded {
         self.load_full(migrate::migrate)
+    }
+
+    /// `general.language` as the file has it. Only reads, so it is safe while an agent runs and for a
+    /// file that [`SettingsStore::load`] would move aside.
+    pub fn peek_language(&self) -> Option<String> {
+        let table: toml::Table = std::fs::read_to_string(&self.path).ok()?.parse().ok()?;
+        Some(table.get("general")?.get("language")?.as_str()?.to_owned())
     }
 
     /// The user chose to start over: moves the existing file aside (never deletes it) and writes

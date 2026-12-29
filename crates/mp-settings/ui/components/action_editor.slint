@@ -12,14 +12,14 @@ export component ActionEditor inherits Rectangle {
         spacing: 16px;
         padding: 32px;
         Text {
-            text: "Action for " + Bridge.editor-title;
+            text: @tr("Action for {}", Bridge.editor-title);
             font-size: 20px;
             font-weight: 600;
         }
         HorizontalLayout {
             alignment: start;
             ComboBox {
-                accessible-label: "Kind of action";
+                accessible-label: @tr("Kind of action");
                 min-width: 260px;
                 model: Bridge.action-kind-options;
                 current-index <=> Bridge.editor-kind;
@@ -29,10 +29,10 @@ export component ActionEditor inherits Rectangle {
             spacing: 8px;
             HorizontalLayout {
                 alignment: start;
-                ShortcutField { label: "Shortcut"; chord <=> Bridge.editor-chord; }
+                ShortcutField { label: @tr("Shortcut"); chord <=> Bridge.editor-chord; }
             }
             Text {
-                text: "Record it, or type it with + between the keys. Shortcuts with the Windows key are typed: Win+E";
+                text: @tr("Record it, or type it with + between the keys. Shortcuts with the Windows key are typed: Win+E");
                 font-size: 11px;
                 color: Palette.foreground.with-alpha(0.6);
                 wrap: word-wrap;
@@ -42,23 +42,23 @@ export component ActionEditor inherits Rectangle {
             alignment: start;
             spacing: 16px;
             ComboBox {
-                accessible-label: "Mouse button";
+                accessible-label: @tr("Mouse button");
                 min-width: 160px;
                 model: Bridge.mouse-options;
                 current-index <=> Bridge.editor-button;
             }
-            CheckBox { text: "Double-click"; checked <=> Bridge.editor-double; }
+            CheckBox { text: @tr("Double-click"); checked <=> Bridge.editor-double; }
         }
         if Bridge.editor-kind == 2: VerticalLayout {
             spacing: 8px;
             LineEdit {
-                accessible-label: "Program, file or link";
-                placeholder-text: "Program, file or link, such as C:\\Windows\\notepad.exe";
+                accessible-label: @tr("Program, file or link");
+                placeholder-text: @tr("Program, file or link, such as C:\\Windows\\notepad.exe");
                 text <=> Bridge.editor-path;
             }
             LineEdit {
-                accessible-label: "Arguments";
-                placeholder-text: "Arguments, with quotation marks around one that has spaces";
+                accessible-label: @tr("Arguments");
+                placeholder-text: @tr("Arguments, with quotation marks around one that has spaces");
                 text <=> Bridge.editor-args;
             }
         }
@@ -72,9 +72,9 @@ export component ActionEditor inherits Rectangle {
         HorizontalLayout {
             alignment: end;
             spacing: 8px;
-            Button { text: "Cancel"; clicked => { Bridge.editor-cancel(); } }
+            Button { text: @tr("Cancel"); clicked => { Bridge.editor-cancel(); } }
             Button {
-                text: "Save";
+                text: @tr("Save");
                 primary: true;
                 enabled: Bridge.loaded;
                 clicked => { Bridge.editor-save(); }

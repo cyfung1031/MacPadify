@@ -76,6 +76,7 @@ export global Bridge {
     in property <bool> cap-click-force;
     // The picked touchpad does not say how hard a finger presses, so it knows no force click.
     in property <bool> no-pressure;
+    in property <bool> reduce-motion;           // Windows' animation effects are off
 
     // ── option lists (from vm.rs) ──
     in property <[string]> look-up-options;
@@ -99,7 +100,8 @@ export global Bridge {
     in-out property <bool> launch-at-login;
     in-out property <bool> work-with-admin-apps;
     in-out property <bool> show-tray-icon;
-    in-out property <string> language;
+    in-out property <int> language;             // index into language-options
+    in property <[string]> language-options;
     in-out property <bool> manage-windows-gestures;
     in-out property <bool> restore-windows-gestures-on-exit;
     in-out property <string> pause-hotkey;
@@ -187,7 +189,7 @@ export global Bridge {
 
     // ── preview / try-it ──
     in-out property <string> preview;          // preview id, UI_DESIGN.md §6
-    pure callback preview-spec(string) -> PreviewSpec;
+    pure callback preview-spec(string, int) -> PreviewSpec;
     in property <[LiveContact]> live-contacts;
     in property <[LogRow]> gesture-log;
     in-out property <bool> sandbox-open;

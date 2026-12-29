@@ -1,0 +1,1166 @@
+# MacPadify in Traditional Chinese (Taiwan). The settings window and Rust both use this file (docs/UI_DESIGN.md §8).
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Language: zh_TW\n"
+
+msgid " and "
+msgstr "，"
+
+msgid "5°"
+msgstr "5°"
+
+msgid "90°"
+msgstr "90°"
+
+msgid "A key is missing. The + key is written Plus"
+msgstr "缺少一個按鍵。+ 鍵寫作 Plus"
+
+msgid "A settings window is already open."
+msgstr "設定視窗已經開啟。"
+
+msgid "A tap with two fingers is a right click. Swipe with four fingers to change the desktop or to see every window."
+msgstr "雙指輕點相當於按右鍵。四指滑動可切換桌面或檢視所有視窗。"
+
+msgid "A touchpad is connected but cannot be read yet. Trying again"
+msgstr "觸控板已連接，但暫時無法讀取。正在重試"
+
+msgid "A two-finger tap waits a moment for the second tap of smart zoom"
+msgstr "雙指輕點會稍候片刻，等待智慧型縮放的第二次輕點"
+
+msgid "ACTIONS"
+msgstr "動作"
+
+msgid "APP RULES"
+msgstr "應用程式規則"
+
+msgid "Acceleration"
+msgstr "加速"
+
+msgid "Action for {}"
+msgstr "{}的動作"
+
+msgid "Actions in this app"
+msgstr "此應用程式中的動作"
+
+msgid "Active · v{}"
+msgstr "運作中 · v{}"
+
+msgid "Add"
+msgstr "新增"
+
+msgid "Add an app"
+msgstr "新增應用程式"
+
+msgid "Add the app"
+msgstr "新增此應用程式"
+
+msgid "After all fingers lift. Ends early when you point elsewhere or press a key. 0 = drop at once"
+msgstr "所有手指抬起之後。移動指標或按鍵會提前結束。0 = 立即放下"
+
+msgid "Always on while \"Continue with one finger\" is on"
+msgstr "啟用「用單指繼續」時一律開啟"
+
+msgid "An entry at sign-in was left alone, because it does not start this MacPadify ({}). If nothing needs it, remove it yourself"
+msgstr "有一個登入啟動項目並非啟動此 MacPadify，因此未予變更 ({})。若不再需要，請自行移除"
+
+msgid "Another gesture uses this finger count and direction, so this action never runs."
+msgstr "另一個手勢使用了相同的手指數和方向，因此此動作不會執行。"
+
+msgid "Another program already uses this shortcut. The previous one still works."
+msgstr "其他程式已在使用此快速鍵。先前的快速鍵仍然有效。"
+
+msgid "App"
+msgstr "應用程式"
+
+msgid "App Exposé"
+msgstr "App Exposé"
+
+msgid "App Switcher"
+msgstr "應用程式切換器"
+
+msgid "Arguments"
+msgstr "引數"
+
+msgid "Arguments, with quotation marks around one that has spaces"
+msgstr "引數，含空格者請加上引號"
+
+msgid "Back"
+msgstr "上一頁"
+
+msgid "Browser Back"
+msgstr "瀏覽器上一頁"
+
+msgid "Browser Forward"
+msgstr "瀏覽器下一頁"
+
+msgid "Cancel"
+msgstr "取消"
+
+msgid "Card"
+msgstr "卡片"
+
+msgid "Changing “Work with administrator apps” failed: {}."
+msgstr "變更「在系統管理員應用程式中運作」失敗：{}。"
+
+msgid "Click"
+msgstr "點按"
+
+msgid "Click in bottom left corner"
+msgstr "點按左下角"
+
+msgid "Click in bottom right corner"
+msgstr "點按右下角"
+
+msgid "Click or tap with two fingers"
+msgstr "雙指點按或輕點"
+
+msgid "Clicks the {} button"
+msgstr "點按{}"
+
+msgid "Close Window"
+msgstr "關閉視窗"
+
+msgid "Content tracks finger movement"
+msgstr "內容跟隨手指移動"
+
+msgid "Continue with one finger"
+msgstr "用單指繼續"
+
+msgid "Continue with two fingers"
+msgstr "用雙指繼續"
+
+msgid "Cooldown between gestures (ms)"
+msgstr "手勢間隔 (毫秒)"
+
+msgid "Copy"
+msgstr "複製"
+
+msgid "Couldn't open the folder: {}"
+msgstr "無法開啟資料夾：{}"
+
+msgid "Couldn't record: {}"
+msgstr "無法錄製：{}"
+
+msgid "Couldn't restart MacPadify as administrator: {}"
+msgstr "無法以系統管理員身分重新啟動 MacPadify：{}"
+
+msgid "Couldn't save settings: {}"
+msgstr "無法儲存設定：{}"
+
+msgid "Custom…"
+msgstr "自訂…"
+
+msgid "DEVICES"
+msgstr "裝置"
+
+msgid "Debug"
+msgstr "偵錯"
+
+msgid "Diagnostics"
+msgstr "診斷"
+
+msgid "Direction strictness"
+msgstr "方向嚴格程度"
+
+msgid "Done"
+msgstr "完成"
+
+msgid "Double-click"
+msgstr "按兩下"
+
+msgid "Double-clicks the {} button"
+msgstr "按兩下{}"
+
+msgid "Double-tap and drag"
+msgstr "輕點兩下並拖移"
+
+msgid "Double-tap and drag with drag lock"
+msgstr "輕點兩下並拖移，含拖移鎖定"
+
+msgid "Double-tap window (ms)"
+msgstr "輕點兩下的間隔 (毫秒)"
+
+msgid "Double-tap with two fingers"
+msgstr "雙指輕點兩下"
+
+msgid "Drag acceleration"
+msgstr "拖移加速"
+
+msgid "Drag acceleration on this touchpad"
+msgstr "此觸控板的拖移加速"
+
+msgid "Drag button"
+msgstr "拖移按鍵"
+
+msgid "Drag speed"
+msgstr "拖移速度"
+
+msgid "Drag speed on this touchpad"
+msgstr "此觸控板的拖移速度"
+
+msgid "Drag the card"
+msgstr "拖移卡片"
+
+msgid "Drag with three fingers"
+msgstr "三指拖移"
+
+msgid "Drag: dropped"
+msgstr "拖移：已放下"
+
+msgid "Drag: picked up"
+msgstr "拖移：已拿起"
+
+msgid "Dragging"
+msgstr "拖移"
+
+msgid "Dragging style"
+msgstr "拖移方式"
+
+msgid "Edge zone (mm)"
+msgstr "邊緣區域 (公釐)"
+
+msgid "Edit the action for {}"
+msgstr "編輯{}的動作"
+
+msgid "Edit…"
+msgstr "編輯…"
+
+msgid "Errors"
+msgstr "錯誤"
+
+msgid "Fast"
+msgstr "快"
+
+msgid "Fine tuning"
+msgstr "細部調整"
+
+msgid "Finger settle time (ms)"
+msgstr "手指穩定時間 (毫秒)"
+
+msgid "Firm"
+msgstr "重"
+
+msgid "Force Click and haptic feedback"
+msgstr "用力點按與觸覺回饋"
+
+msgid "Force click with one finger"
+msgstr "單指用力點按"
+
+msgid "Forward"
+msgstr "下一頁"
+
+msgid "Four-finger swipe down"
+msgstr "四指向下滑動"
+
+msgid "Four-finger swipe left"
+msgstr "四指向左滑動"
+
+msgid "Four-finger swipe right"
+msgstr "四指向右滑動"
+
+msgid "Four-finger swipe up"
+msgstr "四指向上滑動"
+
+msgid "Four-finger tap"
+msgstr "四指輕點"
+
+msgid "General"
+msgstr "一般"
+
+msgid "Haptic intensity"
+msgstr "觸覺強度"
+
+msgid "Held"
+msgstr "已按住"
+
+msgid "Hover an option to see the gesture"
+msgstr "將指標移到選項上即可檢視手勢"
+
+msgid "Ignore jumps above (mm, 0 = off)"
+msgstr "忽略超過此值的跳動 (公釐，0 = 關閉)"
+
+msgid "Ignore touchpad when a mouse is connected"
+msgstr "連接滑鼠時忽略觸控板"
+
+msgid "Incomplete recording: {}. {}"
+msgstr "錄製不完整：{}。{}"
+
+msgid "Info"
+msgstr "資訊"
+
+msgid "Keep holding after lifting fingers (ms)"
+msgstr "抬起手指後保持按住 (毫秒)"
+
+msgid "Keep holding while at least one finger stays down"
+msgstr "只要有一根手指未抬起就保持按住"
+
+msgid "Keyboard shortcut"
+msgstr "鍵盤快速鍵"
+
+msgid "Kind of action"
+msgstr "動作類型"
+
+msgid "Language"
+msgstr "語言"
+
+msgid "Launch at login"
+msgstr "登入時啟動"
+
+msgid "Launchpad"
+msgstr "啟動台"
+
+msgid "Light"
+msgstr "輕"
+
+msgid "Linear"
+msgstr "線性"
+
+msgid "Log level"
+msgstr "記錄層級"
+
+msgid "Logon task of another Windows user: {}"
+msgstr "另一位 Windows 使用者的登入工作：{}"
+
+msgid "Logon task: {}"
+msgstr "登入工作：{}"
+
+msgid "Logs"
+msgstr "記錄檔"
+
+msgid "Long"
+msgstr "長"
+
+msgid "Look Up"
+msgstr "查詢"
+
+msgid "Look up"
+msgstr "查詢"
+
+msgid "Look up & data detectors"
+msgstr "查詢與資料偵測"
+
+msgid "Look up uses the three-finger tap, so this action does not run"
+msgstr "「查詢」使用了三指輕點，因此此動作不會執行"
+
+msgid "Loose"
+msgstr "寬鬆"
+
+msgid "MacPadify"
+msgstr "MacPadify"
+
+msgid "MacPadify adds macOS-style momentum"
+msgstr "MacPadify 加入 macOS 風格的慣性"
+
+msgid "MacPadify could not put the Windows touchpad settings back: {}."
+msgstr "MacPadify 無法還原 Windows 觸控板設定：{}。"
+
+msgid "MacPadify could not remove its entry at sign-in: {}"
+msgstr "MacPadify 無法移除其登入啟動項目：{}"
+
+msgid "MacPadify gestures"
+msgstr "MacPadify 手勢"
+
+msgid "MacPadify isn't running"
+msgstr "MacPadify 未執行"
+
+msgid "MacPadify reported a problem ({})."
+msgstr "MacPadify 回報了一個問題 ({})。"
+
+msgid "MacPadify reported a problem: {}"
+msgstr "MacPadify 回報了一個問題：{}"
+
+msgid "MacPadify runs still with administrator rights"
+msgstr "MacPadify 仍以系統管理員權限執行"
+
+msgid "MacPadify runs without administrator rights"
+msgstr "MacPadify 未以系統管理員權限執行"
+
+msgid "MacPadify still runs with administrator rights. To drop them, quit it from the tray and start it again."
+msgstr "MacPadify 仍以系統管理員權限執行。若要取消，請從系統匣結束後重新啟動。"
+
+msgid "MacPadify uses a macOS-like acceleration curve"
+msgstr "MacPadify 使用類似 macOS 的加速曲線"
+
+msgid "Magnifier Toggle"
+msgstr "開關放大鏡"
+
+msgid "Manage Windows gestures"
+msgstr "管理 Windows 手勢"
+
+msgid "Maximize"
+msgstr "最大化"
+
+msgid "Media Next"
+msgstr "下一首"
+
+msgid "Media Play Pause"
+msgstr "播放/暫停"
+
+msgid "Media Prev"
+msgstr "上一首"
+
+msgid "Medium"
+msgstr "中"
+
+msgid "Middle"
+msgstr "中鍵"
+
+msgid "Minimize"
+msgstr "最小化"
+
+msgid "Mission Control"
+msgstr "指揮中心"
+
+msgid "Momentum"
+msgstr "慣性"
+
+msgid "More Gestures"
+msgstr "更多手勢"
+
+msgid "Mouse button"
+msgstr "滑鼠按鍵"
+
+msgid "Mouse click"
+msgstr "滑鼠點按"
+
+msgid "Move the pointer only"
+msgstr "僅移動指標"
+
+msgid "Mute"
+msgstr "靜音"
+
+msgid "Name"
+msgstr "名稱"
+
+msgid "Natural"
+msgstr "自然"
+
+msgid "Natural scrolling"
+msgstr "自然捲動"
+
+msgid "Next Desktop"
+msgstr "下一個桌面"
+
+msgid "No precision touchpad"
+msgstr "沒有精確式觸控板"
+
+msgid "No precision touchpad found"
+msgstr "找不到精確式觸控板"
+
+msgid "No touchpad found"
+msgstr "找不到觸控板"
+
+msgid "None"
+msgstr "無"
+
+msgid "Normal"
+msgstr "標準"
+
+msgid "Not a program name. Type it as Task Manager shows it under Details, such as photoshop.exe"
+msgstr "這不是程式名稱。請依工作管理員「詳細資料」顯示的名稱輸入，例如 photoshop.exe"
+
+msgid "Not in effect: MacPadify runs without administrator rights. Switch this off and on again."
+msgstr "未生效：MacPadify 未以系統管理員權限執行。請關閉後重新開啟此選項。"
+
+msgid "Not in effect: Windows did not let MacPadify watch the mouse, so Windows keeps doing this itself. MacPadify keeps trying."
+msgstr "未生效：Windows 不允許 MacPadify 監看滑鼠，因此仍由 Windows 處理。MacPadify 會繼續重試。"
+
+msgid "Not used: a shortcut needs exactly one key besides Ctrl, Alt, Shift and Win."
+msgstr "未使用：除 Ctrl、Alt、Shift 和 Win 外，快速鍵必須剛好包含一個按鍵。"
+
+msgid "Nothing was changed: {}."
+msgstr "未做任何變更：{}。"
+
+msgid "Notification Center"
+msgstr "通知中心"
+
+msgid "Off"
+msgstr "關閉"
+
+msgid "Off: MacPadify ignores its gestures"
+msgstr "關閉：MacPadify 會忽略其手勢"
+
+msgid "Off: the drag acceleration from Dragging"
+msgstr "關閉：使用「拖移」中的加速"
+
+msgid "Off: the drag speed from Dragging"
+msgstr "關閉：使用「拖移」中的速度"
+
+msgid "Off: the settings file could not be used"
+msgstr "已關閉：無法使用設定檔"
+
+msgid "Off: the tracking speed from Point & Click"
+msgstr "關閉：使用「指向與點按」中的移動速度"
+
+msgid "Off: three fingers swipe here instead"
+msgstr "關閉：在此觸控板上三指改為滑動"
+
+msgid "On"
+msgstr "開啟"
+
+msgid "Only with the MacPadify scroll engine: Windows recognizes the pinch now"
+msgstr "僅適用於 MacPadify 捲動引擎：目前由 Windows 辨識縮放手勢"
+
+msgid "Open Settings"
+msgstr "開啟設定"
+
+msgid "Open a program, file or link"
+msgstr "開啟程式、檔案或連結"
+
+msgid "Open folder"
+msgstr "開啟資料夾"
+
+msgid "Opens {}"
+msgstr "開啟 {}"
+
+msgid "Other entry at sign-in"
+msgstr "其他登入啟動項目"
+
+msgid "Own drag acceleration"
+msgstr "個別拖移加速"
+
+msgid "Own drag speed"
+msgstr "個別拖移速度"
+
+msgid "Own tracking speed"
+msgstr "個別移動速度"
+
+msgid "Palm rejection"
+msgstr "防止手掌誤觸"
+
+msgid "Paste"
+msgstr "貼上"
+
+msgid "Pause gestures"
+msgstr "暫停手勢"
+
+msgid "Pause shortcut"
+msgstr "暫停快速鍵"
+
+msgid "Paused"
+msgstr "已暫停"
+
+msgid "Perform system actions"
+msgstr "執行系統動作"
+
+msgid "Pinch or Ctrl + scroll: {} %"
+msgstr "縮放手勢或 Ctrl + 捲動：{} %"
+
+msgid "Pinch threshold"
+msgstr "縮放手勢門檻"
+
+msgid "Pinch thumb and three fingers"
+msgstr "捏合拇指與三指"
+
+msgid "Pinch with thumb and three fingers"
+msgstr "用拇指與三指捏合"
+
+msgid "Pinch with thumb and three fingers — opens Start"
+msgstr "用拇指與三指捏合，開啟「開始」"
+
+msgid "Pinch with two fingers"
+msgstr "雙指捏合"
+
+msgid "Point & Click"
+msgstr "指向與點按"
+
+msgid "Pointer"
+msgstr "指標"
+
+msgid "Pointer engine"
+msgstr "指標引擎"
+
+msgid "Pointer, scrolling, zoom and the secondary click go on"
+msgstr "指標、捲動、縮放和輔助按鍵仍然有效"
+
+msgid "Press the keys…"
+msgstr "請按下按鍵…"
+
+msgid "Prev Desktop"
+msgstr "上一個桌面"
+
+msgid "Primary"
+msgstr "主按鍵"
+
+msgid "Program to add"
+msgstr "要新增的程式"
+
+msgid "Program, file or link"
+msgstr "程式、檔案或連結"
+
+msgid "Program, file or link, such as C:\\Windows\\notepad.exe"
+msgstr "程式、檔案或連結，例如 C:\\Windows\\notepad.exe"
+
+msgid "Put three fingers on a word and move them to select it. Lift and set them down again soon to go on."
+msgstr "將三指放在文字上並移動即可選取。抬起後儘快再次放下可繼續。"
+
+msgid "Quick Settings"
+msgstr "快速設定"
+
+msgid "Quit MacPadify"
+msgstr "結束 MacPadify"
+
+msgid "Read the settings file again"
+msgstr "重新讀取設定檔"
+
+msgid "Record"
+msgstr "錄製"
+
+msgid "Record a gesture"
+msgstr "錄製手勢"
+
+msgid "Record a shortcut or type one, such as Ctrl+Shift+K"
+msgstr "錄製或輸入快速鍵，例如 Ctrl+Shift+K"
+
+msgid "Record it, or type it with + between the keys. Shortcuts with the Windows key are typed: Win+E"
+msgstr "錄製，或輸入並以 + 連接各鍵。含 Windows 鍵的快速鍵須手動輸入：Win+E"
+
+msgid "Record {}"
+msgstr "錄製{}"
+
+msgid "Recording saved: {} (number of reports unknown)"
+msgstr "錄製已儲存：{} (報告數量未知)"
+
+msgid "Recording saved: {} ({} reports)"
+msgstr "錄製已儲存：{} ({} 個報告)"
+
+msgid "Recording {}. Do the gesture, then stop (at most 5 minutes)"
+msgstr "正在錄製 {}。請做手勢，然後停止 (最長 5 分鐘)"
+
+msgid "Remove"
+msgstr "移除"
+
+msgid "Remove it"
+msgstr "將其移除"
+
+msgid "Remove the app"
+msgstr "移除此應用程式"
+
+msgid "Replace it"
+msgstr "將其取代"
+
+msgid "Restarting MacPadify…"
+msgstr "正在重新啟動 MacPadify…"
+
+msgid "Restore Windows gestures on exit"
+msgstr "結束時還原 Windows 手勢"
+
+msgid "Rotate"
+msgstr "旋轉"
+
+msgid "Rotate clockwise"
+msgstr "順時針旋轉"
+
+msgid "Rotate counter-clockwise"
+msgstr "逆時針旋轉"
+
+msgid "Rotate threshold (°)"
+msgstr "旋轉門檻 (°)"
+
+msgid "Rotate two fingers"
+msgstr "轉動兩根手指"
+
+msgid "Rotate with two fingers"
+msgstr "雙指旋轉"
+
+msgid "Run entry of another Windows user: {}"
+msgstr "另一位 Windows 使用者的 Run 項目：{}"
+
+msgid "Run entry: {}"
+msgstr "Run 項目：{}"
+
+msgid "Same as Windows"
+msgstr "與 Windows 相同"
+
+msgid "Same as everywhere"
+msgstr "與其他地方相同"
+
+msgid "Save"
+msgstr "儲存"
+
+msgid "Saves a .mprec file of raw input from the touchpad picked at the top, for bug reports"
+msgstr "將頂端所選觸控板的原始輸入儲存為 .mprec 檔案，供錯誤回報使用"
+
+msgid "Scroll & Zoom"
+msgstr "捲動與縮放"
+
+msgid "Scroll engine"
+msgstr "捲動引擎"
+
+msgid "Scroll left or right with two fingers"
+msgstr "雙指左右捲動"
+
+msgid "Scroll with two fingers. With the MacPadify scroll engine the text glides on after a flick, and stops as soon as you touch the pad."
+msgstr "用雙指捲動。使用 MacPadify 捲動引擎時，輕掃後文字會繼續滑行，一碰到觸控板即停止。"
+
+msgid "Scrolling speed"
+msgstr "捲動速度"
+
+msgid "Search"
+msgstr "搜尋"
+
+msgid "Searches the web for the word under the pointer, in your browser"
+msgstr "在瀏覽器中搜尋指標下的文字"
+
+msgid "Secondary"
+msgstr "輔助按鍵"
+
+msgid "Secondary click"
+msgstr "輔助按鍵"
+
+msgid "Select a sentence, or scroll"
+msgstr "選取一個句子，或捲動"
+
+msgid "Sends {}"
+msgstr "傳送 {}"
+
+msgid "Sensitive"
+msgstr "靈敏"
+
+msgid "Set to four fingers because Three finger drag uses three."
+msgstr "已設為四指，因為三指拖移使用三根手指。"
+
+msgid "Set to two fingers because Three finger drag uses three."
+msgstr "已設為雙指，因為三指拖移使用三根手指。"
+
+msgid "Settings can't be saved in the data folder. Changes last until MacPadify quits."
+msgstr "無法將設定儲存到資料夾。變更在 MacPadify 結束前有效。"
+
+msgid "Settings file was unreadable and has been reset."
+msgstr "設定檔無法讀取，已重設。"
+
+msgid "Short"
+msgstr "短"
+
+msgid "Shortcut"
+msgstr "快速鍵"
+
+msgid "Show App Windows"
+msgstr "顯示應用程式視窗"
+
+msgid "Show Desktop"
+msgstr "顯示桌面"
+
+msgid "Show icon in the taskbar tray"
+msgstr "在工作列系統匣中顯示圖示"
+
+msgid "Shown instead of the device name. Empty = the device name"
+msgstr "取代裝置名稱顯示。留空 = 裝置名稱"
+
+msgid "Sign out of Windows and in again if a gesture still does what Windows set: some touchpad changes only take effect then."
+msgstr "如果某個手勢仍依 Windows 的設定運作，請登出後重新登入：部分觸控板變更要到那時才會生效。"
+
+msgid "Slide two fingers to scroll"
+msgstr "滑動兩根手指以捲動"
+
+msgid "Slow"
+msgstr "慢"
+
+msgid "Smart zoom"
+msgstr "智慧型縮放"
+
+msgid "Smoothing (frames)"
+msgstr "平滑化 (影格)"
+
+msgid "Snap Left"
+msgstr "貼齊左側"
+
+msgid "Snap Right"
+msgstr "貼齊右側"
+
+msgid "Something else starts at sign-in under MacPadify's name, so MacPadify left it alone."
+msgstr "登入時有其他程式以 MacPadify 的名稱啟動，因此 MacPadify 未予變更。"
+
+msgid "Spread or pinch two fingers to zoom"
+msgstr "張開或捏合兩根手指以縮放"
+
+msgid "Spread thumb and three fingers"
+msgstr "張開拇指與三指"
+
+msgid "Spread with thumb and three fingers"
+msgstr "用拇指與三指張開"
+
+msgid "Start"
+msgstr "啟動"
+
+msgid "Start MacPadify"
+msgstr "啟動 MacPadify"
+
+msgid "Start Menu"
+msgstr "[開始] 功能表"
+
+msgid "Start distance (mm)"
+msgstr "起始距離 (公釐)"
+
+msgid "Start over"
+msgstr "重新開始"
+
+msgid "Stop and save"
+msgstr "停止並儲存"
+
+msgid "Stop recording"
+msgstr "停止錄製"
+
+msgid "Strict"
+msgstr "嚴格"
+
+msgid "Strict also ignores touches near the edges while you type"
+msgstr "「嚴格」還會在您打字時忽略邊緣附近的觸碰"
+
+msgid "Strong"
+msgstr "強"
+
+msgid "Swipe between desktops"
+msgstr "在桌面之間滑動"
+
+msgid "Swipe between pages"
+msgstr "在頁面之間滑動"
+
+msgid "Swipe desktops left"
+msgstr "向左滑動桌面"
+
+msgid "Swipe desktops right"
+msgstr "向右滑動桌面"
+
+msgid "Swipe distance (mm)"
+msgstr "滑動距離 (公釐)"
+
+msgid "Swipe down"
+msgstr "向下滑動"
+
+msgid "Swipe down to see this app's windows"
+msgstr "向下滑動可檢視此應用程式的視窗"
+
+msgid "Swipe from the right edge"
+msgstr "從右邊緣滑動"
+
+msgid "Swipe left from the right edge"
+msgstr "從右邊緣向左滑動"
+
+msgid "Swipe left from the right edge with two fingers"
+msgstr "用兩指從右邊緣向左滑動"
+
+msgid "Swipe left or right"
+msgstr "向左或向右滑動"
+
+msgid "Swipe left or right between desktops"
+msgstr "左右滑動可切換桌面"
+
+msgid "Swipe left or right with three fingers"
+msgstr "三指左右滑動"
+
+msgid "Swipe pages left"
+msgstr "向左滑動頁面"
+
+msgid "Swipe pages right"
+msgstr "向右滑動頁面"
+
+msgid "Swipe up to see all windows"
+msgstr "向上滑動可檢視所有視窗"
+
+msgid "Swipe up — opens Task View"
+msgstr "向上滑動，開啟工作檢視"
+
+msgid "Swipe with four fingers"
+msgstr "四指滑動"
+
+msgid "Swipe with three fingers"
+msgstr "三指滑動"
+
+msgid "Swipe with two or three fingers"
+msgstr "雙指或三指滑動"
+
+msgid "Tap a word with three fingers to look it up. Tap twice with two fingers for smart zoom."
+msgstr "三指輕點文字可查詢。雙指輕點兩下可進行智慧型縮放。"
+
+msgid "Tap duration limit (ms)"
+msgstr "輕點時間上限 (毫秒)"
+
+msgid "Tap movement limit (mm)"
+msgstr "輕點移動上限 (公釐)"
+
+msgid "Tap to click"
+msgstr "輕點即點按"
+
+msgid "Tap with one finger"
+msgstr "單指輕點"
+
+msgid "Tap with one finger to click"
+msgstr "單指輕點即可點按"
+
+msgid "Tap with three fingers"
+msgstr "三指輕點"
+
+msgid "Tap with three fingers to look up"
+msgstr "三指輕點以查詢"
+
+msgid "Tap, then touch and move. The item stays held when you lift; tap once to drop it"
+msgstr "輕點，然後再次觸碰並移動。抬起手指後仍保持按住；輕點一次即可放下"
+
+msgid "Task View"
+msgstr "工作檢視"
+
+msgid "The MacPadify that runs is older and records only the first touchpad. Restart MacPadify"
+msgstr "執行中的 MacPadify 版本較舊，只能錄製第一個觸控板。請重新啟動 MacPadify"
+
+msgid "The Windows touchpad settings were not put back: {}."
+msgstr "未還原 Windows 觸控板設定：{}。"
+
+msgid "The entry that starts MacPadify at sign-in could not be fully changed. MacPadify keeps trying; an entry made with administrator rights can only be removed with them."
+msgstr "無法完全變更 MacPadify 的登入啟動項目。MacPadify 會繼續重試；以系統管理員權限建立的項目只能以該權限移除。"
+
+msgid "The gesture engine hit a problem and restarted. Gestures in progress were cancelled."
+msgstr "手勢引擎發生問題並已重新啟動。進行中的手勢已取消。"
+
+msgid "The list below shows each gesture as MacPadify sees it, and what it does."
+msgstr "下方清單顯示 MacPadify 辨識到的每個手勢及其作用。"
+
+msgid "The program's file name, such as photoshop.exe. Its gestures can then differ"
+msgstr "程式的檔案名稱，例如 photoshop.exe。之後可為其設定不同的手勢"
+
+msgid "The recording is empty: no touchpad input arrived ({})"
+msgstr "錄製內容為空：沒有收到觸控板輸入 ({})"
+
+msgid "The recording is empty: {} ({})"
+msgstr "錄製內容為空：{} ({})"
+
+msgid "The rows below apply to this app only"
+msgstr "以下各項僅適用於此應用程式"
+
+msgid "The saved Windows touchpad originals need attention: {}"
+msgstr "已儲存的 Windows 觸控板原始設定需要處理：{}"
+
+msgid "The settings file can't be read, so MacPadify is off and changes nothing in Windows."
+msgstr "無法讀取設定檔，因此 MacPadify 已關閉，不會變更 Windows 中的任何內容。"
+
+msgid "The settings file is damaged and could not be backed up, so MacPadify is off and changes nothing in Windows. The file is unchanged. Delete old settings.toml.bad files in the data folder, then try again."
+msgstr "設定檔已損毀且無法備份，因此 MacPadify 已關閉，不會變更 Windows 中的任何內容。檔案未變更。請刪除資料夾中舊的 settings.toml.bad 檔案，然後再試一次。"
+
+msgid "The settings file was damaged and is kept as settings.toml.bad, but a new one can't be written. MacPadify is off and changes nothing in Windows."
+msgstr "設定檔已損毀，並已保留為 settings.toml.bad，但無法寫入新檔案。MacPadify 已關閉，不會變更 Windows 中的任何內容。"
+
+msgid "The settings were saved by a newer MacPadify, so this one is off and changes nothing in Windows. The file is unchanged."
+msgstr "設定由較新版本的 MacPadify 儲存，因此本版本已關閉，不會變更 Windows 中的任何內容。檔案未變更。"
+
+msgid "The settings window and MacPadify are different versions. Restart MacPadify."
+msgstr "設定視窗與 MacPadify 的版本不同。請重新啟動 MacPadify。"
+
+msgid "The settings window stopped responding and was closed."
+msgstr "設定視窗停止回應，已關閉。"
+
+msgid "There is no key named {}"
+msgstr "沒有名為 {} 的按鍵"
+
+msgid "This command was started with another Windows account than the one that is signed in, so it would work on the wrong settings. Nothing was changed. Run it from your own account; if your account is not an administrator, without “Run as administrator”."
+msgstr "此命令由另一個 Windows 帳戶啟動，而非目前登入的帳戶，因此會作用於錯誤的設定。未做任何變更。請用您自己的帳戶執行；如果您的帳戶不是系統管理員，請勿使用「以系統管理員身分執行」。"
+
+msgid "This is the end of the text."
+msgstr "文字到此結束。"
+
+msgid "This isn't available in this version of MacPadify yet."
+msgstr "此版本的 MacPadify 尚不支援此功能。"
+
+msgid "This touchpad does not report how hard you press, so it has no force click. Pick another way"
+msgstr "此觸控板不會回報按壓力道，因此沒有用力點按。請選擇其他方式"
+
+msgid "Three finger drag"
+msgstr "三指拖移"
+
+msgid "Three fingers move the pointer without holding a button"
+msgstr "三指移動指標而不按住按鍵"
+
+msgid "Three-finger click"
+msgstr "三指點按"
+
+msgid "Three-finger drag on this touchpad"
+msgstr "此觸控板的三指拖移"
+
+msgid "Three-finger horizontal swipes switch desktops."
+msgstr "三指左右滑動用於切換桌面。"
+
+msgid "Three-finger swipe down"
+msgstr "三指向下滑動"
+
+msgid "Three-finger swipe left"
+msgstr "三指向左滑動"
+
+msgid "Three-finger swipe right"
+msgstr "三指向右滑動"
+
+msgid "Three-finger swipe up"
+msgstr "三指向上滑動"
+
+msgid "Three-finger tap"
+msgstr "三指輕點"
+
+msgid "Thumb zone (mm)"
+msgstr "拇指區域 (公釐)"
+
+msgid "Too many keys for one shortcut"
+msgstr "一個快速鍵包含的按鍵過多"
+
+msgid "Touchpad"
+msgstr "觸控板"
+
+msgid "Touchpad name"
+msgstr "觸控板名稱"
+
+msgid "Touchpad settings appear here once a precision touchpad is connected"
+msgstr "連接精確式觸控板後，此處會顯示其設定"
+
+msgid "Touchpad, {} contacts"
+msgstr "觸控板，{} 個接觸點"
+
+msgid "Trace"
+msgstr "追蹤"
+
+msgid "Tracking speed"
+msgstr "移動速度"
+
+msgid "Tracking speed on this touchpad"
+msgstr "此觸控板的移動速度"
+
+msgid "Try again"
+msgstr "再試一次"
+
+msgid "Try it"
+msgstr "試試看"
+
+msgid "Turn gestures off in this app"
+msgstr "在此應用程式中關閉手勢"
+
+msgid "Turn off Windows gestures that conflict with MacPadify"
+msgstr "關閉與 MacPadify 衝突的 Windows 手勢"
+
+msgid "Two-finger double tap"
+msgstr "雙指輕點兩下"
+
+msgid "Two-finger pinch"
+msgstr "雙指捏合"
+
+msgid "Two-finger scroll"
+msgstr "雙指捲動"
+
+msgid "Two-finger tap"
+msgstr "雙指輕點"
+
+msgid "Type the path of a program or file, or a web address"
+msgstr "請輸入程式或檔案的路徑，或網址"
+
+msgid "Undo"
+msgstr "復原"
+
+msgid "Use default settings and keep the old file as a backup"
+msgstr "使用預設設定，並將舊檔案保留為備份"
+
+msgid "Use this touchpad"
+msgstr "使用此觸控板"
+
+msgid "Volume Down"
+msgstr "降低音量"
+
+msgid "Volume Up"
+msgstr "提高音量"
+
+msgid "Warnings"
+msgstr "警告"
+
+msgid "While Windows scrolls, browsers do the two-finger swipe themselves"
+msgstr "由 Windows 處理捲動時，瀏覽器會自行處理雙指滑動"
+
+msgid "Windows"
+msgstr "Windows"
+
+msgid "Windows did not accept this shortcut yet. MacPadify keeps trying."
+msgstr "Windows 尚未接受此快速鍵。MacPadify 會繼續重試。"
+
+msgid "Windows did not say which account approved the prompt ({}). Nothing was changed"
+msgstr "Windows 未說明是哪個帳戶核准了提示 ({})。未做任何變更"
+
+msgid "Windows pinch zoom is off because the MacPadify scroll engine owns pinch."
+msgstr "Windows 的縮放手勢已關閉，因為縮放手勢由 MacPadify 捲動引擎處理。"
+
+msgid "Windows' touchpad settings are not all changed yet. MacPadify keeps trying."
+msgstr "Windows 觸控板設定尚未全部變更。MacPadify 會繼續重試。"
+
+msgid "Work with administrator apps"
+msgstr "在系統管理員應用程式中運作"
+
+msgid "Your own account must be an administrator. MacPadify restarts"
+msgstr "您的帳戶必須是系統管理員。MacPadify 會重新啟動"
+
+msgid "Zoom In"
+msgstr "放大"
+
+msgid "Zoom Out"
+msgstr "縮小"
+
+msgid "Zoom Reset"
+msgstr "重設縮放"
+
+msgid "Zoom in or out"
+msgstr "放大或縮小"
+
+msgid "nothing was changed, because Windows did not say how MacPadify starts at sign-in ({})"
+msgstr "未做任何變更，因為 Windows 未說明 MacPadify 在登入時如何啟動 ({})"
+
+msgid "the Windows prompt was approved with another Windows account than the one that runs MacPadify. Nothing was changed. This setting works only when Windows elevates your own account: it must be an administrator, and Windows' Administrator protection must be off"
+msgstr "Windows 提示由另一個 Windows 帳戶核准，而非執行 MacPadify 的帳戶。未做任何變更。僅當 Windows 提升您自己的帳戶時此設定才有效：該帳戶必須是系統管理員，且必須關閉 Windows 的系統管理員保護"
+
+msgid "the Windows prompt was not approved with your own Windows account, or Windows did not say with which. Nothing was changed"
+msgstr "Windows 提示並非以您自己的 Windows 帳戶核准，或 Windows 未說明是哪個帳戶。未做任何變更"
+
+msgid "the helper failed (exit code {})"
+msgstr "輔助程式失敗 (結束代碼 {})"
+
+msgid "the new agent does not answer: {}"
+msgstr "新的代理程式沒有回應：{}"
+
+msgid "the running MacPadify could not be stopped; quit it and try again"
+msgstr "無法停止執行中的 MacPadify；請結束後再試一次"
+
+msgid "the running agent did not stop in time. If MacPadify is not running, start it again yourself"
+msgstr "執行中的代理程式未及時停止。如果 MacPadify 未執行，請自行重新啟動"
+
+msgid "the settings file could not be read"
+msgstr "無法讀取設定檔"
+
+msgid "the settings file could not be used"
+msgstr "無法使用設定檔"
+
+msgid "the touchpad was disconnected"
+msgstr "觸控板已中斷連線"
+
+msgid "windows-originals.toml is kept; run macpadify --restore-windows again once the cause is fixed."
+msgstr "windows-originals.toml 已保留；排除原因後請再次執行 macpadify --restore-windows。"
+
+msgid "would run: {}"
+msgstr "將執行：{}"
+
+msgid "{} does not say whose touchpad settings it holds, and Windows did not say who is signed in. Sign in to Windows as the user of MacPadify and run this command from that desktop"
+msgstr "{} 未說明其中的觸控板設定屬於誰，Windows 也未說明目前登入的是誰。請以 MacPadify 的使用者身分登入 Windows，並在該桌面執行此命令"
+
+msgid "{} holds the touchpad settings of another Windows account, so no Windows touchpad setting is changed: run macpadify --restore-windows as that account, then start MacPadify again here. If that account no longer exists, delete the file"
+msgstr "{} 儲存的是另一個 Windows 帳戶的觸控板設定，因此不會變更任何 Windows 觸控板設定：請用該帳戶執行 macpadify --restore-windows，然後在此處重新啟動 MacPadify。如果該帳戶已不存在，請刪除此檔案"
+
+msgid "{} in {}"
+msgstr "{} ({})"
+
+msgid "{} reports were lost"
+msgstr "遺失了 {} 個報告"
+
+msgid "{} to {}"
+msgstr "{}到{}"
+
+msgid "{}, and it does not stop: {}"
+msgstr "{}，而且無法停止：{}"
+
+msgid "{}. Quit MacPadify if it runs, then start it again yourself"
+msgstr "{}。如果 MacPadify 正在執行，請結束，然後自行重新啟動"
+
+msgid "{}. The previous mode could not be put back: {}"
+msgstr "{}。無法還原先前的模式：{}"
+
+msgid "{}. The rights MacPadify had are not known, so it starts without administrator rights"
+msgstr "{}。MacPadify 先前的權限不明，因此將不以系統管理員權限啟動"

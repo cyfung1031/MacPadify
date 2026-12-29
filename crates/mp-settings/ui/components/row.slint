@@ -60,7 +60,7 @@ export component Row inherits Rectangle {
 
 // "▸ Fine tuning" expander.
 export component Disclosure inherits VerticalLayout {
-    in property <string> title: "Fine tuning";
+    in property <string> title: @tr("Fine tuning");
     in-out property <bool> open: false;
     spacing: 4px;
     Rectangle {

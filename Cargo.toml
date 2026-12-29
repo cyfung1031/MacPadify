@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/mp-core",
     "crates/mp-config",
+    "crates/mp-i18n",
     "crates/mp-engine",
     "crates/mp-actions",
     "crates/mp-ipc",
@@ -39,6 +40,7 @@ dbg_macro = "warn"
 [workspace.dependencies]
 mp-core = { path = "crates/mp-core" }
 mp-config = { path = "crates/mp-config" }
+mp-i18n = { path = "crates/mp-i18n" }
 mp-engine = { path = "crates/mp-engine" }
 mp-actions = { path = "crates/mp-actions" }
 mp-ipc = { path = "crates/mp-ipc" }

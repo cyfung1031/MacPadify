@@ -10,12 +10,13 @@ use mp_config::{
     normalize, KeyChord, LoadHealth, Loaded, Paths, Settings, SettingsStore, SystemPlan, Warning,
 };
 use mp_core::{CommandBatch, DeviceId, DeviceInfo, DeviceKey};
+use mp_i18n::{tf, Lang};
 use mp_ipc::{
     AgentState, AgentStatus, AgentToUi, Capabilities, StartupAction, StartupConflict, UiToAgent,
     PROTOCOL_VERSION,
 };
 use mp_platform::backoff::Backoff;
-use mp_platform::startup::Conflict;
+use mp_platform::startup::{Conflict, Slot};
 use mp_platform::{
     Autostart, AutostartMode, Elevation, HelperExit, Hotkeys, InputSource, OutputSink, Platform,
     SingleInstance, SuppressPolicy, Suppressor, SystemTouchpad, Tray, TrayCommand, TrayState,
@@ -1155,6 +1156,9 @@ impl App {
         if std::env::var_os("MACPADIFY_LOG").is_none() {
             log::set_max_level(crate::level_filter(self.settings.general.log_level));
         }
+        // The tray menu, and the entry at sign-in below, are text.
+        let language = &self.settings.general.language;
+        mp_i18n::set_language(Lang::resolve(language, &mp_platform::ui_language()));
         let ownership = self.ownership();
         let policy = if ownership == Ownership::MacPadify {
             crate::suppress_policy(&self.settings)
@@ -1390,7 +1394,7 @@ impl App {
             self.startup_conflict_id += 1;
             StartupConflict {
                 id: self.startup_conflict_id,
-                entry: c.to_string(),
+                entry: conflict_text(c),
                 action: match (c.other_user, c.removes()) {
                     (true, _) => None,
                     (_, true) => Some(StartupAction::Remove),
@@ -1701,6 +1705,17 @@ impl App {
             && self.startup_conflict.is_none()
             && self.ownership() == Ownership::MacPadify
             && self.originals.uses_registry()
+    }
+}
+
+/// What General shows for an entry at sign-in that is not MacPadify's.
+fn conflict_text(c: &Conflict) -> String {
+    let command: &str = &c.entry.command;
+    match (c.slot, c.other_user) {
+        (Slot::Run, false) => tf("Run entry: {}", &[command]),
+        (Slot::Run, true) => tf("Run entry of another Windows user: {}", &[command]),
+        (Slot::Task, false) => tf("Logon task: {}", &[command]),
+        (Slot::Task, true) => tf("Logon task of another Windows user: {}", &[command]),
     }
 }
 
@@ -3368,7 +3383,7 @@ mod tests {
         assert_eq!(entries.0.lock().unwrap().run, Entry::Current);
         assert_eq!(entries.0.lock().unwrap().task, other_entry("task.exe -b"));
         let second = shown(&app);
-        assert_eq!(second.entry, "logon task: task.exe -b");
+        assert_eq!(second.entry, "Logon task: task.exe -b");
         assert_eq!(second.action, Some(StartupAction::Remove));
         // A double click: the second one still means the first entry.
         claim(&mut app, first.id);

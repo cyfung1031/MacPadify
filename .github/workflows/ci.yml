@@ -141,6 +141,25 @@ jobs:
       - name: Check that no C runtime DLL is needed
         shell: pwsh
         run: .github/scripts/check-imports.ps1 target/release/macpadify.exe
+      - name: Check size, icon, version and manifest
+        shell: pwsh
+        run: .github/scripts/check-exe.ps1 target/release/macpadify.exe
+      - name: Check that signing works (throwaway certificate)
+        shell: pwsh
+        run: |
+          Copy-Item target/release/macpadify.exe "$env:RUNNER_TEMP/signed.exe"
+          .github/scripts/sign.ps1 "$env:RUNNER_TEMP/signed.exe" -Test
+      - name: Run the executable
+        shell: pwsh
+        run: .github/scripts/smoke.ps1 target/release/macpadify.exe
+      - name: Upload the pictures of the window
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: smoke-pictures
+          path: smoke/
+          if-no-files-found: ignore
+          retention-days: 14
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: upload
         with:

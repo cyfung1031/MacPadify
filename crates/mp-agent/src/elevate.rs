@@ -28,6 +28,7 @@
 use std::time::{Duration, Instant};
 
 use mp_config::{Paths, SettingsStore};
+use mp_i18n::{t, tf};
 use mp_ipc::{read_message, write_message, AgentToUi, Watchdog};
 use mp_platform::sid::UserSid;
 use mp_platform::{AutostartMode, Platform};
@@ -64,11 +65,14 @@ pub fn helper_failure(code: u32) -> Option<String> {
     match i32::try_from(code) {
         Ok(0) => None,
         Ok(EXIT_REFUSED) => Some(
-            "the Windows prompt was not approved with your own Windows account, or Windows did not \
-             say with which. Nothing was changed"
-                .into(),
+            t("the Windows prompt was not approved with your own Windows account, or Windows did not \
+               say with which. Nothing was changed")
+            .into(),
         ),
-        _ => Some(format!("the helper failed (exit code {code})")),
+        _ => Some(tf(
+            "the helper failed (exit code {})",
+            &[&code.to_string()],
+        )),
     }
 }
 
@@ -86,11 +90,11 @@ pub fn check_session_user(
     match (own, session) {
         // A Microsoft account's own name has an alias SID (S-1-11-…), which no token has.
         (Ok(own), Ok(session)) if own != session && !session.is_microsoft_account_alias() => Err(
-            "This command was started with another Windows account than the one that is signed in, \
-             so it would work on the wrong settings. Nothing was changed. Run it from your own \
-             account; if your account is not an administrator, without \u{201c}Run as \
-             administrator\u{201d}."
-                .into(),
+            t("This command was started with another Windows account than the one that is signed in, \
+               so it would work on the wrong settings. Nothing was changed. Run it from your own \
+               account; if your account is not an administrator, without \u{201c}Run as \
+               administrator\u{201d}.")
+            .into(),
         ),
         _ => Ok(()),
     }
@@ -102,13 +106,14 @@ pub fn check_user(agent: &UserSid, own: mp_platform::Result<UserSid>) -> Result<
     match own {
         Ok(own) if own == *agent => Ok(()),
         Ok(_) => Err(
-            "the Windows prompt was approved with another Windows account than the one that runs \
-             MacPadify. Nothing was changed. This setting works only when Windows elevates your own \
-             account: it must be an administrator, and Windows' Administrator protection must be off"
-                .into(),
+            t("the Windows prompt was approved with another Windows account than the one that runs \
+               MacPadify. Nothing was changed. This setting works only when Windows elevates your own \
+               account: it must be an administrator, and Windows' Administrator protection must be off")
+            .into(),
         ),
-        Err(e) => Err(format!(
-            "Windows did not say which account approved the prompt ({e}). Nothing was changed"
+        Err(e) => Err(tf(
+            "Windows did not say which account approved the prompt ({}). Nothing was changed",
+            &[&e.to_string()],
         )),
     }
 }
@@ -128,7 +133,7 @@ pub fn switch(host: &mut impl Host, store: &SettingsStore, on: bool) -> Result<(
     let loaded = store.load_checked();
     if !loaded.health.intent_known() {
         // Settings that could not be read are never written over.
-        let cause = "the settings file could not be used".to_owned();
+        let cause = t("the settings file could not be used").to_owned();
         return Err(run_again(host, on, rights, cause));
     }
     let general = &loaded.settings.general;
@@ -136,9 +141,10 @@ pub fn switch(host: &mut impl Host, store: &SettingsStore, on: bool) -> Result<(
     let before = match host.autostart() {
         Ok(mode) => (general.work_with_admin_apps, mode),
         Err(e) => {
-            let cause = format!(
+            let cause = tf(
                 "nothing was changed, because Windows did not say how MacPadify starts at sign-in \
-                 ({e})"
+                 ({})",
+                &[&e],
             );
             return Err(run_again(host, on, rights, cause));
         }
@@ -149,7 +155,7 @@ pub fn switch(host: &mut impl Host, store: &SettingsStore, on: bool) -> Result<(
             Err(e) => {
                 // The role was given back to start the agent.
                 host.stop_agent()
-                    .map_err(|stop| format!("{e}, and it does not stop: {stop}"))?;
+                    .map_err(|stop| tf("{}, and it does not stop: {}", &[&e, &stop]))?;
                 e
             }
         },
@@ -158,7 +164,10 @@ pub fn switch(host: &mut impl Host, store: &SettingsStore, on: bool) -> Result<(
     };
     if let Err(e) = configure(host, store, before.0, before.1) {
         log::error!("putting the previous administrator mode back failed: {e}");
-        cause = format!("{cause}. The previous mode could not be put back: {e}");
+        cause = tf(
+            "{}. The previous mode could not be put back: {}",
+            &[&cause, &e],
+        );
     }
     Err(run_again(host, on, rights, cause))
 }
@@ -169,10 +178,12 @@ fn start(host: &mut impl Host, elevated: bool) -> Result<(), String> {
     if host.agent_is_elevated()? == elevated {
         return Ok(());
     }
-    Err(format!(
-        "MacPadify runs {} administrator rights",
-        if elevated { "without" } else { "still with" }
-    ))
+    Err(if elevated {
+        t("MacPadify runs without administrator rights")
+    } else {
+        t("MacPadify runs still with administrator rights")
+    }
+    .into())
 }
 
 /// Starts the agent without administrator rights, more than once if need be. At most one agent runs
@@ -185,7 +196,12 @@ fn start_normal(host: &mut impl Host) -> Result<(), String> {
         host.stop_agent()?;
         result = start(host, false);
     }
-    result.map_err(|e| format!("{e}. Quit MacPadify if it runs, then start it again yourself"))
+    result.map_err(|e| {
+        tf(
+            "{}. Quit MacPadify if it runs, then start it again yourself",
+            &[&e],
+        )
+    })
 }
 
 /// After the failure `cause`: brings an agent back with the `rights` it had, but never with
@@ -193,8 +209,9 @@ fn start_normal(host: &mut impl Host) -> Result<(), String> {
 /// user.
 fn run_again(host: &mut impl Host, on: bool, rights: Option<bool>, mut cause: String) -> String {
     if on && rights.is_none() {
-        cause.push_str(
-            ". The rights MacPadify had are not known, so it starts without administrator rights",
+        cause = tf(
+            "{}. The rights MacPadify had are not known, so it starts without administrator rights",
+            &[&cause],
         );
     }
     if on && rights == Some(true) {
@@ -222,7 +239,7 @@ fn configure(
     host.set_autostart(autostart)?;
     let loaded = store.load_checked();
     if !loaded.health.intent_known() {
-        return Err("the settings file could not be read".into());
+        return Err(t("the settings file could not be read").into());
     }
     let mut settings = loaded.settings;
     settings.general.work_with_admin_apps = admin;
@@ -261,11 +278,11 @@ impl Host for RealHost {
         self.platform = crate::take_over();
         match self.platform {
             Some(_) => Ok(()),
-            None => Err(
+            None => Err(t(
                 "the running agent did not stop in time. If MacPadify is not running, start it \
-                 again yourself"
-                    .into(),
-            ),
+                   again yourself",
+            )
+            .into()),
         }
     }
 
@@ -299,7 +316,7 @@ impl Host for RealHost {
             match ask_agent() {
                 Ok(elevated) => return Ok(elevated),
                 Err(e) if Instant::now() >= deadline => {
-                    return Err(format!("the new agent does not answer: {e}"))
+                    return Err(tf("the new agent does not answer: {}", &[&e]))
                 }
                 Err(_) => std::thread::sleep(Duration::from_millis(250)),
             }

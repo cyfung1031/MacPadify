@@ -18,6 +18,7 @@ mod system;
 use std::time::{Duration, Instant};
 
 use mp_config::{LogLevel, Paths, SecondaryClick, Settings};
+use mp_i18n::{t, tf, Lang};
 use mp_ipc::{write_message, UiToAgent};
 use mp_platform::mock::MockOptions;
 use mp_platform::sid::UserSid;
@@ -117,12 +118,22 @@ fn claim(
 }
 
 /// Why a maintenance command could not take the agent role. The log has the details.
-const NOT_STOPPED: &str = "the running MacPadify could not be stopped; quit it and try again";
+fn not_stopped() -> String {
+    t("the running MacPadify could not be stopped; quit it and try again").into()
+}
+
+/// Sets the language of the messages: the one in the settings, or without `paths`, the one Windows
+/// uses. The agent does this itself.
+pub fn use_language(paths: Option<&Paths>) {
+    let setting = paths.and_then(|p| mp_config::SettingsStore::new(p.settings()).peek_language());
+    let setting = setting.as_deref().unwrap_or("system");
+    mp_i18n::set_language(Lang::resolve(setting, &mp_platform::ui_language()));
+}
 
 /// `macpadify --restore-windows`: stop a running agent, put Windows touchpad settings back. An
 /// error is the text for the user, also for the functions below.
 pub fn restore_windows(paths: &Paths) -> Result<(), String> {
-    let mut platform = take_over().ok_or(NOT_STOPPED)?;
+    let mut platform = take_over().ok_or_else(not_stopped)?;
     let mut originals = system::Originals::load(&recovery_paths(paths, ALWAYS_MOCK));
     let restored = originals.restore(platform.system_touchpad.as_mut());
     restored.map_err(|e| restore_failure_message(&e, originals.restore_retry_hint()))
@@ -131,7 +142,7 @@ pub fn restore_windows(paths: &Paths) -> Result<(), String> {
 /// `macpadify --uninstall`: the portable app's uninstaller. Removes autostart and the elevated
 /// logon task and restores Windows settings; the user then deletes the exe (and data folder).
 pub fn uninstall(paths: &Paths) -> Result<(), String> {
-    let mut platform = take_over().ok_or(NOT_STOPPED)?;
+    let mut platform = take_over().ok_or_else(not_stopped)?;
     let recovery = recovery_paths(paths, ALWAYS_MOCK);
     // Asked now: the agent that was just stopped may have restored them.
     let access = originals_access(&recovery);
@@ -164,8 +175,9 @@ fn remove_from_account(
             log::info!("nothing to restore for this account: {why}");
             None
         }
-        system::Access::Unverified(why) => Some(format!(
-            "The Windows touchpad settings were not put back: {why}."
+        system::Access::Unverified(why) => Some(tf(
+            "The Windows touchpad settings were not put back: {}.",
+            &[&why],
         )),
     };
     let autostart = Registration::new(recovery).set_mode(autostart, AutostartMode::Off, None);
@@ -186,22 +198,28 @@ fn remove_from_account(
 /// The text for an uninstall that left an entry at sign-in.
 fn autostart_failure_message(e: &mp_platform::Error) -> String {
     match e {
-        mp_platform::Error::AutostartConflict(what) => format!(
-            "An entry at sign-in was left alone, because it does not start this MacPadify ({what}). \
-             If nothing needs it, remove it yourself"
+        mp_platform::Error::AutostartConflict(what) => tf(
+            "An entry at sign-in was left alone, because it does not start this MacPadify ({}). \
+             If nothing needs it, remove it yourself",
+            &[&what.to_string()],
         ),
-        e => format!("MacPadify could not remove its entry at sign-in: {e}"),
+        e => tf(
+            "MacPadify could not remove its entry at sign-in: {}",
+            &[&e.to_string()],
+        ),
     }
 }
 
 /// The text for a failed restore. `hint` says what happens to the originals file when it is
 /// kept; a damaged file is instead named by the error itself, with the step the user must take.
 fn restore_failure_message(e: &mp_platform::Error, hint: Option<&str>) -> String {
+    let failed = tf(
+        "MacPadify could not put the Windows touchpad settings back: {}.",
+        &[&e.to_string()],
+    );
     match hint {
-        Some(hint) => {
-            format!("MacPadify could not put the Windows touchpad settings back: {e}. {hint}")
-        }
-        None => format!("MacPadify could not put the Windows touchpad settings back: {e}."),
+        Some(hint) => format!("{failed} {hint}"),
+        None => failed,
     }
 }
 
@@ -222,7 +240,7 @@ pub fn check_originals_owner(paths: &Paths) -> Result<(), String> {
     match originals_access(paths) {
         system::Access::Allowed => Ok(()),
         system::Access::OtherAccount(why) | system::Access::Unverified(why) => {
-            Err(format!("Nothing was changed: {why}."))
+            Err(tf("Nothing was changed: {}.", &[&why]))
         }
     }
 }
@@ -253,7 +271,10 @@ pub fn apply_elevation(on: bool, paths: &Paths) -> Result<(), String> {
 }
 
 fn elevation_failure(e: &str) -> String {
-    format!("Changing \u{201c}Work with administrator apps\u{201d} failed: {e}.")
+    tf(
+        "Changing \u{201c}Work with administrator apps\u{201d} failed: {}.",
+        &[e],
+    )
 }
 
 /// Ask a running agent to quit and wait until this process can claim the agent role.

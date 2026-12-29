@@ -1,0 +1,125 @@
+# Runs the release executable on Windows without a touchpad:
+# 1. the mock agent replays gestures for -Minutes; its memory and handles must stay flat;
+# 2. the settings window opens in every language, is photographed and closes;
+# 3. the real agent starts, and --uninstall stops it, puts everything back and leaves nothing behind.
+# It cannot show that gestures work: that needs a touchpad.
+param([Parameter(Mandatory)][string]$Exe, [double]$Minutes = 3, [string]$Pictures = 'smoke')
+$ErrorActionPreference = 'Stop'
+
+$dir = Join-Path ([IO.Path]::GetTempPath()) "macpadify-smoke-$([guid]::NewGuid())"
+$data = Join-Path $dir 'MacPadifyData'
+New-Item -ItemType Directory $data, $Pictures -Force | Out-Null
+Copy-Item $Exe (Join-Path $dir 'macpadify.exe')
+$app = Join-Path $dir 'macpadify.exe'
+$recording = (Resolve-Path (Join-Path $PSScriptRoot 'smoke.mprec')).Path
+$roaming = Join-Path $env:APPDATA 'MacPadify'
+$runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+$started = @()
+
+function Start-App([string[]]$Arguments) {
+    $p = Start-Process $app -ArgumentList $Arguments -PassThru
+    $null = $p.Handle # keeps the exit code readable
+    $script:started += $p
+    $p
+}
+function Assert-Running($Process, [string]$What) {
+    if ($Process.HasExited) { throw "$What ended with exit code $($Process.ExitCode)" }
+}
+function Measure-App($Process) {
+    $Process.Refresh()
+    [pscustomobject]@{ MB = [math]::Round($Process.PrivateMemorySize64 / 1MB, 1); Handles = $Process.HandleCount }
+}
+# A command that fails shows a message box, so it is given a time limit.
+function Invoke-App([string[]]$Arguments) {
+    $p = Start-App $Arguments
+    if (-not $p.WaitForExit(60000)) { throw "$Arguments did not end" }
+    if ($p.ExitCode -ne 0) { throw "$Arguments ended with exit code $($p.ExitCode)" }
+}
+function Set-Language([string]$Tag) {
+    "version = 1`n[general]`nlanguage = `"$Tag`"`n" | Set-Content -NoNewline (Join-Path $data 'settings.toml')
+}
+
+Add-Type -AssemblyName System.Drawing, System.Windows.Forms
+function Save-Screen([string]$Name) {
+    $b = [Windows.Forms.SystemInformation]::VirtualScreen
+    $picture = [Drawing.Bitmap]::new($b.Width, $b.Height)
+    $graphics = [Drawing.Graphics]::FromImage($picture)
+    $graphics.CopyFromScreen($b.Left, $b.Top, 0, 0, $b.Size)
+    $picture.Save((Join-Path (Resolve-Path $Pictures) "$Name.png"))
+    $graphics.Dispose(); $picture.Dispose()
+}
+
+try {
+    # 1. Soak.
+    $agent = Start-App '--background', '--mock', '--script', "`"$recording`"", '--loop'
+    Start-Sleep 30
+    Assert-Running $agent 'the mock agent'
+    $before = Measure-App $agent
+    Start-Sleep ([int]($Minutes * 60))
+    Assert-Running $agent 'the mock agent'
+    $after = Measure-App $agent
+    $line = "Mock agent: $($before.MB) MB, $($before.Handles) handles; $Minutes min of gestures later $($after.MB) MB, $($after.Handles) handles"
+    Write-Host $line
+    if ($env:GITHUB_STEP_SUMMARY) { "- $line" | Out-File -Append $env:GITHUB_STEP_SUMMARY }
+    if ($after.MB - $before.MB -gt 2) { throw 'the memory of the agent grows' }
+    if ($after.Handles - $before.Handles -gt 20) { throw 'the agent leaks handles' }
+    Stop-Process $agent; $agent.WaitForExit()
+
+    # 2. The window.
+    $env:MACPADIFY_MOCK = '1'
+    foreach ($tag in 'en-US', 'fr-FR', 'ja-JP', 'zh-CN', 'zh-TW') {
+        Set-Language $tag
+        $agent = Start-App '--background', '--mock'
+        Start-Sleep 2
+        Assert-Running $agent 'the mock agent'
+        $window = Start-App '--settings'
+        for ($i = 0; $i -lt 40 -and $window.MainWindowHandle -eq 0; $i++) {
+            Start-Sleep -Milliseconds 500
+            Assert-Running $window "the settings window ($tag)"
+            $window.Refresh()
+        }
+        if ($window.MainWindowTitle -ne 'MacPadify') { throw "the window did not open ($tag): '$($window.MainWindowTitle)'" }
+        Start-Sleep 3
+        Assert-Running $window "the settings window ($tag)"
+        Save-Screen "settings-$tag"
+        $m = Measure-App $window
+        Write-Host "Settings window ($tag): $($m.MB) MB, $($m.Handles) handles"
+        $null = $window.CloseMainWindow()
+        if (-not $window.WaitForExit(15000)) { throw "the window did not close ($tag)" }
+        if ($window.ExitCode -ne 0) { throw "the window ended with exit code $($window.ExitCode) ($tag)" }
+        Assert-Running $agent 'the mock agent, after its window closed,'
+        Stop-Process $agent; $agent.WaitForExit()
+    }
+    Remove-Item Env:MACPADIFY_MOCK
+
+    # 3. The real platform.
+    Set-Language 'system'
+    $agent = Start-App '--background'
+    Start-Sleep 10
+    Assert-Running $agent 'the agent'
+    $m = Measure-App $agent
+    Write-Host "Agent: $($m.MB) MB, $($m.Handles) handles"
+    $entry = (Get-ItemProperty $runKey).PSObject.Properties | Where-Object { "$($_.Value)" -like "*$dir*" }
+    if (-not $entry) { throw 'the agent did not register itself for sign-in' }
+    $again = Start-App '--background'
+    if (-not $again.WaitForExit(15000)) { throw 'a second agent keeps running' }
+    Assert-Running $agent 'the agent, after a second start,'
+    Invoke-App '--uninstall'
+    if (-not $agent.WaitForExit(15000)) { throw '--uninstall left the agent running' }
+    if ($agent.ExitCode -ne 0) { throw "the agent ended with exit code $($agent.ExitCode)" }
+    $entry = (Get-ItemProperty $runKey).PSObject.Properties | Where-Object { "$($_.Value)" -like "*$dir*" }
+    if ($entry) { throw "--uninstall left the sign-in entry $($entry.Name)" }
+    if (Test-Path $roaming) { throw "a portable run wrote to $roaming" }
+    if (Test-Path (Join-Path $data 'windows-originals.toml')) { throw '--uninstall left saved Windows settings behind' }
+    Write-Host 'The smoke test passed.'
+} catch {
+    try { Save-Screen 'failure' } catch { Write-Host "no picture: $_" }
+    throw
+} finally {
+    $started | Where-Object { -not $_.HasExited } | Stop-Process -ErrorAction SilentlyContinue
+    Get-ChildItem $dir -Recurse -Include *.log, *.log.* -File | ForEach-Object {
+        Write-Host "::group::$($_.FullName)"
+        Get-Content $_ -Tail 200
+        Write-Host '::endgroup::'
+    }
+}

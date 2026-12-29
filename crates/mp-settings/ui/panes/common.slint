@@ -28,7 +28,7 @@ export component TickSlider inherits HorizontalLayout {
     Text { text: root.low; font-size: 11px; vertical-alignment: center; accessible-role: none; }
     Slider {
         accessible-label: root.label;
-        accessible-description: root.low + " to " + root.high;
+        accessible-description: @tr("{} to {}", root.low, root.high);
         enabled: Bridge.loaded && root.ready;
         minimum: root.minimum;
         maximum: root.maximum;
@@ -53,8 +53,8 @@ export component BindingPicker inherits HorizontalLayout {
     in property <bool> app;
     spacing: 8px;
     if root.custom: Button {
-        text: "Edit…";
-        accessible-label: "Edit the action for " + root.label;
+        text: @tr("Edit…");
+        accessible-label: @tr("Edit the action for {}", root.label);
         enabled: Bridge.loaded;
         clicked => { Bridge.edit-action(root.app, root.binding-key); }
     }
@@ -87,13 +87,13 @@ export component ShortcutField inherits HorizontalLayout {
         accessible-label: root.label;
         width: 170px;
         enabled: root.ready && !root.recording;
-        placeholder-text: root.recording ? "Press the keys…" : "Ctrl+Shift+K";
+        placeholder-text: root.recording ? @tr("Press the keys…") : "Ctrl+Shift+K";
         text <=> root.chord;
         accepted => { root.accepted(); }
     }
     Button {
-        text: root.recording ? "Cancel" : "Record";
-        accessible-label: root.recording ? "Stop recording" : "Record " + root.label;
+        text: root.recording ? @tr("Cancel") : @tr("Record");
+        accessible-label: root.recording ? @tr("Stop recording") : @tr("Record {}", root.label);
         enabled: root.ready;
         clicked => {
             root.recording = !root.recording;

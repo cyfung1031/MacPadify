@@ -2543,6 +2543,7 @@ dependencies = [
  "mp-config",
  "mp-core",
  "mp-engine",
+ "mp-i18n",
  "mp-ipc",
  "mp-platform",
  "mp-replay",
@@ -2584,6 +2585,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "mp-i18n"
+version = "0.1.0"
+
+[[package]]
 name = "mp-ipc"
 version = "0.1.0"
 dependencies = [
@@ -2602,6 +2607,7 @@ dependencies = [
  "log",
  "mp-config",
  "mp-core",
+ "mp-i18n",
  "mp-ipc",
  "thiserror 2.0.24",
  "windows 0.101.0",
@@ -2627,6 +2633,7 @@ dependencies = [
  "log",
  "mp-config",
  "mp-core",
+ "mp-i18n",
  "mp-ipc",
  "mp-platform",
  "slint",

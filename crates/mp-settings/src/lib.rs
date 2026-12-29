@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::Sender;
 use edit_gate::{EditGate, Reply};
 use mp_config::{Settings, Warning};
+use mp_i18n::{t, tf, Lang};
 use mp_ipc::{AgentToUi, StartupAction, UiToAgent};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
@@ -53,6 +54,8 @@ struct State {
     startup_conflict: Option<(u64, Instant)>,
     /// What the action editor edits, while it is open.
     editing: Option<EditTarget>,
+    /// What the agent said last, to say it again in another language.
+    status: Option<mp_ipc::AgentStatus>,
     /// The agent records the touchpad it is told to (`Capabilities::record_device`).
     record_device: bool,
     /// Bound once to the Bridge and updated in place (no new model per frame).
@@ -136,7 +139,10 @@ pub fn run() -> i32 {
 fn run_window() -> Result<(), slint::PlatformError> {
     let ui = AppWindow::new()?;
     let bridge = ui.global::<Bridge<'_>>();
+    // Until the settings arrive, the language of Windows.
+    use_language(Lang::resolve("system", &mp_platform::ui_language()));
     vm::install_options(&bridge);
+    bridge.set_reduce_motion(mp_platform::reduce_motion());
     STATE.with(|s| {
         let s = s.borrow();
         bridge.set_live_contacts(ModelRc::from(s.live_contacts.clone()));
@@ -184,7 +190,7 @@ fn run_window() -> Result<(), slint::PlatformError> {
                 .unwrap_or_default()
         })
     });
-    bridge.on_preview_spec(|id| previews::spec(&id));
+    bridge.on_preview_spec(|id, _serial| previews::spec(&id));
     {
         let weak = ui.as_weak();
         bridge.on_open_sandbox(move |open| {
@@ -292,10 +298,10 @@ fn open_editor(ui: &AppWindow, app: bool, key: &str) {
         .iter()
         .chain(vm::EXTRA_BINDINGS)
         .find(|(k, _)| *k == key)
-        .map_or(key, |(_, title)| title);
+        .map_or("", |(_, title)| *title);
     b.set_editor_title(match &target.app {
-        Some(app) => format!("{title} in {app}").into(),
-        None => title.into(),
+        Some(app) => tf("{} in {}", &[t(title), app]).into(),
+        None => t(title).into(),
     });
     b.set_editor_error("".into());
     STATE.with(|s| {
@@ -579,8 +585,13 @@ fn on_incoming(ui: &AppWindow, st: &mut State, incoming: Incoming) {
                 st.gesture_log.insert(
                     0,
                     LogRow {
-                        gesture: entry.gesture.into(),
-                        action: entry.action.unwrap_or_default().into(),
+                        gesture: vm::gesture_text(&entry.gesture).into(),
+                        action: entry
+                            .action
+                            .as_ref()
+                            .map(vm::action_text)
+                            .unwrap_or_default()
+                            .into(),
                         skipped: entry.skipped_in_sandbox,
                     },
                 );
@@ -629,7 +640,29 @@ fn on_incoming(ui: &AppWindow, st: &mut State, incoming: Incoming) {
     }
 }
 
+/// Shows this window in `lang` from now on.
+fn use_language(lang: Lang) {
+    mp_i18n::set_language(lang);
+    // The markup's own text is English.
+    let tag = if lang == Lang::English {
+        ""
+    } else {
+        lang.tag()
+    };
+    if let Err(e) = slint::select_bundled_translation(tag) {
+        log::error!("the window has no text in {lang:?}: {e}");
+    }
+}
+
 fn refresh(b: &Bridge<'_>, st: &State) {
+    let lang = Lang::resolve(&st.settings.general.language, &mp_platform::ui_language());
+    if lang != mp_i18n::language() {
+        use_language(lang);
+        vm::install_options(b);
+        if let Some(status) = &st.status {
+            write_status(b, status, st.settings.general.enabled);
+        }
+    }
     vm::write(b, &st.settings);
     if b.get_held() {
         // Stand-in settings say "on", but the agent is off until the file is sorted out.
@@ -661,7 +694,7 @@ fn record_request(
 ) -> Result<UiToAgent, &'static str> {
     if on && !can_pick && picked != devices.first().map(|d| d.id) {
         return Err(
-            "The MacPadify that runs is older and records only the first touchpad. Restart MacPadify",
+            t("The MacPadify that runs is older and records only the first touchpad. Restart MacPadify"),
         );
     }
     Ok(UiToAgent::Record {
@@ -681,19 +714,20 @@ fn recording_text(
 ) -> String {
     let mut problems = Vec::new();
     if disconnected {
-        problems.push("the touchpad was disconnected".to_owned());
+        problems.push(t("the touchpad was disconnected").to_owned());
     }
     if let Some(n @ 1..) = dropped {
-        problems.push(format!("{n} reports were lost"));
+        problems.push(tf("{} reports were lost", &[&n.to_string()]));
     }
-    match (reports, problems.join(" and ")) {
-        (Some(0), why) if why.is_empty() => {
-            format!("The recording is empty: no touchpad input arrived ({path})")
-        }
-        (Some(0), why) => format!("The recording is empty: {why} ({path})"),
-        (_, why) if !why.is_empty() => format!("Incomplete recording: {why}. {path}"),
-        (Some(n), _) => format!("Recording saved: {path} ({n} reports)"),
-        (None, _) => format!("Recording saved: {path} (number of reports unknown)"),
+    match (reports, problems.join(t(" and "))) {
+        (Some(0), why) if why.is_empty() => tf(
+            "The recording is empty: no touchpad input arrived ({})",
+            &[path],
+        ),
+        (Some(0), why) => tf("The recording is empty: {} ({})", &[&why, path]),
+        (_, why) if !why.is_empty() => tf("Incomplete recording: {}. {}", &[&why, path]),
+        (Some(n), _) => tf("Recording saved: {} ({} reports)", &[path, &n.to_string()]),
+        (None, _) => tf("Recording saved: {} (number of reports unknown)", &[path]),
     }
 }
 
@@ -780,31 +814,37 @@ fn apply_status(b: &Bridge<'_>, st: &mut State, s: &mp_ipc::AgentStatus) {
         _ => (c.id, Instant::now()),
     });
     b.set_startup_conflict(conflict.map_or("", |c| &c.entry).into());
+    b.set_recording(s.recording);
+    b.set_recording_device(s.recording_device.clone().unwrap_or_default().into());
+    write_status(b, s, st.settings.general.enabled);
+    st.status = Some(s.clone());
+}
+
+/// The parts of the status that are text of this window.
+fn write_status(b: &Bridge<'_>, s: &mp_ipc::AgentStatus, enabled: bool) {
     b.set_startup_conflict_action(
-        match conflict.and_then(|c| c.action) {
-            Some(StartupAction::Replace) => "Replace it",
-            Some(StartupAction::Remove) => "Remove it",
+        match s.startup_conflict.as_ref().and_then(|c| c.action) {
+            Some(StartupAction::Replace) => t("Replace it"),
+            Some(StartupAction::Remove) => t("Remove it"),
             None => "",
         }
         .into(),
     );
-    b.set_recording(s.recording);
-    b.set_recording_device(s.recording_device.clone().unwrap_or_default().into());
-    b.set_status_text(status_text(s, st.settings.general.enabled).into());
+    b.set_status_text(status_text(s, enabled).into());
 }
 
 /// The status line. `enabled` is the master switch: with it off, "Paused" would suggest that
 /// something could resume.
 fn status_text(s: &mp_ipc::AgentStatus, enabled: bool) -> String {
     match s {
-        s if s.settings_held => "Off: the settings file could not be used".into(),
+        s if s.settings_held => t("Off: the settings file could not be used").into(),
         s if s.touchpad_unavailable => {
-            "A touchpad is connected but cannot be read yet. Trying again".into()
+            t("A touchpad is connected but cannot be read yet. Trying again").into()
         }
-        s if !s.touchpad_present => "No precision touchpad found".into(),
-        _ if !enabled => "Off".into(),
-        s if s.paused => "Paused".into(),
-        s => format!("Active · v{}", s.version),
+        s if !s.touchpad_present => t("No precision touchpad found").into(),
+        _ if !enabled => t("Off").into(),
+        s if s.paused => t("Paused").into(),
+        s => tf("Active · v{}", &[&s.version]),
     }
 }
 

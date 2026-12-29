@@ -40,7 +40,7 @@ const _: () = assert!(
 pub struct Warning {
     /// TOML path of the row the note belongs to, for example `dragging.style`.
     pub key: String,
-    /// i18n message id (`crates/mp-settings/i18n/*.ftl`).
+    /// i18n message id (text in `crates/mp-settings/src/vm.rs`).
     pub message_id: String,
 }
 

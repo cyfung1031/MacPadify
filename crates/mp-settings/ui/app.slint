@@ -27,13 +27,13 @@ component Header inherits HorizontalBox {
         ComboBox {
             model: Bridge.devices;
             current-index <=> Bridge.device-index;
-            accessible-label: "Touchpad";
+            accessible-label: @tr("Touchpad");
             min-width: 200px;
             selected => { Bridge.set-device(self.current-index); }
         }
         Switch {
-            text: Bridge.enabled ? "On" : "Off";
-            accessible-label: "MacPadify gestures";
+            text: Bridge.enabled ? @tr("On") : @tr("Off");
+            accessible-label: @tr("MacPadify gestures");
             enabled: Bridge.loaded;
             checked <=> Bridge.enabled;
             toggled => { Bridge.edited(); }
@@ -54,13 +54,13 @@ component Banner inherits Rectangle {
             wrap: word-wrap;
         }
         if Bridge.held: Button {
-            text: "Try again";
-            accessible-description: "Read the settings file again";
+            text: @tr("Try again");
+            accessible-description: @tr("Read the settings file again");
             clicked => { Bridge.retry-settings(); }
         }
         if Bridge.held: Button {
-            text: "Start over";
-            accessible-description: "Use default settings and keep the old file as a backup";
+            text: @tr("Start over");
+            accessible-description: @tr("Use default settings and keep the old file as a backup");
             clicked => { Bridge.reset-settings(); }
         }
     }
@@ -68,22 +68,22 @@ component Banner inherits Rectangle {
 
 component StatusBar inherits HorizontalBox {
     Text {
-        text: !Bridge.connected ? "MacPadify isn't running" : Bridge.status-text;
+        text: !Bridge.connected ? @tr("MacPadify isn't running") : Bridge.status-text;
         accessible-live-region: polite;
         font-size: 12px;
         vertical-alignment: center;
         color: Palette.foreground.with-alpha(0.7);
     }
     if !Bridge.connected: Button {
-        text: "Start";
-        accessible-description: "Start MacPadify";
+        text: @tr("Start");
+        accessible-description: @tr("Start MacPadify");
         clicked => { Bridge.start-agent(); }
     }
     HorizontalLayout {
         alignment: end;
         spacing: 8px;
         Button {
-            text: "Try it";
+            text: @tr("Try it");
             enabled: Bridge.connected;
             clicked => { Bridge.open-sandbox(true); }
         }
@@ -98,15 +98,15 @@ component Sandbox inherits Rectangle {
     VerticalBox {
         HorizontalLayout {
             alignment: space-between;
-            Text { text: "Try it"; font-size: 20px; font-weight: 600; }
+            Text { text: @tr("Try it"); font-size: 20px; font-weight: 600; }
             HorizontalLayout {
                 spacing: 12px;
                 CheckBox {
-                    text: "Perform system actions";
+                    text: @tr("Perform system actions");
                     checked <=> Bridge.sandbox-perform-system;
                     toggled => { Bridge.open-sandbox(true); }
                 }
-                Button { text: "Done"; clicked => { Bridge.open-sandbox(false); } }
+                Button { text: @tr("Done"); clicked => { Bridge.open-sandbox(false); } }
             }
         }
         HorizontalLayout {
@@ -120,6 +120,7 @@ component Sandbox inherits Rectangle {
 
 export component AppWindow inherits Window {
     title: "MacPadify";
+    icon: @image-url("../../../assets/macpadify.png");
     preferred-width: 820px;
     preferred-height: 600px;
     min-width: 720px;
@@ -131,16 +132,16 @@ export component AppWindow inherits Window {
         HorizontalLayout {
             TabWidget {
                 horizontal-stretch: 1;
-                Tab { title: "Point & Click"; PointClickPane { } }
-                Tab { title: "Scroll & Zoom"; ScrollZoomPane { } }
-                Tab { title: "More Gestures"; GesturesPane { } }
-                Tab { title: "Dragging"; DraggingPane { } }
-                Tab { title: "General"; GeneralPane { } }
+                Tab { title: @tr("Point & Click"); PointClickPane { } }
+                Tab { title: @tr("Scroll & Zoom"); ScrollZoomPane { } }
+                Tab { title: @tr("More Gestures"); GesturesPane { } }
+                Tab { title: @tr("Dragging"); DraggingPane { } }
+                Tab { title: @tr("General"); GeneralPane { } }
             }
             VerticalBox {
                 width: 260px;
                 alignment: center;
-                GesturePreview { spec: Bridge.preview-spec(Bridge.preview); }
+                GesturePreview { spec: Bridge.preview-spec(Bridge.preview, Bridge.warnings-serial); }
             }
         }
         StatusBar { }

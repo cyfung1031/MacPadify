@@ -9,8 +9,10 @@ use std::time::Duration;
 use crossbeam_channel::{Receiver, Select, Sender, TryRecvError, TrySendError};
 use mp_actions::{ActionMapper, MapContext};
 use mp_config::{PalmRejection, Settings, Shell};
-use mp_core::{CommandBatch, DeviceId, DeviceInfo, Frame, Micros, OutputCommand};
-use mp_engine::{DevicePipeline, EngineConfig, GestureEvent, Phase};
+use mp_core::{CommandBatch, DeviceId, DeviceInfo, Direction, Frame, Micros, OutputCommand};
+use mp_engine::{
+    ClickKind, DevicePipeline, EngineConfig, GestureEvent, GestureKind, Phase, RotateDir,
+};
 use mp_ipc::GestureLogEntry;
 use mp_platform::{Displays, ForegroundApp, InputEvent, KeyWatch};
 
@@ -648,12 +650,13 @@ impl EngineThread {
                 continue;
             }
             let mapped = self.mapper.map(ev, &ctx);
-            if self.tee_gestures {
+            let gesture = self.tee_gestures.then(|| gesture_id(ev)).flatten();
+            if let Some(gesture) = gesture {
                 let entry = GestureLogEntry {
                     t_ms: ev.t.0 / 1000,
-                    gesture: format!("{:?} ({:?})", ev.kind, ev.phase),
+                    gesture,
                     binding: mapped.binding_key.map(str::to_string),
-                    action: mapped.action.as_ref().map(|a| format!("{a:?}")),
+                    action: mapped.action.clone(),
                     skipped_in_sandbox: mapped.skipped_in_sandbox,
                 };
                 // The log is best effort: dropped, not queued, when the agent is behind.
@@ -752,6 +755,45 @@ impl EngineThread {
         self.notices.panicked = Some(msg);
         self.flush_notices();
     }
+}
+
+/// What the gesture log calls `ev`. The settings window translates it (`mp-settings` `gesture_text`).
+/// A gesture that goes on for a while is logged when it begins, a drag also when it ends.
+fn gesture_id(ev: &GestureEvent) -> Option<String> {
+    let dir = |d: Direction| match d {
+        Direction::Up => "up",
+        Direction::Down => "down",
+        Direction::Left => "left",
+        Direction::Right => "right",
+    };
+    let starts = matches!(ev.phase, Phase::Begin | Phase::Discrete);
+    Some(match ev.kind {
+        GestureKind::Drag { .. } => match ev.phase {
+            Phase::Begin => "drag:begin".into(),
+            Phase::End | Phase::Cancel => "drag:end".into(),
+            Phase::Change | Phase::Discrete => return None,
+        },
+        _ if !starts => return None,
+        GestureKind::PointerMove { .. } => "pointer".into(),
+        GestureKind::Tap { fingers } => format!("tap:{fingers}"),
+        GestureKind::DoubleTap { .. } => "double_tap".into(),
+        GestureKind::Click { kind } => match kind {
+            ClickKind::Secondary => "click:corner".into(),
+            ClickKind::Middle => "click:three".into(),
+            ClickKind::Force => "click:force".into(),
+        },
+        GestureKind::Scroll { .. } => "scroll".into(),
+        GestureKind::PageSwipe { dir: d, .. } => format!("pages:{}", dir(d)),
+        GestureKind::Pinch { .. } => "pinch".into(),
+        GestureKind::Rotate { dir } => match dir {
+            RotateDir::Clockwise => "rotate:cw".into(),
+            RotateDir::CounterClockwise => "rotate:ccw".into(),
+        },
+        GestureKind::Swipe { fingers, dir: d } => format!("swipe:{fingers}:{}", dir(d)),
+        GestureKind::EdgeSwipeFromRight => "edge".into(),
+        GestureKind::ThumbPinch { inward: true } => "thumb:in".into(),
+        GestureKind::ThumbPinch { inward: false } => "thumb:out".into(),
+    })
 }
 
 #[cfg(test)]

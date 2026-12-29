@@ -1,0 +1,59 @@
+name: Soak test
+
+# Manual only: replays gestures through the release executable for hours and checks that memory and
+# handles stay flat (docs/TESTING.md §6). A hosted runner stops after six hours.
+on:
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: How long the gestures are replayed (at most 300)
+        required: false
+        default: 300
+        type: number
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  soak:
+    name: Soak test (Windows x64)
+    runs-on: windows-latest
+    timeout-minutes: 360
+    steps:
+      - name: Check out (SHA-256 repository)
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ github.sha }}
+        run: |
+          git init --quiet --object-format=sha256 .
+          git remote add origin "https://github.com/${{ github.repository }}"
+          git fetch --no-tags --depth=1 origin "${{ github.ref }}"
+          actual="$(git rev-parse FETCH_HEAD)"
+          if [ "$actual" != "$EXPECTED_SHA" ]; then
+            echo "::error::${{ github.ref }} moved: expected $EXPECTED_SHA, fetched $actual. Re-run on the new commit."
+            exit 1
+          fi
+          git checkout --quiet --detach FETCH_HEAD
+
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      # .cargo/config.toml enables +crt-static, so the exe needs no Visual C++ Redistributable.
+      - name: Build release executable
+        run: cargo build --release --locked -p macpadify
+
+      - name: Check that no C runtime DLL is needed
+        shell: pwsh
+        run: .github/scripts/check-imports.ps1 target/release/macpadify.exe
+
+      - name: Run the executable
+        shell: pwsh
+        env:
+          MINUTES: ${{ inputs.minutes }}
+        run: .github/scripts/smoke.ps1 target/release/macpadify.exe -Minutes $env:MINUTES

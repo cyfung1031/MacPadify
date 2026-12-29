@@ -8,12 +8,12 @@ export component GeneralPane inherits ScrollView {
     VerticalBox {
         alignment: start;
         Row {
-            title: "Launch at login";
+            title: @tr("Launch at login");
             key: "general.launch_at_login";
-            Toggle { accessible-label: "Launch at login"; checked <=> Bridge.launch-at-login; }
+            Toggle { accessible-label: @tr("Launch at login"); checked <=> Bridge.launch-at-login; }
         }
         if Bridge.startup-conflict != "": Row {
-            title: "Other entry at sign-in";
+            title: @tr("Other entry at sign-in");
             subtitle: Bridge.startup-conflict;
             if Bridge.startup-conflict-action != "": Button {
                 text: Bridge.startup-conflict-action;
@@ -23,69 +23,63 @@ export component GeneralPane inherits ScrollView {
             }
         }
         Row {
-            title: "Work with administrator apps";
+            title: @tr("Work with administrator apps");
             subtitle: Bridge.admin-pending
-                ? "Restarting MacPadify…"
-                : "Your own account must be an administrator. MacPadify restarts";
+                ? @tr("Restarting MacPadify…")
+                : @tr("Your own account must be an administrator. MacPadify restarts");
             key: "general.work_with_admin_apps";
             // Not a Toggle: the agent restarts into the other mode, so this is not an ordinary edit.
             Switch {
-                accessible-label: "Work with administrator apps";
+                accessible-label: @tr("Work with administrator apps");
                 enabled: Bridge.loaded && !Bridge.admin-pending;
                 checked <=> Bridge.work-with-admin-apps;
                 toggled => { Bridge.set-admin-mode(self.checked); }
             }
         }
         Row {
-            title: "Manage Windows gestures";
-            subtitle: "Turn off Windows gestures that conflict with MacPadify";
+            title: @tr("Manage Windows gestures");
+            subtitle: @tr("Turn off Windows gestures that conflict with MacPadify");
             key: "general.manage_windows_gestures";
-            Toggle { accessible-label: "Manage Windows gestures"; checked <=> Bridge.manage-windows-gestures; }
+            Toggle { accessible-label: @tr("Manage Windows gestures"); checked <=> Bridge.manage-windows-gestures; }
         }
         Row {
-            title: "Restore Windows gestures on exit";
+            title: @tr("Restore Windows gestures on exit");
             key: "general.restore_windows_gestures_on_exit";
-            Toggle { accessible-label: "Restore Windows gestures on exit"; checked <=> Bridge.restore-windows-gestures-on-exit; }
+            Toggle { accessible-label: @tr("Restore Windows gestures on exit"); checked <=> Bridge.restore-windows-gestures-on-exit; }
         }
         Row {
-            title: "Show icon in the taskbar tray";
+            title: @tr("Show icon in the taskbar tray");
             key: "general.show_tray_icon";
-            Toggle { accessible-label: "Show icon in the taskbar tray"; checked <=> Bridge.show-tray-icon; }
+            Toggle { accessible-label: @tr("Show icon in the taskbar tray"); checked <=> Bridge.show-tray-icon; }
         }
         Row {
-            title: "Pause shortcut";
+            title: @tr("Pause shortcut");
             key: "general.pause_hotkey";
             ShortcutField {
-                label: "Pause shortcut";
+                label: @tr("Pause shortcut");
                 ready: Bridge.loaded;
                 chord <=> Bridge.pause-hotkey;
                 accepted => { Bridge.edited(); }
             }
         }
         Row {
-            title: "Language";
+            title: @tr("Language");
             key: "general.language";
-            LineEdit {
-                accessible-label: "Language";
-                width: 220px;
-                enabled: Bridge.loaded;
-                text <=> Bridge.language;
-                accepted => { Bridge.edited(); }
-            }
+            Choice { accessible-label: @tr("Language"); model: Bridge.language-options; current-index <=> Bridge.language; }
         }
 
-        Heading { text: "DEVICES"; }
+        Heading { text: @tr("DEVICES"); }
         if Bridge.devices.length == 0: Row {
-            title: "No touchpad found";
-            subtitle: "Touchpad settings appear here once a precision touchpad is connected";
+            title: @tr("No touchpad found");
+            subtitle: @tr("Touchpad settings appear here once a precision touchpad is connected");
         }
         // The touchpad picked at the top of the window (SETTINGS_SPEC.md §7).
         if Bridge.devices.length > 0: Row {
-            title: "Name";
-            subtitle: "Shown instead of the device name. Empty = the device name";
+            title: @tr("Name");
+            subtitle: @tr("Shown instead of the device name. Empty = the device name");
             key: "devices";
             LineEdit {
-                accessible-label: "Touchpad name";
+                accessible-label: @tr("Touchpad name");
                 width: 220px;
                 enabled: Bridge.loaded;
                 text <=> Bridge.device-name;
@@ -93,49 +87,49 @@ export component GeneralPane inherits ScrollView {
             }
         }
         if Bridge.devices.length > 0: Row {
-            title: "Use this touchpad";
-            subtitle: "Off: MacPadify ignores its gestures";
-            Toggle { accessible-label: "Use this touchpad"; checked <=> Bridge.device-enabled; }
+            title: @tr("Use this touchpad");
+            subtitle: @tr("Off: MacPadify ignores its gestures");
+            Toggle { accessible-label: @tr("Use this touchpad"); checked <=> Bridge.device-enabled; }
         }
         if Bridge.devices.length > 0 && Bridge.pointer-engine == 1: Row {
-            title: "Own tracking speed";
-            subtitle: "Off: the tracking speed from Point & Click";
-            Toggle { accessible-label: "Own tracking speed"; checked <=> Bridge.device-custom-tracking-speed; }
+            title: @tr("Own tracking speed");
+            subtitle: @tr("Off: the tracking speed from Point & Click");
+            Toggle { accessible-label: @tr("Own tracking speed"); checked <=> Bridge.device-custom-tracking-speed; }
         }
         if Bridge.devices.length > 0 && Bridge.pointer-engine == 1 && Bridge.device-custom-tracking-speed: Row {
-            title: "Tracking speed on this touchpad";
-            TickSlider { label: "Tracking speed on this touchpad"; low: "Slow"; high: "Fast"; value <=> Bridge.device-tracking-speed; }
+            title: @tr("Tracking speed on this touchpad");
+            TickSlider { label: @tr("Tracking speed on this touchpad"); low: @tr("Slow"); high: @tr("Fast"); value <=> Bridge.device-tracking-speed; }
         }
         if Bridge.devices.length > 0 && Bridge.drag-style == 1: Row {
-            title: "Three-finger drag on this touchpad";
-            subtitle: "Off: three fingers swipe here instead";
-            Toggle { accessible-label: "Three-finger drag on this touchpad"; checked <=> Bridge.device-three-finger-drag; }
+            title: @tr("Three-finger drag on this touchpad");
+            subtitle: @tr("Off: three fingers swipe here instead");
+            Toggle { accessible-label: @tr("Three-finger drag on this touchpad"); checked <=> Bridge.device-three-finger-drag; }
         }
         if Bridge.devices.length > 0 && Bridge.drag-style == 1: Row {
-            title: "Own drag speed";
-            subtitle: "Off: the drag speed from Dragging";
-            Toggle { accessible-label: "Own drag speed"; checked <=> Bridge.device-custom-drag-speed; }
+            title: @tr("Own drag speed");
+            subtitle: @tr("Off: the drag speed from Dragging");
+            Toggle { accessible-label: @tr("Own drag speed"); checked <=> Bridge.device-custom-drag-speed; }
         }
         if Bridge.devices.length > 0 && Bridge.drag-style == 1 && Bridge.device-custom-drag-speed: Row {
-            title: "Drag speed on this touchpad";
-            TickSlider { label: "Drag speed on this touchpad"; low: "Slow"; high: "Fast"; value <=> Bridge.device-drag-speed; }
+            title: @tr("Drag speed on this touchpad");
+            TickSlider { label: @tr("Drag speed on this touchpad"); low: @tr("Slow"); high: @tr("Fast"); value <=> Bridge.device-drag-speed; }
         }
         if Bridge.devices.length > 0 && Bridge.drag-style == 1: Row {
-            title: "Own drag acceleration";
-            subtitle: "Off: the drag acceleration from Dragging";
-            Toggle { accessible-label: "Own drag acceleration"; checked <=> Bridge.device-custom-drag-acceleration; }
+            title: @tr("Own drag acceleration");
+            subtitle: @tr("Off: the drag acceleration from Dragging");
+            Toggle { accessible-label: @tr("Own drag acceleration"); checked <=> Bridge.device-custom-drag-acceleration; }
         }
         if Bridge.devices.length > 0 && Bridge.drag-style == 1 && Bridge.device-custom-drag-acceleration: Row {
-            title: "Drag acceleration on this touchpad";
-            TickSlider { label: "Drag acceleration on this touchpad"; low: "Linear"; high: "Strong"; value <=> Bridge.device-drag-acceleration; }
+            title: @tr("Drag acceleration on this touchpad");
+            TickSlider { label: @tr("Drag acceleration on this touchpad"); low: @tr("Linear"); high: @tr("Strong"); value <=> Bridge.device-drag-acceleration; }
         }
 
-        Heading { text: "APP RULES"; }
+        Heading { text: @tr("APP RULES"); }
         Row {
-            title: "Add an app";
+            title: @tr("Add an app");
             subtitle: new-app.refused
-                ? "Not a program name. Type it as Task Manager shows it under Details, such as photoshop.exe"
-                : "The program's file name, such as photoshop.exe. Its gestures can then differ";
+                ? @tr("Not a program name. Type it as Task Manager shows it under Details, such as photoshop.exe")
+                : @tr("The program's file name, such as photoshop.exe. Its gestures can then differ");
             new-app := HorizontalLayout {
                 property <bool> refused;
                 spacing: 8px;
@@ -146,27 +140,27 @@ export component GeneralPane inherits ScrollView {
                     }
                 }
                 app-name := LineEdit {
-                    accessible-label: "Program to add";
+                    accessible-label: @tr("Program to add");
                     placeholder-text: "photoshop.exe";
                     width: 170px;
                     enabled: Bridge.loaded;
                     accepted => { new-app.add(); }
                 }
                 Button {
-                    text: "Add";
-                    accessible-label: "Add the app";
+                    text: @tr("Add");
+                    accessible-label: @tr("Add the app");
                     enabled: Bridge.loaded && app-name.text != "";
                     clicked => { new-app.add(); }
                 }
             }
         }
         if Bridge.app-rules.length > 0: Row {
-            title: "App";
-            subtitle: "The rows below apply to this app only";
+            title: @tr("App");
+            subtitle: @tr("The rows below apply to this app only");
             HorizontalLayout {
                 spacing: 8px;
                 ComboBox {
-                    accessible-label: "App";
+                    accessible-label: @tr("App");
                     model: Bridge.app-rules;
                     current-index <=> Bridge.app-rule-index;
                     min-width: 200px;
@@ -174,25 +168,25 @@ export component GeneralPane inherits ScrollView {
                     selected => { Bridge.pick-app-rule(); }
                 }
                 Button {
-                    text: "Remove";
-                    accessible-label: "Remove the app";
+                    text: @tr("Remove");
+                    accessible-label: @tr("Remove the app");
                     enabled: Bridge.loaded;
                     clicked => { Bridge.remove-app-rule(); }
                 }
             }
         }
         if Bridge.app-rules.length > 0: Row {
-            title: "Turn gestures off in this app";
-            subtitle: "Pointer, scrolling, zoom and the secondary click go on";
+            title: @tr("Turn gestures off in this app");
+            subtitle: @tr("Pointer, scrolling, zoom and the secondary click go on");
             Switch {
-                accessible-label: "Turn gestures off in this app";
+                accessible-label: @tr("Turn gestures off in this app");
                 enabled: Bridge.loaded;
                 checked <=> Bridge.app-disable-all;
                 toggled => { Bridge.set-app-disabled(self.checked); }
             }
         }
         if Bridge.app-rules.length > 0 && !Bridge.app-disable-all: Disclosure {
-            title: "Actions in this app";
+            title: @tr("Actions in this app");
             for b in Bridge.app-bindings: Row {
                 title: b.title;
                 subtitle: b.note;
@@ -201,23 +195,23 @@ export component GeneralPane inherits ScrollView {
         }
 
         Disclosure {
-            title: "Diagnostics";
+            title: @tr("Diagnostics");
             Row {
-                title: "Log level";
+                title: @tr("Log level");
                 key: "general.log_level";
-                Choice { accessible-label: "Log level"; model: Bridge.log-level-options; current-index <=> Bridge.log-level; }
+                Choice { accessible-label: @tr("Log level"); model: Bridge.log-level-options; current-index <=> Bridge.log-level; }
             }
             Row {
-                title: "Logs";
-                Button { text: "Open folder"; clicked => { Bridge.open-logs(); } }
+                title: @tr("Logs");
+                Button { text: @tr("Open folder"); clicked => { Bridge.open-logs(); } }
             }
             Row {
-                title: "Record a gesture";
+                title: @tr("Record a gesture");
                 subtitle: Bridge.recording
-                    ? "Recording " + Bridge.recording-device + ". Do the gesture, then stop (at most 5 minutes)"
-                    : "Saves a .mprec file of raw input from the touchpad picked at the top, for bug reports";
+                    ? @tr("Recording {}. Do the gesture, then stop (at most 5 minutes)", Bridge.recording-device)
+                    : @tr("Saves a .mprec file of raw input from the touchpad picked at the top, for bug reports");
                 Button {
-                    text: Bridge.recording ? "Stop and save" : "Record";
+                    text: Bridge.recording ? @tr("Stop and save") : @tr("Record");
                     enabled: Bridge.loaded;
                     clicked => { Bridge.record(!Bridge.recording); }
                 }

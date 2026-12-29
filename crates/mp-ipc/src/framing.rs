@@ -446,7 +446,7 @@ mod tests {
             AgentToUi::Gesture {
                 entry: GestureLogEntry {
                     t_ms: u64::MAX,
-                    gesture: "Swipe 4 ↑ (Discrete)".into(),
+                    gesture: "swipe:4:up".into(),
                     binding: Some("mission_control".into()),
                     action: None,
                     skipped_in_sandbox: true,

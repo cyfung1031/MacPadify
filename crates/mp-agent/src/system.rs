@@ -25,6 +25,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use mp_config::{atomic_write, Paths, SystemPlan, SystemTouchpadKey};
+use mp_i18n::{t, tf};
 use mp_platform::sid::UserSid;
 use mp_platform::{Error, SystemTouchpad, TouchpadBackend};
 use serde::{Deserialize, Serialize};
@@ -187,10 +188,10 @@ impl Originals {
     /// deleted file that could not be written again is not kept either.
     pub fn restore_retry_hint(&self) -> Option<&'static str> {
         match self.blocked {
-            None if self.path.exists() => Some(
+            None if self.path.exists() => Some(t(
                 "windows-originals.toml is kept; run macpadify --restore-windows again once the \
                  cause is fixed.",
-            ),
+            )),
             _ => None,
         }
     }
@@ -544,11 +545,11 @@ fn quarantined(quarantine: &Path) -> String {
 
 /// Why the file at `path` is left alone by any account but its own.
 fn other_account(path: &Path) -> String {
-    format!(
+    tf(
         "{} holds the touchpad settings of another Windows account, so no Windows touchpad setting \
          is changed: run macpadify --restore-windows as that account, then start MacPadify again \
          here. If that account no longer exists, delete the file",
-        path.display()
+        &[&path.display().to_string()],
     )
 }
 
@@ -580,11 +581,11 @@ pub fn check_owner(paths: &Paths, me: Option<&UserSid>, at_desktop: bool) -> Acc
         Some(owner) if Some(&owner) == me => Access::Allowed,
         Some(_) => Access::OtherAccount(other_account(&path)),
         None if at_desktop || !paths.portable => Access::Allowed,
-        None => Access::Unverified(format!(
+        None => Access::Unverified(tf(
             "{} does not say whose touchpad settings it holds, and Windows did \
              not say who is signed in. Sign in to Windows as the user of MacPadify and run this \
              command from that desktop",
-            path.display()
+            &[&path.display().to_string()],
         )),
     }
 }
