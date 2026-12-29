@@ -562,7 +562,8 @@ impl Recognizer for ThreeFingerDragRecognizer {
     ///   Three settled fingers: `Arming` tracks the longest net displacement from the anchors taken
     ///   when the window opened. At `drag_start_mm`, before the window ends → `Dragging`, `Begin` (zero
     ///   delta, no move during arming). An expired window re-anchors and reopens (`ARM_WINDOW`).
-    /// - `Dragging`: origin peak 3 and drag count 3, or count 2 with `drag_continue_with_two` → `Continue`
+    /// - `Dragging`: origin peak 3 and drag count 3, count 2 with `drag_continue_with_two` or
+    ///   `drag_continue_with_one`, or count 1 with `drag_continue_with_one` → `Continue`
     ///   with `Change` carrying the longest settled delta. Skipped (empty `Continue`) when ids changed
     ///   (a promotion excepted), when the delta exceeds `drag_max_jump_mm` (if non-zero), or when it is not finite.
     ///   Otherwise → `begin_release` (`Releasing` with deadline `t + release_delay`, or `End` if the delay is 0).

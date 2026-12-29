@@ -167,7 +167,11 @@ Jumps that are not motion (`tracker.rs` `accept`, `XBurst`; reference issues #1,
   report. If the contact goes on the same way at a third of that speed or more, it was a fast
   start and all of it is applied. If the contact came back, nothing happened. If it stays there,
   it was relocated: the jump goes into the contact's `offset` and recognizers see no motion. While
-  landing, it simply starts at the new place. Only a sudden step waits, for one report.
+  landing, it simply starts at the new place, and the touch is no tap. Only a sudden step waits, for
+  one report. The price: a motion that starts and stops within a report or two (a few millimetres,
+  at slow report rates) looks like a relocation and is lost.
+- **Repeated position**: a pad that reports faster than it scans sends a position twice. One repeat
+  from a moving contact is ignored and its time added to the next report's gap.
 - **Horizontal motion × 8**: some pads multiply every finger's X motion by exactly 8 for a few
   reports. Recognized in device units when at least two fingers move, every X step is a multiple
   of 8, the longest is at least 1 mm and over 4 × the previous one, and the pad has reported finer
@@ -234,7 +238,7 @@ drops the oldest event in release builds, with an error logged.
 ```
 Idle ──3 settled fingers, travel ≥ start_distance_mm, origin = 3──► Dragging (emit Begin, record origin)
 Idle ──origin > 3, or origin = 3 and count ≠ 3──► Failed (until all lift)
-Dragging ──frame, drag count 3 (or 2 with continue_with_two, or 1 with continue_with_one), peak 3──► Dragging (emit Change; no timer)
+Dragging ──frame, drag count 3 (or 2 with either continue option, or 1 with continue_with_one), peak 3──► Dragging (emit Change; no timer)
 Dragging ──drag count not kept, or peak > 3──► Releasing (deadline = now + release_delay_ms)
 Releasing ──drag count 3 and peak 3 within delay──► Dragging (no new mouse-down)
 Releasing ──deadline, a key press, or 1–2 fingers pointing──► Idle (emit End)
@@ -285,8 +289,8 @@ Decisions (recognizer `drag.rs`):
   was not resting at `Begin`). `accepts_count` is true while the drag owns the touch, so the arbiter does
   not cut the owner off on a 4th finger. The Releasing grace then applies, and the peak keeps the drag
   from resuming.
-- **Two fingers while dragging** keep the drag when `continue_with_two_fingers` is on, and otherwise
-  enter `Releasing`.
+- **Two fingers while dragging** keep the drag when `continue_with_two_fingers` or
+  `continue_with_one_finger` is on, and otherwise enter `Releasing`.
 - **One finger while dragging** keeps the drag only when `continue_with_one_finger` is on (the
   default), with no time or speed limit: the finger anchors the item while the others reposition
   (reference issues #101, #103). The option includes two fingers, which 3 → 1 passes through. Under

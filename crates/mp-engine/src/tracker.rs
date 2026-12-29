@@ -230,6 +230,8 @@ struct Slot {
     step_speed: f32,
     /// A sudden step waiting for the next report to show whether it was motion.
     held: Option<HeldStep>,
+    /// Report gap of the last report when it only repeated the position before it, ms; else 0.
+    repeat_ms: f32,
 }
 
 /// A sudden step not yet accepted (see `accept`).
@@ -397,15 +399,17 @@ impl ContactTracker {
                         s.offset = Vec2::ZERO;
                         s.held = None;
                         s.step_speed = 0.0;
+                        s.repeat_ms = 0.0;
                     } else if x_burst {
                         let extra = 1.0 - 1.0 / X_BURST_FACTOR as f32;
                         s.offset.x += (raw.x - s.raw.x) * extra;
                     }
+                    let repeated = raw == s.raw;
                     s.raw = raw;
                     let p = if reanchor {
                         raw
                     } else {
-                        accept(s, dt_ms, lifting)
+                        accept(s, dt_ms, lifting, repeated)
                     };
                     fold(s, reanchor, p, t, dt_ms);
                     if reanchor {
@@ -446,6 +450,7 @@ impl ContactTracker {
                         offset: Vec2::ZERO,
                         step_speed: 0.0,
                         held: None,
+                        repeat_ms: 0.0,
                     });
                 }
             }
@@ -572,16 +577,26 @@ fn is_finger(c: &TrackedContact) -> bool {
 /// report, at the point between two close fingers, or at a neighbour's position when ids are
 /// swapped. A sudden step (`SUDDEN_STEP_MM`, `SUDDEN_RATIO`) is therefore not applied at once. The
 /// contact stays put for one report, and the next one tells:
-/// - it goes on the same way: the step was a fast start, and both steps are applied now, so no
-///   motion is lost;
+/// - it goes on the same way: the step was a fast start, and both steps are applied now;
 /// - it came back: the step never happened, and the contact resumes from there;
 /// - it stays there: the contact was relocated without moving. The jump goes into `offset`, so
 ///   every recognizer sees continuous motion. A contact that is still landing just starts there.
 ///
+/// A motion that starts and stops within a report or two looks like a relocation and is lost.
+///
+/// A pad that reports faster than it scans sends a position twice. One such repeat (`repeated`)
+/// from a moving contact says nothing: its time is added to the next report's gap instead.
+///
 /// A lift never confirms a held step.
-fn accept(s: &mut Slot, dt_ms: f32, lifting: bool) -> Vec2 {
-    let dt = dt_ms.max(STEP_MIN_DT_MS);
+fn accept(s: &mut Slot, dt_ms: f32, lifting: bool, repeated: bool) -> Vec2 {
     let here = s.c.pos;
+    let moving = s.held.is_some() || s.step_speed > 0.0;
+    if repeated && moving && !lifting && s.repeat_ms == 0.0 {
+        s.repeat_ms = dt_ms.max(f32::MIN_POSITIVE);
+        return here;
+    }
+    let dt = (dt_ms + s.repeat_ms).max(STEP_MIN_DT_MS);
+    s.repeat_ms = 0.0;
     let mut target = s.raw - s.offset;
     if let Some(held) = s.held.take() {
         let jump = held.to - here;
@@ -607,6 +622,8 @@ fn accept(s: &mut Slot, dt_ms: f32, lifting: bool) -> Vec2 {
                 s.c.start_pos = s.raw;
                 s.thumb_anchor = s.raw;
                 s.vel_anchor = s.raw;
+                // It may have been a short flick after all, so this touch is no tap.
+                s.c.total_travel_mm += len;
                 return s.raw;
             }
             s.offset += jump;
@@ -2697,7 +2714,27 @@ mod tests {
         let f = find(s, 1);
         approx_v(f.pos, Vec2::new(50.1, 30.0));
         approx_v(f.start_pos, f.pos);
-        approx(f.total_travel_mm, 0.0);
+        assert!(f.total_travel_mm > 40.0, "not a tap");
+    }
+
+    #[test]
+    fn a_pad_that_sends_every_position_twice_loses_no_motion() {
+        // 1 to 6 mm per sensor scan of 16 ms, reported every 8 ms.
+        for step in [1.0, 2.4, 2.6, 4.0, 6.0] {
+            let path: Vec<_> = (0..24).map(|i| all(step * (i / 2 + 1) as f32)).collect();
+            let (sum, _) = drag_path(&path);
+            assert!((sum.x - 12.0 * step).abs() < 0.01, "{step}: {sum:?}");
+        }
+    }
+
+    #[test]
+    fn a_wrong_position_sent_twice_moves_nothing() {
+        let mut path: Vec<_> = (0..24).map(|i| all(0.6 * (i / 2 + 1) as f32)).collect();
+        path[10][1] = (-45.0, -28.0);
+        path[11][1] = (-45.0, -28.0);
+        let (sum, steps) = drag_path(&path);
+        assert!((sum.x - 7.2).abs() < 0.7, "{sum:?}");
+        assert!(steps.iter().all(|d| d.length() < 1.3), "{steps:?}");
     }
 
     #[test]

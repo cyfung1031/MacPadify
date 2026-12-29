@@ -37,6 +37,7 @@ export component DraggingPane inherits ScrollView {
         }
         if Bridge.drag-style == 1: Row {
             title: "Continue with two fingers";
+            subtitle: "Always on while \"Continue with one finger\" is on";
             key: "dragging.continue_with_two_fingers";
             Toggle { accessible-label: "Continue with two fingers"; checked <=> Bridge.drag-continue-with-two; }
         }

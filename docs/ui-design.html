@@ -262,7 +262,7 @@ const TABS=[
  R("Keep holding after lifting fingers (ms)","After all fingers lift. Ends early when you point elsewhere or press a key. 0 = drop at once","dragging.release_delay_ms",nm(500,0,2000),"drag3",{dep:1}),
  R("Drag speed","","dragging.cursor_speed",sl("Slow","Fast",50),"drag3",{dep:1}),
  R("Drag acceleration","","dragging.cursor_acceleration",sl("Linear","Strong",50),"drag3",{dep:1}),
- R("Continue with two fingers","","dragging.continue_with_two_fingers",tg(true),"drag3",{dep:1}),
+ R("Continue with two fingers","Always on while \"Continue with one finger\" is on","dragging.continue_with_two_fingers",tg(true),"drag3",{dep:1}),
  R("Continue with one finger","Keep holding while at least one finger stays down","dragging.continue_with_one_finger",tg(true),"drag3",{dep:1}),
  R("Move the pointer only","Three fingers move the pointer without holding a button","dragging.move_cursor_only",tg(false),"drag3",{dep:1})],
  fine:[R("Start distance (mm)","","dragging.start_distance_mm",sl("0.5","10",16),"drag3",{dep:1}),
