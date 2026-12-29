@@ -436,6 +436,12 @@ mod tests {
             AgentToUi::Devices {
                 devices: vec![device],
             },
+            AgentToUi::Capabilities {
+                capabilities: Capabilities {
+                    haptics: true,
+                    ..Capabilities::default()
+                },
+            },
             AgentToUi::Frame { frame },
             AgentToUi::Gesture {
                 entry: GestureLogEntry {
@@ -1038,6 +1044,7 @@ mod tests {
             "settings_applied",
             "status",
             "devices",
+            "capabilities",
             "frame",
             "gesture",
             "recording_saved",

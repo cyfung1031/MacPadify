@@ -10,6 +10,7 @@ warn-pages-conflict-desktops = Three-finger horizontal swipes switch desktops.
 warn-binding-shadowed = Another gesture uses this finger count and direction, so this action never runs.
 warn-zoom-macpadify-pinch = Windows pinch zoom is off because the MacPadify scroll engine owns pinch.
 warn-windows-pending = Windows' touchpad settings are not all changed yet. MacPadify keeps trying.
+warn-windows-signout = Sign out of Windows and in again if a gesture still does what Windows set: some touchpad changes only take effect then.
 warn-autostart-pending = The entry that starts MacPadify at sign-in could not be fully changed. MacPadify keeps trying; an entry made with administrator rights can only be removed with them.
 warn-autostart-conflict = Something else starts at sign-in under MacPadify's name, so MacPadify left it alone.
 warn-hotkey-invalid = Not used: a shortcut needs exactly one key besides Ctrl, Alt, Shift and Win.

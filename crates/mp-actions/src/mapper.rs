@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use mp_config::{
     Action, AppRule, DeviceOverrides, DragStyle, FingerChoice, MouseButton, MouseClickKind,
-    PageSwipe, Settings,
+    PageSwipe, Settings, Shell,
 };
 use mp_core::{Button, CommandBatch, Direction, LaunchCommand, Micros, OutputCommand, Vec2};
 use mp_engine::{GestureEvent, GestureKind, Phase, RotateDir};
@@ -24,6 +24,8 @@ pub struct MapContext<'a> {
     pub dpi: f32,
     /// Try-it sandbox: system-level actions are reported, not executed (UI_DESIGN.md §5).
     pub sandbox: bool,
+    /// The Windows shell: a few system actions have another shortcut on Windows 10.
+    pub shell: Shell,
     /// Settings of the touchpad the events came from, if it has any (SETTINGS_SPEC.md §7).
     /// Its drag speed and acceleration replace the global ones.
     pub device: Option<&'a DeviceOverrides>,
@@ -128,7 +130,7 @@ impl ActionMapper {
                     };
                 }
                 Mapped {
-                    commands: action_commands(&action),
+                    commands: action_commands(&action, ctx.shell),
                     binding_key: Some(key),
                     action: Some(action),
                     skipped_in_sandbox: false,
@@ -477,12 +479,12 @@ pub fn resolve_action(key: &str, s: &Settings, ctx: &MapContext<'_>) -> Action {
     .clone()
 }
 
-/// Commands for a discrete action. Unparseable custom chords are logged and dropped
+/// Commands for a discrete action in `shell`. Unparseable custom chords are logged and dropped
 /// (the UI's ShortcutRecorder only produces valid ones).
-pub fn action_commands(action: &Action) -> CommandBatch {
+pub fn action_commands(action: &Action, shell: Shell) -> CommandBatch {
     match action {
         Action::None => CommandBatch::new(),
-        Action::System { name } => match name.chord().map(keys::parse_chord) {
+        Action::System { name } => match name.chord_in(shell).map(keys::parse_chord) {
             Some(Ok(strokes)) => one(OutputCommand::Keys(strokes)),
             Some(Err(e)) => {
                 log::error!("chord for {name:?} invalid: {e}");
@@ -544,6 +546,23 @@ mod tests {
             phase: Phase::Discrete,
             kind,
         }
+    }
+
+    /// Win+N does nothing on Windows 10: its Action Center opens with Win+A.
+    #[test]
+    fn the_notification_centre_opens_with_the_shortcut_of_each_shell() {
+        let action = Action::system(mp_config::SystemAction::NotificationCenter);
+        for (shell, chord) in [(Shell::Windows10, "Win+A"), (Shell::Windows11, "Win+N")] {
+            let want = keys::parse_chord(chord).unwrap();
+            assert_eq!(
+                action_commands(&action, shell).first(),
+                Some(&OutputCommand::Keys(want)),
+                "{shell:?}"
+            );
+        }
+        assert_eq!(Shell::from_build("19045"), Shell::Windows10);
+        assert_eq!(Shell::from_build("22000"), Shell::Windows11);
+        assert_eq!(Shell::from_build("?"), Shell::Windows11);
     }
 
     /// Drag event at `t_us` microseconds with a finger delta in mm.
@@ -926,7 +945,7 @@ mod tests {
             button: mp_config::MouseButton::Left,
             kind: MouseClickKind::DoubleClick,
         };
-        let cmds = action_commands(&double);
+        let cmds = action_commands(&double, Shell::default());
         assert_eq!(cmds.len(), 4, "two down/up pairs");
         assert_eq!(cmds[0], button(Button::Primary, true));
         assert_eq!(cmds[1], button(Button::Primary, false));
@@ -1103,6 +1122,7 @@ mod tests {
         let game = MapContext {
             foreground_process: Some("GAME.exe"),
             dpi: 25.4,
+            shell: Shell::default(),
             sandbox: false,
             device: None,
         };

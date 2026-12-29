@@ -364,6 +364,11 @@ fn on_incoming(ui: &AppWindow, st: &mut State, incoming: Incoming) {
                 set_devices(&b, st, devices);
                 refresh_devices(&b, st);
             }
+            AgentToUi::Capabilities { capabilities } => {
+                st.record_device = capabilities.record_device;
+                b.set_cap_haptics(capabilities.haptics);
+                b.set_cap_click_force(capabilities.click_force);
+            }
             AgentToUi::Frame { frame } => {
                 let size = st
                     .devices

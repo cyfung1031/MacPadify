@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use crossbeam_channel::{Receiver, Select, Sender, TryRecvError, TrySendError};
 use mp_actions::{ActionMapper, MapContext};
-use mp_config::Settings;
+use mp_config::{Settings, Shell};
 use mp_core::{CommandBatch, DeviceId, DeviceInfo, Frame, Micros, OutputCommand};
 use mp_engine::{DevicePipeline, EngineConfig, GestureEvent, Phase};
 use mp_ipc::GestureLogEntry;
@@ -42,11 +42,13 @@ struct Notices {
     unavailable: Option<bool>,
     /// The engine panicked, with this message.
     panicked: Option<String>,
+    /// The input source ended and delivers nothing any more.
+    input_stopped: bool,
 }
 
 impl Notices {
     fn any(&self) -> bool {
-        self.devices || self.unavailable.is_some() || self.panicked.is_some()
+        self.devices || self.unavailable.is_some() || self.panicked.is_some() || self.input_stopped
     }
 }
 
@@ -81,6 +83,7 @@ pub struct Sensors {
     pub foreground: Box<dyn ForegroundApp>,
     pub displays: Box<dyn Displays>,
     pub keys: Box<dyn KeyWatch>,
+    pub shell: Shell,
 }
 
 pub struct EngineThread {
@@ -107,6 +110,7 @@ pub struct EngineThread {
     foreground_at: Option<Micros>,
     displays: Box<dyn Displays>,
     keys: Box<dyn KeyWatch>,
+    shell: Shell,
     /// `keys` has been started for the release delay in progress.
     watching_keys: bool,
     output: Sender<CommandBatch>,
@@ -137,12 +141,7 @@ impl EngineThread {
         agent: Sender<AgentMsg>,
         sensors: Sensors,
     ) -> std::thread::JoinHandle<()> {
-        let Sensors {
-            foreground,
-            displays,
-            keys,
-        } = sensors;
-        let mut t = EngineThread::new(settings, paused, output, agent, foreground, displays, keys);
+        let mut t = EngineThread::new(settings, paused, output, agent, sensors);
         std::thread::Builder::new()
             .name("engine".into())
             .spawn(move || {
@@ -157,10 +156,14 @@ impl EngineThread {
         paused: bool,
         output: Sender<CommandBatch>,
         agent: Sender<AgentMsg>,
-        foreground: Box<dyn ForegroundApp>,
-        displays: Box<dyn Displays>,
-        keys: Box<dyn KeyWatch>,
+        sensors: Sensors,
     ) -> Self {
+        let Sensors {
+            foreground,
+            displays,
+            keys,
+            shell,
+        } = sensors;
         EngineThread {
             mapper: ActionMapper::new(settings.clone()),
             settings,
@@ -179,6 +182,7 @@ impl EngineThread {
             foreground_at: None,
             displays,
             keys,
+            shell,
             watching_keys: false,
             output,
             agent,
@@ -193,6 +197,7 @@ impl EngineThread {
     }
 
     fn run(&mut self, mut input: Receiver<InputEvent>, ctl: Receiver<EngineCtl>) {
+        let mut input_ended = false;
         loop {
             // Engine logic panics (including unfilled `todo!`s) must not kill the agent:
             // release buttons, reset, report, keep running (ARCHITECTURE.md §8).
@@ -201,11 +206,20 @@ impl EngineThread {
                 // Control first, once per turn: a backlog of input cannot delay Shutdown.
                 match ctl.try_recv() {
                     Ok(EngineCtl::Shutdown) | Err(TryRecvError::Disconnected) => return None,
+                    Ok(EngineCtl::Input(source)) => {
+                        input = source;
+                        return Some(Turn::Worked);
+                    }
                     Ok(c) => {
                         self.on_ctl(c);
                         return Some(Turn::Worked);
                     }
                     Err(TryRecvError::Empty) => {}
+                }
+                if input_ended {
+                    self.lose_input();
+                    input_ended = false;
+                    return Some(Turn::Worked);
                 }
                 // The clock is read before the queue, so a report queued by now is seen.
                 let now = mp_platform::now();
@@ -249,10 +263,12 @@ impl EngineThread {
                 Ok(ev) => self.staged = Some(ev),
                 Err(TryRecvError::Empty) => {}
                 Err(TryRecvError::Disconnected) => {
-                    // Input source ended (script finished / input thread died): keep serving
-                    // ticks and control messages.
+                    // The input thread died. A normal shutdown never gets here: its control
+                    // message comes first. Nothing more is heard of the fingers, so nothing may
+                    // stay held; the agent starts the source again (`EngineCtl::Input`).
                     log::warn!("input source stopped");
                     input = crossbeam_channel::never();
+                    input_ended = true;
                 }
             }
         }
@@ -362,6 +378,18 @@ impl EngineThread {
             let cmds = self.mapper.release_all();
             let _ = self.output.send(cmds);
         }
+    }
+
+    /// The input source is gone: every touchpad is, as if unplugged, and the agent is told.
+    fn lose_input(&mut self) {
+        for id in self.infos.iter().map(|d| d.id).collect::<Vec<_>>() {
+            self.teardown_device(id);
+        }
+        self.infos.clear();
+        self.notices.devices = true;
+        self.notices.unavailable = None;
+        self.notices.input_stopped = true;
+        self.flush_notices();
     }
 
     fn on_input(&mut self, ev: InputEvent) {
@@ -533,7 +561,7 @@ impl EngineThread {
                     self.flush_notices();
                 }
             }
-            EngineCtl::Shutdown => unreachable!("handled in run"),
+            EngineCtl::Input(_) | EngineCtl::Shutdown => unreachable!("handled in run"),
         }
     }
 
@@ -558,6 +586,7 @@ impl EngineThread {
         let ctx = MapContext {
             foreground_process: self.foreground_name.as_deref(),
             dpi,
+            shell: self.shell,
             sandbox: self.sandbox && !self.perform_system_actions,
             device,
         };
@@ -622,6 +651,8 @@ impl EngineThread {
                 }
             } else if n.devices {
                 n.devices = !told(AgentMsg::Devices(self.infos.clone()));
+            } else if n.input_stopped {
+                n.input_stopped = !told(AgentMsg::InputStopped);
             } else if let Some(now) = n.unavailable {
                 if told(AgentMsg::DeviceUnavailable(now)) {
                     n.unavailable = None;
@@ -673,7 +704,7 @@ impl EngineThread {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crossbeam_channel::{unbounded, Receiver};
+    use crossbeam_channel::{bounded, unbounded, Receiver};
     use mp_core::{Button, DeviceKey, RawContact, RawContacts, RawReport, LIFT_SILENCE};
     use mp_engine::{GestureKind, Phase};
     use mp_platform::mock::{MockDisplays, MockForeground, MockKeyWatch};
@@ -686,18 +717,19 @@ mod tests {
         s
     }
 
+    fn mock_sensors() -> Sensors {
+        Sensors {
+            foreground: Box::new(MockForeground),
+            displays: Box::new(MockDisplays),
+            keys: Box::new(MockKeyWatch::default()),
+            shell: Shell::default(),
+        }
+    }
+
     fn thread(settings: Settings) -> (EngineThread, Receiver<CommandBatch>) {
         let (out_tx, out_rx) = unbounded();
         let (agent_tx, _agent_rx) = unbounded();
-        let t = EngineThread::new(
-            Arc::new(settings),
-            false,
-            out_tx,
-            agent_tx,
-            Box::new(MockForeground),
-            Box::new(MockDisplays),
-            Box::new(MockKeyWatch::default()),
-        );
+        let t = EngineThread::new(Arc::new(settings), false, out_tx, agent_tx, mock_sensors());
         (t, out_rx)
     }
 
@@ -748,6 +780,66 @@ mod tests {
             now += 8 * MS;
         }
         (now, x)
+    }
+
+    /// The input thread died during a drag: the button goes up at once, and the agent hears that
+    /// every touchpad is gone and why.
+    #[test]
+    fn a_lost_input_source_releases_the_drag_and_is_reported() {
+        let (out_tx, out_rx) = unbounded();
+        let (agent_tx, agent_rx) = unbounded();
+        let mut t = EngineThread::new(
+            Arc::new(linear_drag()),
+            false,
+            out_tx,
+            agent_tx,
+            mock_sensors(),
+        );
+        t.on_input(InputEvent::DeviceAdded(device(1)));
+        start_drag(&mut t, 1, 1_000_000, 10);
+        assert_eq!(buttons(&out_rx), [true]);
+        agent_rx.try_iter().for_each(drop);
+
+        t.lose_input();
+        assert_eq!(buttons(&out_rx), [false]);
+        let told: Vec<AgentMsg> = agent_rx.try_iter().collect();
+        assert!(matches!(&told[..],
+            [AgentMsg::Devices(d), AgentMsg::InputStopped] if d.is_empty()));
+    }
+
+    /// The whole thread: after the source ended it takes over a new one and hears its touchpads.
+    #[test]
+    fn the_engine_reads_from_a_source_that_was_started_again() {
+        let (input, input_rx) = bounded(8);
+        let (ctl, ctl_rx) = unbounded();
+        let (out, _out_rx) = unbounded();
+        let (agent_tx, agent_rx) = unbounded();
+        let engine = EngineThread::spawn(
+            Arc::new(Settings::default()),
+            false,
+            input_rx,
+            ctl_rx,
+            out,
+            agent_tx,
+            mock_sensors(),
+        );
+        let next = || agent_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        input.send(InputEvent::DeviceAdded(device(1))).unwrap();
+        assert!(matches!(next(), AgentMsg::Devices(d) if d.len() == 1));
+        drop(input);
+        assert!(matches!(next(), AgentMsg::Devices(d) if d.is_empty()));
+        assert!(matches!(next(), AgentMsg::InputStopped));
+
+        let (input, input_rx) = bounded(8);
+        ctl.send(EngineCtl::Input(input_rx)).unwrap();
+        input.send(InputEvent::DeviceAdded(device(2))).unwrap();
+        assert!(matches!(next(), AgentMsg::Devices(d) if d[0].id == DeviceId(2)));
+
+        // A normal stop is not a loss: the message comes before the source ends.
+        ctl.send(EngineCtl::Shutdown).unwrap();
+        drop(input);
+        engine.join().unwrap();
+        assert!(agent_rx.try_recv().is_err());
     }
 
     fn buttons(rx: &Receiver<CommandBatch>) -> Vec<bool> {
@@ -946,9 +1038,7 @@ mod tests {
             true,
             out_tx,
             agent_tx,
-            Box::new(MockForeground),
-            Box::new(MockDisplays),
-            Box::new(MockKeyWatch::default()),
+            mock_sensors(),
         );
         t.on_input(InputEvent::DeviceAdded(device(1)));
         start_drag(&mut t, 1, 1_000 * MS, 10);
@@ -1056,12 +1146,13 @@ mod tests {
             false,
             out_tx,
             agent_tx,
-            Box::new(CountingForeground {
-                name,
-                calls: calls.clone(),
-            }),
-            Box::new(MockDisplays),
-            Box::new(MockKeyWatch::default()),
+            Sensors {
+                foreground: Box::new(CountingForeground {
+                    name,
+                    calls: calls.clone(),
+                }),
+                ..mock_sensors()
+            },
         );
         (t, out_rx, calls)
     }

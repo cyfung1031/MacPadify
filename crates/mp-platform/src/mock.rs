@@ -52,7 +52,8 @@ pub struct MockInput {
     options: MockOptions,
 }
 
-struct StopOnDrop(Arc<AtomicBool>);
+/// Keeps the channel open after the script ended, like a real source that waits for the next touch.
+struct StopOnDrop(Arc<AtomicBool>, #[allow(dead_code)] Sender<InputEvent>);
 
 impl InputHandle for StopOnDrop {}
 
@@ -63,7 +64,7 @@ impl Drop for StopOnDrop {
 }
 
 impl InputSource for MockInput {
-    fn start(self: Box<Self>, sink: Sender<InputEvent>) -> Result<Box<dyn InputHandle>> {
+    fn start(&mut self, sink: Sender<InputEvent>) -> Result<Box<dyn InputHandle>> {
         let stop = Arc::new(AtomicBool::new(false));
         let recording = match &self.options.script {
             Some(path) => {
@@ -88,6 +89,7 @@ impl InputSource for MockInput {
             .unwrap_or_else(DeviceInfo::mock);
         let looping = self.options.loop_script;
         let stop_flag = stop.clone();
+        let keep_open = sink.clone();
         std::thread::Builder::new()
             .name("mock-input".into())
             .spawn(move || {
@@ -125,7 +127,7 @@ impl InputSource for MockInput {
                 api: "spawn",
                 detail: e.to_string(),
             })?;
-        Ok(Box::new(StopOnDrop(stop)))
+        Ok(Box::new(StopOnDrop(stop, keep_open)))
     }
 }
 
@@ -214,6 +216,15 @@ pub struct TouchpadState {
     /// The next apply writes this many keys, then fails.
     #[cfg(feature = "test-support")]
     pub fail_after_keys: Option<usize>,
+    /// Applying a registry value that differs reports it as needing a sign-out.
+    #[cfg(feature = "test-support")]
+    pub registry_needs_signout: bool,
+    /// What the touchpad supports besides the basics: haptic feedback, click force.
+    #[cfg(feature = "test-support")]
+    pub haptics: bool,
+    /// See `haptics`.
+    #[cfg(feature = "test-support")]
+    pub click_force: bool,
 }
 
 /// One call on the touchpad mock, for tests that check the order of writes.
@@ -251,10 +262,17 @@ fn take_failure(pending: &mut u32, api: &'static str) -> Result<()> {
 
 impl SystemTouchpad for MemorySystemTouchpad {
     fn capabilities(&self) -> Result<SystemCapabilities> {
+        #[cfg(feature = "test-support")]
+        let (haptics, click_force) = {
+            let s = self.0.lock().expect("touchpad mock lock");
+            (s.haptics, s.click_force)
+        };
+        #[cfg(not(feature = "test-support"))]
+        let (haptics, click_force) = (false, false);
         Ok(SystemCapabilities {
             touchpad_present: true,
-            haptics: false,
-            click_force: false,
+            haptics,
+            click_force,
             live_apply: true,
         })
     }
@@ -290,7 +308,7 @@ impl SystemTouchpad for MemorySystemTouchpad {
         &mut self,
         backend: TouchpadBackend,
         plan: &SystemPlan,
-    ) -> Result<Vec<SystemTouchpadKey>> {
+    ) -> Result<Vec<(SystemTouchpadKey, Option<u32>)>> {
         let mut s = self.0.lock().expect("touchpad mock lock");
         #[cfg(feature = "test-support")]
         {
@@ -308,8 +326,17 @@ impl SystemTouchpad for MemorySystemTouchpad {
                 return take_failure(&mut 1, "apply touchpad").map(|()| Vec::new());
             }
         }
+        #[cfg(feature = "test-support")]
+        let changed = plan
+            .0
+            .iter()
+            .filter(|(k, v)| s.registry_needs_signout && s.values.get(k) != Some(v))
+            .map(|(k, _)| (*k, s.values.get(k).copied()))
+            .collect();
+        #[cfg(not(feature = "test-support"))]
+        let changed = Vec::new();
         s.values.extend(plan.0.iter().map(|(k, v)| (*k, *v)));
-        Ok(Vec::new())
+        Ok(changed)
     }
     fn remove(&mut self, keys: &[SystemTouchpadKey]) -> Result<()> {
         let mut s = self.0.lock().expect("touchpad mock lock");

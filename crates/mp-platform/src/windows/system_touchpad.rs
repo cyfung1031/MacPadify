@@ -6,19 +6,20 @@
 //! - SPI (Windows 11 24H2+) covers the plain settings; the struct is defined here from
 //!   `winuser.h` (the `windows` crate has no binding yet). **VERIFY** on 24H2 hardware.
 //! - Keys SPI does not cover, and every key on older Windows (SPI fails there), are registry
-//!   DWORDs. Registry writes are followed by a `WM_SETTINGCHANGE` broadcast and reported by
-//!   `apply` as possibly needing sign-out (**VERIFY** which apply live).
+//!   DWORDs. A value that differs is written, followed by a `WM_SETTINGCHANGE` broadcast, and
+//!   reported by `apply` as possibly needing sign-out (**VERIFY** which apply live).
 //! - The caller names the backend of every write. A key read from one is never written to the
 //!   other because SPI came or went in between: that would leave a value nobody restores.
 
 use std::collections::BTreeMap;
 use std::ffi::c_void;
+use std::time::Duration;
 
 use mp_config::{SystemPlan, SystemTouchpadKey};
 use windows::core::w;
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
-    SendMessageTimeoutW, SystemParametersInfoW, HWND_BROADCAST, SMTO_ABORTIFHUNG, SPIF_SENDCHANGE,
+    SendMessageTimeoutW, SystemParametersInfoW, HWND_BROADCAST, SMTO_ABORTIFHUNG,
     SPIF_UPDATEINIFILE, SYSTEM_PARAMETERS_INFO_ACTION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
     WM_SETTINGCHANGE,
 };
@@ -34,6 +35,8 @@ pub const SPI_SETTOUCHPADPARAMETERS: u32 = 0x00AF;
 /// HKCU key holding the precision-touchpad gesture DWORDs.
 pub const PRECISION_TOUCHPAD_KEY: &str =
     r"Software\Microsoft\Windows\CurrentVersion\PrecisionTouchPad";
+/// Longest a change waits until running programs were told about it.
+const BROADCAST_WAIT: Duration = Duration::from_millis(500);
 /// `TOUCHPAD_PARAMETERS_LATEST_VERSION`.
 const TOUCHPAD_PARAMETERS_VERSION: u32 = 1;
 
@@ -165,33 +168,53 @@ fn spi_write(p: &TouchpadParameters) -> Result<()> {
         version: TOUCHPAD_PARAMETERS_VERSION,
         ..*p
     };
-    // SAFETY: as in `spi_read`; persisted and broadcast like the Settings app does.
+    // SAFETY: as in `spi_read`. Persisted here; `broadcast_change` then tells running programs,
+    // which `SPIF_SENDCHANGE` would do without a time limit.
     unsafe {
         SystemParametersInfoW(
             SYSTEM_PARAMETERS_INFO_ACTION(SPI_SETTOUCHPADPARAMETERS),
             std::mem::size_of::<TouchpadParameters>() as u32,
             Some((&mut p as *mut TouchpadParameters).cast::<c_void>()),
-            SPIF_UPDATEINIFILE | SPIF_SENDCHANGE,
+            SPIF_UPDATEINIFILE,
         )
     }
-    .map_err(|e| os_error("SystemParametersInfoW", &e))
+    .map_err(|e| os_error("SystemParametersInfoW", &e))?;
+    broadcast_change(SPI_SETTOUCHPADPARAMETERS);
+    Ok(())
 }
 
-/// Tells running programs that touchpad settings changed (registry writes do not).
-fn broadcast_change() {
-    let mut result = 0usize;
-    // SAFETY: a broadcast with a static string; abandoned after 200 ms per hung window.
-    unsafe {
-        SendMessageTimeoutW(
-            HWND_BROADCAST,
-            WM_SETTINGCHANGE,
-            WPARAM(0),
-            LPARAM(w!("PrecisionTouchPad").as_ptr() as isize),
-            SMTO_ABORTIFHUNG,
-            200,
-            Some(&mut result),
-        )
-    };
+/// Tells running programs that touchpad settings changed. `action` is what changed them: the
+/// `SystemParametersInfoW` action, or 0 for the registry.
+///
+/// A broadcast waits up to its timeout for *each* window that does not answer, and at sign-out our
+/// own tray window is one of them. So it runs on a thread of its own and is waited for only for
+/// [`BROADCAST_WAIT`]; it carries on by itself after that. The values are already written.
+fn broadcast_change(action: u32) {
+    let (done, finished) = std::sync::mpsc::channel::<()>();
+    let started = std::thread::Builder::new()
+        .name("setting-change".into())
+        .spawn(move || {
+            let mut result = 0usize;
+            // SAFETY: a broadcast with a static string; abandoned after 200 ms per hung window.
+            unsafe {
+                SendMessageTimeoutW(
+                    HWND_BROADCAST,
+                    WM_SETTINGCHANGE,
+                    WPARAM(action as usize),
+                    LPARAM(w!("PrecisionTouchPad").as_ptr() as isize),
+                    SMTO_ABORTIFHUNG,
+                    200,
+                    Some(&mut result),
+                )
+            };
+            let _ = done.send(());
+        });
+    match started {
+        Ok(_) => {
+            let _ = finished.recv_timeout(BROADCAST_WAIT);
+        }
+        Err(e) => log::warn!("programs were not told about the touchpad settings: {e}"),
+    }
 }
 
 /// Reads and changes Windows' own touchpad gesture settings.
@@ -275,7 +298,7 @@ impl SystemTouchpad for WindowsSystemTouchpad {
         &mut self,
         backend: TouchpadBackend,
         plan: &SystemPlan,
-    ) -> Result<Vec<SystemTouchpadKey>> {
+    ) -> Result<Vec<(SystemTouchpadKey, Option<u32>)>> {
         if plan.0.is_empty() {
             return Ok(Vec::new());
         }
@@ -292,11 +315,19 @@ impl SystemTouchpad for WindowsSystemTouchpad {
                 Ok(Vec::new())
             }
             TouchpadBackend::Registry => {
+                let mut changed = Vec::new();
                 for (&key, &value) in &plan.0 {
-                    registry::write_dword(self.key, Self::registry_value(key), value)?;
+                    let name = Self::registry_value(key);
+                    let before = registry::read_dword(self.key, name)?;
+                    if before != Some(value) {
+                        registry::write_dword(self.key, name, value)?;
+                        changed.push((key, before));
+                    }
                 }
-                broadcast_change();
-                Ok(plan.0.keys().copied().collect())
+                if !changed.is_empty() {
+                    broadcast_change(0);
+                }
+                Ok(changed)
             }
         }
     }
@@ -306,7 +337,7 @@ impl SystemTouchpad for WindowsSystemTouchpad {
             registry::delete_value(self.key, Self::registry_value(key))?;
         }
         if !keys.is_empty() {
-            broadcast_change();
+            broadcast_change(0);
         }
         Ok(())
     }
@@ -394,7 +425,9 @@ mod tests {
         plan.0.insert(K::ThreeFingerSlideEnabled, 0);
         plan.0.insert(K::FourFingerTapEnabled, 1);
         let written = t.apply(TouchpadBackend::Registry, &plan).unwrap();
-        assert!(written.contains(&K::ThreeFingerSlideEnabled));
+        assert!(written.contains(&(K::ThreeFingerSlideEnabled, None)));
+        let again = t.apply(TouchpadBackend::Registry, &plan).unwrap();
+        assert!(again.is_empty(), "nothing differs any more: {again:?}");
         let keys = [K::ThreeFingerSlideEnabled, K::FourFingerTapEnabled];
         let registry = |value| Reading {
             backend: TouchpadBackend::Registry,

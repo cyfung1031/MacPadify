@@ -97,6 +97,13 @@ pub struct Originals {
     /// Why no Windows setting may change: the originals file is damaged, unreadable or not this
     /// account's.
     blocked: Option<String>,
+    /// What the registry held when this process first changed a key: what Windows may still go by
+    /// until the user signs out.
+    in_effect: BTreeMap<SystemTouchpadKey, Option<u32>>,
+    /// Waiting for the lock ends here even if [`LOCK_WAIT`] is longer.
+    lock_until: Option<Instant>,
+    /// Keys whose registry value differs from `in_effect`.
+    after_signout: BTreeSet<SystemTouchpadKey>,
 }
 
 impl Originals {
@@ -164,6 +171,9 @@ impl Originals {
             me,
             owner,
             blocked,
+            in_effect: BTreeMap::new(),
+            lock_until: None,
+            after_signout: BTreeSet::new(),
         }
     }
 
@@ -248,12 +258,63 @@ impl Originals {
             if part.0.is_empty() {
                 continue;
             }
-            let needs_signout = touchpad.apply(backend, &part)?;
-            if !needs_signout.is_empty() {
-                log::info!("these Windows settings apply after sign-out: {needs_signout:?}");
-            }
+            self.write(touchpad, backend, &part)?;
         }
         Ok(())
+    }
+
+    /// Whether something was changed that Windows may only follow after a sign-out.
+    pub fn needs_signout(&self) -> bool {
+        !self.after_signout.is_empty()
+    }
+
+    /// Whether a changed key lives in the registry, so a value may need a sign-out to take effect.
+    pub fn uses_registry(&self) -> bool {
+        self.originals
+            .values()
+            .any(|o| matches!(o, Original::Absent | Original::Registry(_)))
+    }
+
+    /// Writes `part` and keeps track of what waits for a sign-out.
+    fn write(
+        &mut self,
+        touchpad: &mut dyn SystemTouchpad,
+        backend: TouchpadBackend,
+        part: &SystemPlan,
+    ) -> mp_platform::Result<()> {
+        for (key, before) in touchpad.apply(backend, part)? {
+            self.in_effect.entry(key).or_insert(before);
+            self.after_signout.insert(key);
+        }
+        for (key, value) in &part.0 {
+            self.settle(*key, Some(*value));
+        }
+        if self.needs_signout() {
+            log::info!(
+                "these Windows settings may apply after sign-out: {:?}",
+                self.after_signout
+            );
+        }
+        Ok(())
+    }
+
+    /// `key` holds `value` now: when that is what is in effect, nothing waits for a sign-out.
+    fn settle(&mut self, key: SystemTouchpadKey, value: Option<u32>) {
+        if self.in_effect.get(&key) == Some(&value) {
+            self.after_signout.remove(&key);
+        }
+    }
+
+    /// [`Originals::restore`] that gives up waiting for another process at `deadline`.
+    pub fn restore_by(
+        &mut self,
+        touchpad: &mut dyn SystemTouchpad,
+        deadline: Instant,
+    ) -> mp_platform::Result<()> {
+        self.lock_until = Some(deadline);
+        let result = self.restore(touchpad);
+        self.lock_until = None;
+        result
     }
 
     /// Put every original back and delete the file. Originals that could not be put back stay in
@@ -319,6 +380,7 @@ impl Originals {
             .open(path)
             .map_err(failed)?;
         let deadline = Instant::now() + LOCK_WAIT;
+        let deadline = self.lock_until.map_or(deadline, |d| d.min(deadline));
         loop {
             match file.try_lock() {
                 Ok(()) => break,
@@ -410,24 +472,30 @@ impl Originals {
         }
         let mut next = self.originals.clone();
         let mut first_error = None;
-        let mut settle = |result: mp_platform::Result<()>, done: &[SystemTouchpadKey]| match result
-        {
-            Ok(()) => next.retain(|k, _| !done.contains(k)),
-            Err(e) => {
-                first_error.get_or_insert(e);
-            }
-        };
+        let mut restored =
+            |result: mp_platform::Result<()>, done: &[SystemTouchpadKey]| match result {
+                Ok(()) => next.retain(|k, _| !done.contains(k)),
+                Err(e) => {
+                    first_error.get_or_insert(e);
+                }
+            };
         for (backend, part) in [
             (TouchpadBackend::Live, live),
             (TouchpadBackend::Registry, registry),
         ] {
             if !part.0.is_empty() {
                 let done: Vec<SystemTouchpadKey> = part.0.keys().copied().collect();
-                settle(touchpad.apply(backend, &part).map(drop), &done);
+                restored(self.write(touchpad, backend, &part), &done);
             }
         }
         if !absent.is_empty() {
-            settle(touchpad.remove(&absent), &absent);
+            let removed = touchpad.remove(&absent);
+            if removed.is_ok() {
+                for key in &absent {
+                    self.settle(*key, None);
+                }
+            }
+            restored(removed, &absent);
         }
         let stored = if next.len() == self.originals.len() {
             Ok(())
@@ -683,7 +751,7 @@ mod tests {
             &mut self,
             backend: TouchpadBackend,
             plan: &SystemPlan,
-        ) -> mp_platform::Result<Vec<K>> {
+        ) -> mp_platform::Result<Vec<(K, Option<u32>)>> {
             self.snapshot();
             self.inner.apply(backend, plan)
         }

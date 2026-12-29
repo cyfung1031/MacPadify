@@ -65,7 +65,7 @@ pub enum SystemAction {
     ShowDesktop,
     /// Open Start (Win).
     StartMenu,
-    /// Open the notification centre (Win+N).
+    /// Open the notification centre (Win+N; Win+A on Windows 10).
     NotificationCenter,
     /// Open quick settings (Win+A).
     QuickSettings,
@@ -123,6 +123,28 @@ pub enum SystemAction {
     MagnifierToggle,
 }
 
+/// The Windows shell, as far as shortcuts differ.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Shell {
+    /// Windows 10: notifications and quick actions share the Action Center (Win+A). Win+N does
+    /// nothing.
+    Windows10,
+    /// Windows 11: Win+N opens the notification centre, Win+A quick settings.
+    #[default]
+    Windows11,
+}
+
+impl Shell {
+    /// The shell of a Windows build number (`"19045"`, `"22631"`). Windows 11 starts at 22000. Text
+    /// that is no number counts as the current Windows.
+    pub fn from_build(build: &str) -> Shell {
+        match build.trim().parse::<u32>() {
+            Ok(n) if n < 22_000 => Shell::Windows10,
+            _ => Shell::Windows11,
+        }
+    }
+}
+
 impl SystemAction {
     /// Every system action, in the order the UI lists them.
     pub const ALL: &'static [SystemAction] = &[
@@ -159,7 +181,15 @@ impl SystemAction {
         Self::MagnifierToggle,
     ];
 
-    /// The Windows shortcut implementing this action, or `None` when Windows has no
+    /// [`SystemAction::chord`] in `shell`.
+    pub fn chord_in(self, shell: Shell) -> Option<&'static str> {
+        match (self, shell) {
+            (Self::NotificationCenter, Shell::Windows10) => Some("Win+A"),
+            _ => self.chord(),
+        }
+    }
+
+    /// The Windows 11 shortcut implementing this action, or `None` when Windows has no
     /// equivalent yet (ROADMAP.md "Open questions"). Shown in the UI as "Task View (Win+Tab)".
     pub fn chord(self) -> Option<&'static str> {
         use SystemAction::*;

@@ -307,6 +307,9 @@ pub fn warning_text(message_id: &str) -> &'static str {
         "warn-windows-pending" => {
             "Windows' touchpad settings are not all changed yet. MacPadify keeps trying."
         }
+        "warn-windows-signout" => {
+            "Sign out of Windows and in again if a gesture still does what Windows set: some touchpad changes only take effect then."
+        }
         "warn-autostart-pending" => {
             "The entry that starts MacPadify at sign-in could not be fully changed. MacPadify keeps trying; an entry made with administrator rights can only be removed with them."
         }

@@ -597,7 +597,7 @@ struct RawInputHandle(#[allow(dead_code)] WindowThread);
 impl InputHandle for RawInputHandle {}
 
 impl InputSource for RawInputSource {
-    fn start(self: Box<Self>, sink: Sender<InputEvent>) -> Result<Box<dyn InputHandle>> {
+    fn start(&mut self, sink: Sender<InputEvent>) -> Result<Box<dyn InputHandle>> {
         let thread = WindowThread::spawn("input", move |ready| {
             crate::perf::boost_current_thread();
             let hwnd = match create_window("MacPadify.RawInput", Some(quit_on_destroy), true) {
@@ -643,7 +643,7 @@ mod tests {
     #[test]
     fn the_input_thread_starts_and_stops_without_a_touchpad() {
         let (tx, rx) = crossbeam_channel::bounded(64);
-        let handle = Box::new(RawInputSource::new()).start(tx).unwrap();
+        let handle = RawInputSource::new().start(tx).unwrap();
         drop(handle);
         // Whatever was enumerated (a CI runner has no touchpad) is a device event, never a
         // report, and the channel closes once the thread is gone.

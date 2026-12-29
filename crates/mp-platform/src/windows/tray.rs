@@ -14,7 +14,7 @@
 //! itself be waiting in `WM_ENDSESSION`. The icons are drawn at start-up; the executable has no
 //! icon resource yet (P6).
 
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 use std::ffi::c_void;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Condvar, Mutex};
@@ -33,15 +33,17 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIcon, CreatePopupMenu, DefWindowProcW, DestroyIcon, DestroyMenu,
-    GetCursorPos, PostMessageW, PostQuitMessage, RegisterWindowMessageW, SetForegroundWindow,
-    TrackPopupMenu, HICON, MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING, TPM_NONOTIFY,
-    TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP, WM_CONTEXTMENU, WM_DESTROY, WM_ENDSESSION, WM_HOTKEY,
-    WM_NULL, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_USER, WM_WTSSESSION_CHANGE,
+    GetCursorPos, KillTimer, PostMessageW, PostQuitMessage, RegisterWindowMessageW,
+    SetForegroundWindow, SetTimer, TrackPopupMenu, HICON, MF_CHECKED, MF_GRAYED, MF_SEPARATOR,
+    MF_STRING, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP, WM_CONTEXTMENU, WM_DESTROY,
+    WM_ENDSESSION, WM_HOTKEY, WM_NULL, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_TIMER, WM_USER,
+    WM_WTSSESSION_CHANGE,
 };
 
 use super::hotkeys::{self, PAUSE_HOTKEY_IDS, TRAY_WINDOW, WM_APP_HOTKEY};
 use super::token::os_error;
 use super::window_thread::{create_window, pump, WindowThread};
+use crate::backoff::Backoff;
 use crate::{Error, Result, Tray, TrayCommand, TrayState};
 
 /// Callback message of the notification icon.
@@ -50,6 +52,10 @@ const WM_APP_TRAY: u32 = WM_APP + 1;
 const ICON_ID: u32 = 1;
 /// Longest `WM_ENDSESSION` waits for the agent's shutdown.
 const END_SESSION_WAIT: Duration = Duration::from_secs(5);
+/// Timers of the tray window: add the icon again, register for session changes again. Both can
+/// fail while Windows is still starting its shell or services.
+const TIMER_ICON: usize = 1;
+const TIMER_SESSION: usize = 2;
 /// `NIN_SELECT` / `NIN_KEYSELECT`: left click or Enter on the icon (version 4).
 const NIN_SELECT: u32 = WM_USER;
 const NIN_KEYSELECT: u32 = WM_USER + 1;
@@ -101,7 +107,10 @@ pub fn command_for(msg: u32, wparam: usize, lparam: isize) -> Option<TrayCommand
 /// Icon state shared by the agent thread (the `Tray` methods) and the tray thread.
 struct IconState {
     hwnd: isize,
+    /// The agent wants the icon shown.
     visible: bool,
+    /// The shell does not have it (it restarted, and adding the icon again failed so far).
+    missing: bool,
     state: TrayState,
     tip: String,
     /// Running and paused icons (HICON as addresses, so the state is `Send`).
@@ -142,7 +151,9 @@ impl IconState {
     }
 
     fn add(&self) -> bool {
-        let ok = self.notify(NIM_ADD);
+        // A busy shell can answer too late and still add the icon. Adding it again would then fail
+        // for ever, but changing it works.
+        let ok = self.notify(NIM_ADD) || self.notify(NIM_MODIFY);
         if ok {
             // SAFETY: as above; selects the version-4 callback format.
             let _ =
@@ -169,6 +180,49 @@ struct Ctx {
 
 thread_local! {
     static CTX: OnceCell<Ctx> = const { OnceCell::new() };
+    /// Delays of the two retry timers, only used on the tray thread.
+    static RETRY: RefCell<[Backoff; 2]> = RefCell::default();
+}
+
+/// Tries `attempt` again later when it failed: `timer` fires after a growing delay. A success
+/// stops the timer.
+fn retry_unless(ok: bool, hwnd: HWND, timer: usize) {
+    RETRY.with(|r| {
+        let backoff = &mut r.borrow_mut()[timer - 1];
+        // SAFETY: our own window, on its thread; without a callback the timer posts WM_TIMER.
+        unsafe {
+            if ok {
+                backoff.reset();
+                let _ = KillTimer(Some(hwnd), timer);
+            } else {
+                let ms = backoff.next_delay().as_millis() as u32;
+                SetTimer(Some(hwnd), timer, ms, None);
+            }
+        }
+    });
+}
+
+/// Puts the icon back after the shell restarted.
+fn add_again(hwnd: HWND, ctx: &Ctx) {
+    let ok = {
+        let mut icon = ctx.shared.icon.lock().unwrap_or_else(|p| p.into_inner());
+        icon.missing = icon.visible && !icon.add();
+        !icon.missing
+    };
+    if !ok {
+        log::warn!("the tray icon could not be added after the shell restarted; trying again");
+    }
+    retry_unless(ok, hwnd, TIMER_ICON);
+}
+
+/// Asks for lock/unlock notifications. Early at sign-in the service behind them may not run yet.
+fn watch_session(hwnd: HWND) {
+    // SAFETY: our own window, on its thread.
+    let result = unsafe { WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION) };
+    if let Err(e) = &result {
+        log::warn!("lock/unlock notifications are not available yet, trying again: {e}");
+    }
+    retry_unless(result.is_ok(), hwnd, TIMER_SESSION);
 }
 
 /// Draws a 32 × 32 touchpad glyph: a rounded pad with three finger dots and the button line.
@@ -280,6 +334,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             show_menu(hwnd, &ctx);
             LRESULT(0)
         }
+        WM_TIMER if wparam.0 == TIMER_ICON => {
+            add_again(hwnd, &ctx);
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == TIMER_SESSION => {
+            watch_session(hwnd);
+            LRESULT(0)
+        }
         WM_APP_HOTKEY => LRESULT(hotkeys::apply(hwnd) as isize),
         WM_POWERBROADCAST => LRESULT(1),
         WM_QUERYENDSESSION => LRESULT(1),
@@ -315,10 +377,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         m if m == ctx.taskbar_created && m != 0 => {
             // Explorer restarted: the icon is gone and must be added again.
-            let icon = ctx.shared.icon.lock().unwrap_or_else(|p| p.into_inner());
-            if icon.visible {
-                icon.add();
-            }
+            add_again(hwnd, &ctx);
             LRESULT(0)
         }
         // SAFETY: forwards the message Windows gave us, unchanged.
@@ -344,6 +403,7 @@ impl NotifyIconTray {
             icon: Mutex::new(IconState {
                 hwnd: 0,
                 visible: false,
+                missing: false,
                 state: TrayState::Active,
                 tip: "MacPadify".into(),
                 icons,
@@ -372,11 +432,7 @@ impl NotifyIconTray {
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .hwnd = hwnd.0 as isize;
-            // SAFETY: our own window, on its thread.
-            if let Err(e) = unsafe { WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION) }
-            {
-                log::warn!("lock/unlock notifications unavailable: {e}");
-            }
+            watch_session(hwnd);
             TRAY_WINDOW.store(hwnd.0 as isize, Ordering::SeqCst);
             let code = hotkeys::apply(hwnd);
             if code != 0 {
@@ -402,11 +458,13 @@ impl Tray for NotifyIconTray {
             let mut icon = self.icon();
             let ok = match (icon.visible, visible) {
                 (false, true) => icon.add(),
-                (true, false) => icon.notify(NIM_DELETE),
+                // One the shell does not have cannot be deleted, and is not added any more.
+                (true, false) => icon.missing || icon.notify(NIM_DELETE),
                 _ => true,
             };
             if ok {
                 icon.visible = visible;
+                icon.missing &= visible;
                 Ok(())
             } else {
                 Err(Error::Os {

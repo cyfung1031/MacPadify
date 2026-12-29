@@ -9,6 +9,7 @@ use crossbeam_channel::Sender;
 use mp_config::{KeyChord, SystemPlan, SystemTouchpadKey};
 use mp_core::{DeviceId, DeviceInfo, OutputCommand, RawReport};
 
+pub mod backoff;
 pub mod hid;
 pub mod hotkey_slot;
 pub mod inject;
@@ -176,8 +177,10 @@ pub trait InputHandle: Send {}
 
 /// Delivers touchpad input (Windows Raw Input; the mock replays a recording).
 pub trait InputSource: Send {
-    /// Spawn the input thread and deliver events to `sink`. Called once.
-    fn start(self: Box<Self>, sink: Sender<InputEvent>) -> Result<Box<dyn InputHandle>>;
+    /// Spawn the input thread and deliver events to `sink`. The thread drops `sink` only when it
+    /// ends, so a disconnected channel means that no input comes any more. It can be started
+    /// again then, after the old handle was dropped; the touchpads present are reported afresh.
+    fn start(&mut self, sink: Sender<InputEvent>) -> Result<Box<dyn InputHandle>>;
 }
 
 // ───────────────────────────── output ─────────────────────────────
@@ -259,12 +262,12 @@ pub trait SystemTouchpad: Send {
     fn read(&self, keys: &[SystemTouchpadKey]) -> Result<BTreeMap<SystemTouchpadKey, Reading>>;
     /// Writes every key of `plan` to `backend`, and nowhere else. Fails, with nothing written
     /// there, when `backend` is unavailable, or a live value is outside its documented range. Returns
-    /// keys that need sign-out to take effect.
+    /// what it changed in a way that may need a sign-out to take effect, with the value before.
     fn apply(
         &mut self,
         backend: TouchpadBackend,
         plan: &SystemPlan,
-    ) -> Result<Vec<SystemTouchpadKey>>;
+    ) -> Result<Vec<(SystemTouchpadKey, Option<u32>)>>;
     /// Delete the registry value of each key, returning it to "not set". Used for keys that had
     /// no value before MacPadify first wrote them. It must not write a default instead.
     fn remove(&mut self, keys: &[SystemTouchpadKey]) -> Result<()>;
@@ -383,6 +386,15 @@ pub trait Tray: Send {
 pub trait Hotkeys: Send {
     /// Register the global pause hotkey; `None` unregisters.
     fn set_pause_hotkey(&mut self, chord: Option<&KeyChord>) -> Result<()>;
+}
+
+/// The Windows shell the agent runs in. Windows 10 and 11 give some system actions different
+/// shortcuts.
+pub fn shell() -> mp_config::Shell {
+    #[cfg(windows)]
+    return windows::shell::current();
+    #[cfg(not(windows))]
+    mp_config::Shell::Windows11
 }
 
 /// Whether this process is the agent.

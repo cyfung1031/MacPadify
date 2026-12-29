@@ -91,6 +91,7 @@ pub fn replay_commands(
     let ctx = MapContext {
         foreground_process: options.app.as_deref(),
         dpi: options.dpi,
+        shell: Default::default(),
         sandbox: false,
         device: overrides.as_ref(),
     };

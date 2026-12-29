@@ -3,11 +3,11 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use crossbeam_channel::Sender;
+use crossbeam_channel::{Receiver, Sender};
 use mp_config::Settings;
 use mp_core::{DeviceInfo, Frame};
 use mp_ipc::{AgentToUi, GestureLogEntry, UiToAgent};
-use mp_platform::TrayCommand;
+use mp_platform::{InputEvent, TrayCommand};
 
 use crate::ipc_server::Closer;
 
@@ -36,6 +36,8 @@ pub enum AgentMsg {
     Devices(Vec<DeviceInfo>),
     /// Whether a possible touchpad is connected but cannot be read (it is retried).
     DeviceUnavailable(bool),
+    /// The input source ended by itself: no touchpad is heard until it is started again.
+    InputStopped,
     Frame(Frame),
     Gesture(GestureLogEntry),
     EnginePanicked(String),
@@ -51,6 +53,8 @@ pub enum AgentMsg {
 pub enum EngineCtl {
     Settings(Arc<Settings>),
     Paused(bool),
+    /// Read touchpad input from here from now on: the source was started again.
+    Input(Receiver<InputEvent>),
     /// Lift everything and release held buttons (lock screen, sleep, resume).
     Reset,
     Sandbox {

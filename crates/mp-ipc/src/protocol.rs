@@ -153,6 +153,11 @@ pub enum AgentToUi {
         /// All currently known devices.
         devices: Vec<DeviceInfo>,
     },
+    /// What the touchpads support changed: one with haptic feedback was plugged in or out.
+    Capabilities {
+        /// The new capabilities.
+        capabilities: Capabilities,
+    },
     /// Live contact frame. Only sent while `SubscribeFrames { enabled: true }` is active.
     Frame {
         /// The contacts at one instant.

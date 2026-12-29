@@ -169,6 +169,18 @@ impl SystemPlan {
         self
     }
 
+    /// The plan without the keys the touchpad has no hardware for: feedback needs a haptic pad,
+    /// click force a pad that measures it.
+    pub fn without_unsupported(mut self, haptics: bool, click_force: bool) -> SystemPlan {
+        use SystemTouchpadKey as K;
+        self.0.retain(|k, _| match k {
+            K::FeedbackEnabled | K::FeedbackIntensity => haptics,
+            K::ClickForceSensitivity => click_force,
+            _ => true,
+        });
+        self
+    }
+
     /// Build the plan for `s`. When `general.enabled` is false or
     /// `manage_windows_gestures` is false, only the plain mirrored settings (tap, speed …) are
     /// planned and ownership-driven keys (3/4-finger slide/tap) are omitted so originals stay.
@@ -226,7 +238,7 @@ fn plan_with(s: &Settings, scroll_ready: bool, pinch_ready: bool) -> SystemPlan 
         K::AllowActiveWhenMousePresent,
         on(!p.ignore_when_mouse_present),
     );
-    // Haptic keys are skipped by the platform when the device lacks the capability.
+    // Only for pads that have them: the agent filters with `without_unsupported`.
     m.insert(K::FeedbackEnabled, on(p.force_click_haptics));
     m.insert(
         K::FeedbackIntensity,

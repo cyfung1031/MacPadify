@@ -9,15 +9,16 @@ use crossbeam_channel::{bounded, unbounded, Receiver, RecvTimeoutError, Sender, 
 use mp_config::{
     normalize, KeyChord, LoadHealth, Loaded, Paths, Settings, SettingsStore, SystemPlan, Warning,
 };
-use mp_core::{CommandBatch, DeviceId, DeviceInfo};
+use mp_core::{CommandBatch, DeviceId, DeviceInfo, DeviceKey};
 use mp_ipc::{
     AgentState, AgentStatus, AgentToUi, Capabilities, StartupAction, StartupConflict, UiToAgent,
     PROTOCOL_VERSION,
 };
+use mp_platform::backoff::Backoff;
 use mp_platform::startup::Conflict;
 use mp_platform::{
-    Autostart, AutostartMode, Elevation, HelperExit, Hotkeys, OutputSink, Platform, SingleInstance,
-    SuppressPolicy, Suppressor, SystemTouchpad, Tray, TrayCommand, TrayState,
+    Autostart, AutostartMode, Elevation, HelperExit, Hotkeys, InputSource, OutputSink, Platform,
+    SingleInstance, SuppressPolicy, Suppressor, SystemTouchpad, Tray, TrayCommand, TrayState,
 };
 
 use crate::autostart::Registration;
@@ -28,10 +29,6 @@ use crate::system::Originals;
 
 /// Bursts of edits (a slider drag) become one disk write.
 const SAVE_DEBOUNCE: Duration = Duration::from_millis(500);
-/// Retry delays for failed saves and side effects: 1 s, 2 s, 4 s … capped at `BACKOFF_MAX`.
-/// Each retry is a timer, never a loop.
-const BACKOFF_FIRST: Duration = Duration::from_secs(1);
-const BACKOFF_MAX: Duration = Duration::from_secs(60);
 /// How long the helper that restarts the agent in the other administrator mode may take to stop
 /// this one. After that the change has failed and the settings window shows the old mode again. A
 /// helper that ends earlier says so at once (`AgentMsg::HelperEnded`); this is the fallback.
@@ -50,8 +47,18 @@ const OUTPUT_RETRY: Duration = Duration::from_millis(250);
 
 /// How long the output thread keeps retrying its last release when the agent stops. Windows
 /// refuses injection while an elevated window is in front (UIPI); a few seconds gives the user's
-/// focus change a chance and stays inside the 5 s end-of-session budget.
+/// focus change a chance and stays inside [`SHUTDOWN_BUDGET`].
 const FINAL_RELEASE_WAIT: Duration = Duration::from_secs(3);
+/// Longest the whole shutdown takes, from one deadline that every step shares. At sign-out Windows
+/// waits for the tray window, which waits 5 s for the agent; the rest is margin. Windows' settings
+/// come first, because a button is released by the output thread at the same time.
+const SHUTDOWN_BUDGET: Duration = Duration::from_secs(4);
+/// An input source that ran this long before it ended is started again at once; one that ends
+/// sooner is failing, and is started again after a growing delay.
+const INPUT_STABLE: Duration = Duration::from_secs(60);
+/// The haptic capabilities are read again this long after the touchpads changed, because Windows
+/// may report a new touchpad before it has read its features.
+const CAPABILITIES_SETTLE: Duration = Duration::from_secs(2);
 /// Pause between final release attempts.
 const FINAL_RELEASE_STEP: Duration = Duration::from_millis(100);
 
@@ -83,6 +90,8 @@ fn final_release(output: &mut dyn OutputSink, wait: Duration, step: Duration) ->
 
 /// Engine → output thread. Backpressure instead of unbounded growth if `SendInput` stalls.
 const OUTPUT_QUEUE: usize = 256;
+/// Input → engine thread: about 2 s of reports of one touchpad.
+const INPUT_QUEUE: usize = 256;
 /// The agent thread's inbox (engine, IPC, tray). Bounded so a stalled agent thread cannot grow
 /// memory without limit: the engine thread drops visualizer frames and gesture-log entries when
 /// it is full and never blocks on it (what must arrive, it offers again); IPC readers and the tray
@@ -137,25 +146,6 @@ struct Applied {
     activity: Option<TrayState>,
 }
 
-/// Delay before the next attempt at a failing operation. Grows with each failure up to
-/// `BACKOFF_MAX`; `reset` after a success.
-#[derive(Default)]
-struct Backoff {
-    failures: u32,
-}
-
-impl Backoff {
-    fn next_delay(&mut self) -> Duration {
-        let delay = BACKOFF_FIRST.saturating_mul(1u32 << self.failures.min(6));
-        self.failures = self.failures.saturating_add(1);
-        delay.min(BACKOFF_MAX)
-    }
-
-    fn reset(&mut self) {
-        self.failures = 0;
-    }
-}
-
 /// The earlier of two wake-up times, or the one that is set; `None` when neither is.
 pub(crate) fn next_wake(save_due: Option<Instant>, deadline: Option<Instant>) -> Option<Instant> {
     match (save_due, deadline) {
@@ -180,6 +170,8 @@ pub struct App {
     /// A touchpad could be read since the agent started, so taking gestures from Windows makes
     /// sense. Never reset: touchpads re-enumerate on resume, and that must not write settings.
     pad_seen: bool,
+    /// The settings keys of the touchpads connected now, or last while there is none.
+    known_pads: Vec<DeviceKey>,
     /// A possible touchpad cannot be read now, also while another one works.
     pad_unreadable: bool,
     /// The helper that changes the administrator mode was started and may stop this agent until
@@ -220,14 +212,61 @@ pub struct App {
     suppressor: Box<dyn Suppressor>,
     hotkeys: Box<dyn Hotkeys>,
     tray: Box<dyn Tray>,
+    input_source: Box<dyn InputSource>,
     input: Option<Box<dyn mp_platform::InputHandle>>,
+    /// When the input source was started last.
+    input_started: Instant,
+    /// Next attempt to start the input source again after it ended by itself.
+    input_due: Option<Instant>,
+    input_backoff: Backoff,
+    /// The input source could not be kept running, so Windows has its gestures back until a
+    /// touchpad is heard again.
+    input_lost: bool,
+    /// When the haptic capabilities are read again.
+    capabilities_due: Option<Instant>,
     /// Where recordings and logs are written (`Paths::recordings`, `Paths::logs`).
     recordings_dir: std::path::PathBuf,
     logs_dir: std::path::PathBuf,
     /// The recording in progress (`Record`).
     recording: Option<crate::recorder::Recorder>,
+    /// Windows is signing the user out or shutting down.
+    session_ending: bool,
     /// Holds the single-instance mutex for the life of the process.
     _instance: Box<dyn SingleInstance>,
+}
+
+/// What this agent can do whatever the touchpad is.
+const BASE_CAPABILITIES: Capabilities = Capabilities {
+    haptics: false,
+    click_force: false,
+    live_system_settings: false,
+    record_device: true,
+};
+
+/// What the touchpads support now, or `None` when Windows did not say.
+fn read_capabilities(touchpad: &dyn SystemTouchpad) -> Option<Capabilities> {
+    match touchpad.capabilities() {
+        Ok(c) => Some(Capabilities {
+            haptics: c.haptics,
+            click_force: c.click_force,
+            live_system_settings: c.live_apply,
+            ..BASE_CAPABILITIES
+        }),
+        Err(e) => {
+            log::warn!("the touchpad's capabilities cannot be read: {e}");
+            None
+        }
+    }
+}
+
+/// Who should have the gestures both Windows and MacPadify can perform.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ownership {
+    /// No touchpad was read yet: nothing is taken, and what an earlier run took is left.
+    Undecided,
+    MacPadify,
+    /// MacPadify hears no touchpad it may act on, so Windows gets them back.
+    Windows,
 }
 
 impl App {
@@ -242,7 +281,7 @@ impl App {
         recovery: &Paths,
     ) -> Result<(App, Receiver<AgentMsg>), String> {
         let Platform {
-            input,
+            input: mut input_source,
             mut output,
             suppressor,
             system_touchpad,
@@ -308,8 +347,8 @@ impl App {
             .map_err(|e| e.to_string())?;
 
         // input + engine threads
-        let (in_tx, in_rx) = bounded(256);
-        let input_handle = input.start(in_tx).map_err(|e| e.to_string())?;
+        let (in_tx, in_rx) = bounded(INPUT_QUEUE);
+        let input_handle = input_source.start(in_tx).map_err(|e| e.to_string())?;
         let (ctl_tx, ctl_rx) = unbounded();
         let engine_thread = EngineThread::spawn(
             settings.clone(),
@@ -322,6 +361,7 @@ impl App {
                 foreground,
                 displays,
                 keys,
+                shell: mp_platform::shell(),
             },
         );
 
@@ -339,19 +379,7 @@ impl App {
             }
         });
 
-        let capabilities = system_touchpad
-            .capabilities()
-            .map(|c| Capabilities {
-                haptics: c.haptics,
-                click_force: c.click_force,
-                live_system_settings: c.live_apply,
-                ..Capabilities::default()
-            })
-            .unwrap_or_default();
-        let capabilities = Capabilities {
-            record_device: true,
-            ..capabilities
-        };
+        let capabilities = read_capabilities(system_touchpad.as_ref()).unwrap_or(BASE_CAPABILITIES);
         let status = AgentStatus {
             paused,
             elevated: elevation.is_elevated(),
@@ -371,6 +399,7 @@ impl App {
             health,
             user_paused: false,
             pad_seen: false,
+            known_pads: Vec::new(),
             pad_unreadable: false,
             admin_switch_until: None,
             devices: Vec::new(),
@@ -398,7 +427,14 @@ impl App {
             suppressor,
             hotkeys,
             tray,
+            input_source,
             input: Some(input_handle),
+            input_started: Instant::now(),
+            input_due: None,
+            input_backoff: Backoff::default(),
+            input_lost: false,
+            capabilities_due: None,
+            session_ending: false,
             _instance: instance,
         };
         app.apply_side_effects();
@@ -407,7 +443,8 @@ impl App {
 
     pub fn run(mut self, rx: Receiver<AgentMsg>) {
         while self.turn(&rx) {}
-        self.shutdown();
+        let ending = self.session_ending;
+        self.shutdown(ending);
     }
 
     /// Runs what is due, then handles at most one message, waiting for it until the next due
@@ -456,14 +493,24 @@ impl App {
                 self.status.touchpad_present = !devices.is_empty();
                 self.status.touchpad_unavailable = self.pad_unreadable && devices.is_empty();
                 self.devices = devices.clone();
+                let before = self.ownership();
+                if !devices.is_empty() {
+                    self.known_pads = devices.iter().map(|d| d.key.clone()).collect();
+                    self.pad_seen = true;
+                    self.input_lost = false;
+                }
                 self.broadcast(|_| {
                     Some(AgentToUi::Devices {
                         devices: devices.clone(),
                     })
                 });
                 self.broadcast_status();
-                if !devices.is_empty() && !self.pad_seen {
-                    self.pad_seen = true;
+                if !devices.is_empty() {
+                    self.capabilities_due = Some(Instant::now() + CAPABILITIES_SETTLE);
+                }
+                if (!devices.is_empty() && self.refresh_capabilities())
+                    || self.ownership() != before
+                {
                     self.apply_and_report();
                 }
                 // Last: a status after the result would replace it in the window's status line.
@@ -471,12 +518,9 @@ impl App {
             }
             AgentMsg::DeviceUnavailable(now) => {
                 self.pad_unreadable = now;
-                let now = now && self.devices.is_empty();
-                if self.status.touchpad_unavailable != now {
-                    self.status.touchpad_unavailable = now;
-                    self.broadcast_status();
-                }
+                self.show_unreadable();
             }
+            AgentMsg::InputStopped => self.on_input_stopped(Instant::now()),
             AgentMsg::Frame(frame) => self.broadcast(|c| {
                 c.frames.then(|| AgentToUi::Frame {
                     frame: frame.clone(),
@@ -502,7 +546,11 @@ impl App {
         match cmd {
             TrayCommand::OpenSettings => self.open_settings(),
             TrayCommand::TogglePaused => self.set_paused(!self.user_paused),
-            TrayCommand::Quit | TrayCommand::EndSession => return false,
+            TrayCommand::Quit => return false,
+            TrayCommand::EndSession => {
+                self.session_ending = true;
+                return false;
+            }
             // Nothing may stay pressed across a lock screen or sleep; pads re-enumerate on resume.
             TrayCommand::SessionLocked | TrayCommand::Suspend | TrayCommand::Resume => {
                 let _ = self.engine.send(EngineCtl::Reset);
@@ -510,6 +558,89 @@ impl App {
             TrayCommand::SessionUnlocked => {}
         }
         true
+    }
+
+    /// The input source ended although nobody stopped it. After a long healthy run it is started
+    /// again at once; one that keeps ending is given growing pauses.
+    fn on_input_stopped(&mut self, now: Instant) {
+        log::warn!("touchpad input stopped; starting it again");
+        // Joins the ended thread, which has let go of the device by now.
+        self.input = None;
+        if now.saturating_duration_since(self.input_started) >= INPUT_STABLE {
+            self.input_backoff.reset();
+            self.restart_input(now);
+        } else {
+            self.lose_input(now);
+        }
+    }
+
+    /// Starts the input source again. The engine hears the touchpads from it afresh.
+    fn restart_input(&mut self, now: Instant) {
+        let (tx, rx) = bounded(INPUT_QUEUE);
+        self.input_due = None;
+        self.input_started = now;
+        match self.input_source.start(tx) {
+            Ok(handle) => {
+                log::info!("touchpad input runs again");
+                self.input = Some(handle);
+                let _ = self.engine.send(EngineCtl::Input(rx));
+                // A source that has something to say about an unreadable touchpad says so again.
+                self.pad_unreadable = false;
+                self.show_unreadable();
+            }
+            Err(e) => {
+                log::error!("touchpad input could not be started: {e}");
+                self.lose_input(now);
+            }
+        }
+    }
+
+    /// No touchpad is heard for a while: Windows gets its gestures back, the window says that the
+    /// touchpad cannot be read, and the source is started again later.
+    fn lose_input(&mut self, now: Instant) {
+        self.input_due = Some(now + self.input_backoff.next_delay());
+        self.input_lost = true;
+        self.pad_unreadable = true;
+        self.show_unreadable();
+        self.apply_and_report();
+    }
+
+    /// Updates `status.touchpad_unavailable`: a possible touchpad cannot be read and none works.
+    fn show_unreadable(&mut self) {
+        let now = self.pad_unreadable && self.devices.is_empty();
+        if self.status.touchpad_unavailable != now {
+            self.status.touchpad_unavailable = now;
+            self.broadcast_status();
+        }
+    }
+
+    /// Reads what the touchpads support, and tells the windows when it changed. Returns whether it
+    /// did.
+    fn refresh_capabilities(&mut self) -> bool {
+        let Some(now) = read_capabilities(self.system_touchpad.as_ref()) else {
+            return false;
+        };
+        if now == self.capabilities {
+            return false;
+        }
+        self.capabilities = now;
+        self.broadcast(|_| Some(AgentToUi::Capabilities { capabilities: now }));
+        true
+    }
+
+    /// See [`Ownership`]. Touchpads that are merely away (they re-enumerate on resume) change
+    /// nothing: the ones seen last count.
+    fn ownership(&self) -> Ownership {
+        let on = |key: &DeviceKey| self.settings.devices.get(key).is_none_or(|o| o.enabled);
+        if self.input_lost {
+            Ownership::Windows
+        } else if !self.pad_seen {
+            Ownership::Undecided
+        } else if self.known_pads.is_empty() || self.known_pads.iter().any(on) {
+            Ownership::MacPadify
+        } else {
+            Ownership::Windows
+        }
     }
 
     /// Returns false when the agent should quit.
@@ -709,7 +840,10 @@ impl App {
                 next_wake(self.save_due, self.retry_due),
                 self.activate.deadline(),
             ),
-            next_wake(recording_end, self.admin_switch_until),
+            next_wake(
+                next_wake(recording_end, self.admin_switch_until),
+                next_wake(self.input_due, self.capabilities_due),
+            ),
         )
     }
 
@@ -723,6 +857,15 @@ impl App {
         if self.recording.as_ref().is_some_and(|r| r.expired(now)) {
             log::info!("recording reached its time limit");
             self.stop_recording();
+        }
+        if self.input_due.is_some_and(|due| due <= now) {
+            self.restart_input(now);
+        }
+        if self.capabilities_due.is_some_and(|due| due <= now) {
+            self.capabilities_due = None;
+            if self.refresh_capabilities() {
+                self.apply_and_report();
+            }
         }
         if self.retry_due.is_some_and(|due| due <= now) {
             self.apply_and_report();
@@ -1010,9 +1153,11 @@ impl App {
         if std::env::var_os("MACPADIFY_LOG").is_none() {
             log::set_max_level(crate::level_filter(g.log_level));
         }
-        let plan = SystemPlan::from_settings(&self.settings);
+        let ownership = self.ownership();
+        let plan = SystemPlan::from_settings(&self.settings)
+            .without_unsupported(self.capabilities.haptics, self.capabilities.click_force);
         let want = Desired {
-            plan: if self.pad_seen {
+            plan: if ownership == Ownership::MacPadify {
                 plan
             } else {
                 plan.without_gesture_ownership()
@@ -1024,11 +1169,16 @@ impl App {
             },
             hotkey: g.pause_hotkey.clone(),
             tray: g.show_tray_icon,
-            policy: crate::suppress_policy(&self.settings),
+            policy: if ownership == Ownership::MacPadify {
+                crate::suppress_policy(&self.settings)
+            } else {
+                SuppressPolicy::default()
+            },
         };
         // Before a touchpad was seen the plan is incomplete: a key an earlier run still holds is
         // not leaving it, unless MacPadify is off.
-        let restore_removed = g.restore_windows_gestures_on_exit && (self.pad_seen || !g.enabled);
+        let restore_removed =
+            g.restore_windows_gestures_on_exit && (ownership != Ownership::Undecided || !g.enabled);
         let admin_pending = g.work_with_admin_apps && !self.status.elevated;
         let mut failed = false;
         self.effect_warnings.clear();
@@ -1041,6 +1191,11 @@ impl App {
                     .insert("general.work_with_admin_apps", "warn-admin-still-running");
             }
             failed |= !self.apply_windows_plan(want.plan, restore_removed);
+            if self.originals.needs_signout() {
+                self.effect_warnings
+                    .entry("general.manage_windows_gestures")
+                    .or_insert("warn-windows-signout");
+            }
             failed |= !self.apply_autostart(want.autostart);
             failed |= !self.apply_hotkey(want.hotkey);
         }
@@ -1411,25 +1566,27 @@ impl App {
         self.broadcast(|_| Some(msg.clone()));
     }
 
-    /// Persist, stop input, let the engine and output threads finish (the output thread's final
-    /// `release_all` is the stuck-button guard), then restore Windows gestures if configured.
-    fn shutdown(mut self) {
+    /// Persist, stop the engine and input, restore Windows gestures if configured, then let the
+    /// output thread finish (its final `release_all` is the stuck-button guard, and it runs at the
+    /// same time). Every step shares one deadline ([`SHUTDOWN_BUDGET`]), and Windows' settings come
+    /// before anything that only waits. `ending` is true at sign-out or shutdown of Windows.
+    fn shutdown(self, ending: bool) {
+        self.shutdown_by(ending, Instant::now() + SHUTDOWN_BUDGET);
+    }
+
+    fn shutdown_by(mut self, ending: bool, deadline: Instant) {
         let _ = self.flush_save();
-        self.input = None;
+        // Before the input ends, so the engine does not take that for a lost source.
         let _ = self.engine.send(EngineCtl::Shutdown);
-        for t in self.threads.drain(..) {
-            let _ = t.join();
-        }
-        // The engine has stopped, so its tap is gone and the file can be completed.
-        if let Some(recorder) = self.recording.take() {
-            if let Err(e) = recorder.finish() {
-                log::error!("recording failed: {e}");
-            }
-        }
+        let _ = self.suppressor.set_policy(SuppressPolicy::default());
         // Without the user's settings nothing was changed, and whether to restore is unknown.
-        if self.health.intent_known() && self.settings.general.restore_windows_gestures_on_exit {
+        if self.health.intent_known()
+            && self.settings.general.restore_windows_gestures_on_exit
+            && !(ending && self.keeps_settings_for_next_sign_in())
+        {
             log::info!("restoring original Windows touchpad settings");
-            if let Err(e) = self.originals.restore(self.system_touchpad.as_mut()) {
+            let touchpad = self.system_touchpad.as_mut();
+            if let Err(e) = self.originals.restore_by(touchpad, deadline) {
                 match self.originals.restore_retry_hint() {
                     Some(hint) => {
                         log::error!("restoring Windows touchpad settings failed: {e}. {hint}")
@@ -1438,8 +1595,43 @@ impl App {
                 }
             }
         }
-        let _ = self.suppressor.set_policy(SuppressPolicy::default());
+        let finished = |t: &JoinHandle<()>| t.is_finished();
+        while !self.threads.iter().all(finished) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        if self.threads.iter().all(finished) {
+            for t in self.threads.drain(..) {
+                let _ = t.join();
+            }
+            self.input = None;
+            // The engine has stopped, so its tap is gone and the file can be completed.
+            if let Some(recorder) = self.recording.take() {
+                if let Err(e) = recorder.finish() {
+                    log::error!("recording failed: {e}");
+                }
+            }
+        } else {
+            log::error!("a thread did not stop in time; exiting without it");
+            mp_platform::emergency_release();
+            // Stopping the input waits for its thread, which may wait for the engine.
+            std::mem::forget(self.input.take());
+        }
+        // Last: at sign-out Windows waits for this.
         let _ = self.tray.show(false);
+    }
+
+    /// At sign-out the registry values stay when MacPadify starts again with the next sign-in.
+    /// Windows may read them only then, so putting the old ones back first would keep MacPadify's
+    /// from ever taking effect. The originals stay in their file for that next run.
+    fn keeps_settings_for_next_sign_in(&self) -> bool {
+        self.settings.general.enabled
+            && matches!(
+                self.applied.autostart,
+                Some(AutostartMode::User | AutostartMode::Elevated)
+            )
+            && self.startup_conflict.is_none()
+            && self.ownership() == Ownership::MacPadify
+            && self.originals.uses_registry()
     }
 }
 
@@ -1545,6 +1737,7 @@ mod tests {
             health: LoadHealth::Good,
             user_paused: false,
             pad_seen: true,
+            known_pads: Vec::new(),
             pad_unreadable: false,
             admin_switch_until: None,
             devices: Vec::new(),
@@ -1572,10 +1765,17 @@ mod tests {
             suppressor: p.suppressor,
             hotkeys: Box::new(hotkeys),
             tray: (p.tray_factory)(tray_tx).unwrap(),
+            input_source: p.input,
             input: None,
+            input_started: Instant::now(),
+            input_due: None,
+            input_backoff: Backoff::default(),
+            input_lost: false,
+            capabilities_due: None,
             recordings_dir: paths.recordings(),
             logs_dir: paths.logs(),
             recording: None,
+            session_ending: false,
             _instance: p.instance,
         }
     }
@@ -1718,23 +1918,10 @@ mod tests {
         app.tick(app.save_due.expect("the save is pending"));
         std::fs::remove_dir(paths.settings()).unwrap();
 
-        app.shutdown();
+        app.shutdown(false);
 
         let (saved, _) = SettingsStore::new(paths.settings()).load();
         assert!(!saved.point_click.tap_to_click);
-    }
-
-    #[test]
-    fn retry_delays_grow_and_stay_bounded() {
-        let mut backoff = Backoff::default();
-        let delays: Vec<Duration> = (0..10).map(|_| backoff.next_delay()).collect();
-        assert_eq!(delays[0], Duration::from_secs(1));
-        assert_eq!(delays[1], Duration::from_secs(2));
-        assert_eq!(delays[5], Duration::from_secs(32));
-        assert!(delays.iter().all(|d| *d <= BACKOFF_MAX));
-        assert_eq!(delays[9], BACKOFF_MAX);
-        backoff.reset();
-        assert_eq!(backoff.next_delay(), Duration::from_secs(1));
     }
 
     #[test]
@@ -2285,6 +2472,203 @@ mod tests {
         assert_eq!(state.lock().unwrap().calls.len(), calls);
     }
 
+    /// An input source that counts its starts and fails the next `failures` of them.
+    #[derive(Clone, Default)]
+    struct FlakyInput(Arc<Mutex<(u32, u32)>>);
+    struct NoHandle;
+    impl mp_platform::InputHandle for NoHandle {}
+    impl InputSource for FlakyInput {
+        fn start(
+            &mut self,
+            _: Sender<mp_platform::InputEvent>,
+        ) -> mp_platform::Result<Box<dyn mp_platform::InputHandle>> {
+            let mut s = self.0.lock().unwrap();
+            s.0 += 1;
+            if s.1 > 0 {
+                s.1 -= 1;
+                return Err(mp_platform::Error::Unsupported("injected failure"));
+            }
+            Ok(Box::new(NoHandle))
+        }
+    }
+
+    fn slide(state: &Mutex<mp_platform::mock::TouchpadState>) -> Option<u32> {
+        let s = state.lock().unwrap();
+        s.values.get(&K::ThreeFingerSlideEnabled).copied()
+    }
+
+    /// A source that ended is started again: at once after a healthy run, without touching a
+    /// Windows setting. While it cannot be started, Windows has its gestures back and the window
+    /// says so; the first touchpad heard again takes them.
+    #[test]
+    fn an_ended_input_source_is_started_again() {
+        let paths = scratch_paths("input-lost");
+        let mock = MemorySystemTouchpad::default();
+        let state = mock.shared();
+        let mut app = test_app(&paths, Box::new(mock), FlakyHotkeys::default());
+        let source = FlakyInput::default();
+        app.input_source = Box::new(source.clone());
+        let (engine, ctl) = unbounded();
+        app.engine = engine;
+        let pads = || AgentMsg::Devices(vec![DeviceInfo::mock()]);
+        app.on_msg(pads());
+        assert_eq!(slide(&state), Some(0));
+        let calls = state.lock().unwrap().calls.len();
+        let handed_over = || {
+            ctl.try_iter()
+                .filter(|c| matches!(c, EngineCtl::Input(_)))
+                .count()
+        };
+
+        app.input_started = Instant::now() - INPUT_STABLE;
+        app.on_msg(AgentMsg::Devices(Vec::new()));
+        app.on_msg(AgentMsg::InputStopped);
+        assert_eq!((source.0.lock().unwrap().0, handed_over()), (1, 1));
+        assert_eq!(state.lock().unwrap().calls.len(), calls, "nothing written");
+
+        // Ends again right away, and then does not start.
+        source.0.lock().unwrap().1 = 1;
+        app.on_msg(AgentMsg::InputStopped);
+        assert_eq!(source.0.lock().unwrap().0, 1, "not in a loop");
+        assert_eq!(slide(&state), None, "Windows has its gestures back");
+        assert!(app.status.touchpad_unavailable);
+        let first = app.input_due.expect("tried again later");
+        app.tick(first);
+        assert_eq!(handed_over(), 0);
+        let second = app.input_due.expect("and again");
+        assert!(
+            second - first > Duration::from_secs(1),
+            "with growing pauses"
+        );
+        app.tick(second);
+        assert_eq!((source.0.lock().unwrap().0, handed_over()), (3, 1));
+        assert!(app.input_due.is_none() && !app.status.touchpad_unavailable);
+        assert_eq!(slide(&state), None, "no touchpad is heard yet");
+        app.on_msg(pads());
+        assert_eq!(slide(&state), Some(0));
+    }
+
+    /// With every connected touchpad switched off nothing performs the gestures, so Windows gets
+    /// them back; one that is on takes them again.
+    #[test]
+    fn windows_gets_its_gestures_back_while_every_touchpad_is_disabled() {
+        let paths = scratch_paths("all-disabled");
+        let mock = MemorySystemTouchpad::default();
+        let state = mock.shared();
+        let mut app = test_app(&paths, Box::new(mock), FlakyHotkeys::default());
+        let pad = |key: &str| DeviceInfo {
+            key: DeviceKey(key.into()),
+            ..DeviceInfo::mock()
+        };
+        app.on_msg(AgentMsg::Devices(vec![pad("a")]));
+        assert_eq!(slide(&state), Some(0));
+        let enable = |app: &mut App, on: bool| {
+            let mut s = (*app.settings).clone();
+            s.devices.entry(DeviceKey("a".into())).or_default().enabled = on;
+            app.set_settings(s, None);
+        };
+        enable(&mut app, false);
+        assert_eq!(slide(&state), None);
+        // Away and back (resume) changes nothing.
+        app.on_msg(AgentMsg::Devices(Vec::new()));
+        assert_eq!(slide(&state), None);
+        // A second one that is on needs them.
+        app.on_msg(AgentMsg::Devices(vec![pad("a"), pad("b")]));
+        assert_eq!(slide(&state), Some(0));
+        app.on_msg(AgentMsg::Devices(vec![pad("a")]));
+        assert_eq!(slide(&state), None);
+        enable(&mut app, true);
+        assert_eq!(slide(&state), Some(0));
+    }
+
+    /// Haptic settings are written only for a touchpad that has the hardware, and a window hears
+    /// when one is plugged in.
+    #[test]
+    fn haptic_settings_follow_the_touchpad_that_is_plugged_in() {
+        let mock = MemorySystemTouchpad::default();
+        let state = mock.shared();
+        let mut app = ui_test_app("haptics");
+        app.system_touchpad = Box::new(mock);
+        let rx = connect(&mut app, 1);
+        hello(&mut app, 1, true);
+        app.on_msg(AgentMsg::Devices(vec![DeviceInfo::mock()]));
+        let has = |key: K| state.lock().unwrap().values.contains_key(&key);
+        assert!(has(K::TapEnabled) && !has(K::FeedbackEnabled));
+        assert!(!has(K::FeedbackIntensity) && !has(K::ClickForceSensitivity));
+        drain(&rx);
+
+        // Windows may report the features a moment after the touchpad.
+        app.on_msg(AgentMsg::Devices(vec![DeviceInfo::mock()]));
+        state.lock().unwrap().haptics = true;
+        app.tick(app.capabilities_due.expect("read again soon"));
+        assert!(has(K::FeedbackEnabled) && has(K::FeedbackIntensity));
+        assert!(!has(K::ClickForceSensitivity));
+        assert!(drain(&rx).iter().any(|m| matches!(m,
+            AgentToUi::Capabilities { capabilities } if capabilities.haptics && capabilities.record_device)));
+    }
+
+    /// A registry value Windows may only read at sign-in is noted in the window until it is what
+    /// was there before. Signing out keeps it for the next run; quitting puts the old one back.
+    #[test]
+    fn values_that_need_a_sign_out_are_noted_and_survive_it() {
+        for ending in [true, false] {
+            let paths = scratch_paths("signout");
+            let mock = MemorySystemTouchpad::default();
+            let state = mock.shared();
+            state.lock().unwrap().registry_needs_signout = true;
+            let mut app = test_app(&paths, Box::new(mock), FlakyHotkeys::default());
+            let note = ("general.manage_windows_gestures", "warn-windows-signout");
+            app.apply_side_effects();
+            assert!(app.effect_warnings.iter().any(|(k, v)| (*k, *v) == note));
+            let mut off = (*app.settings).clone();
+            off.general.enabled = false;
+            let on = (*app.settings).clone();
+            app.set_settings(off, None);
+            assert!(!app.effect_warnings.contains_key(note.0), "as at sign-in");
+            app.set_settings(on, None);
+
+            app.shutdown(ending);
+            assert_eq!(slide(&state), ending.then_some(0));
+            assert_eq!(paths.windows_originals().exists(), ending);
+        }
+    }
+
+    /// Everything the shutdown waits for shares one deadline, and Windows' settings are restored
+    /// even when a thread does not end.
+    #[test]
+    fn a_stuck_thread_or_lock_does_not_hold_up_the_shutdown() {
+        let paths = scratch_paths("shutdown-budget");
+        let mock = MemorySystemTouchpad::default();
+        let state = mock.shared();
+        let mut app = test_app(&paths, Box::new(mock), FlakyHotkeys::default());
+        app.apply_side_effects();
+        let (_never, stuck) = bounded::<()>(0);
+        app.threads.push(std::thread::spawn(move || {
+            let _ = stuck.recv();
+        }));
+        let begun = Instant::now();
+        app.shutdown_by(false, begun + Duration::from_millis(100));
+        assert!(begun.elapsed() < Duration::from_millis(1500));
+        assert_eq!(slide(&state), None, "restored");
+
+        // Another process holds the originals: given up at the deadline, kept for a later restore.
+        let mut app = test_app(
+            &paths,
+            Box::new(MemorySystemTouchpad::default()),
+            FlakyHotkeys::default(),
+        );
+        app.apply_side_effects();
+        let lock = std::fs::File::options()
+            .write(true)
+            .open(paths.root.join("windows-originals.lock"))
+            .unwrap();
+        lock.lock().unwrap();
+        let begun = Instant::now();
+        app.shutdown_by(false, begun + Duration::from_millis(100));
+        assert!(begun.elapsed() < Duration::from_millis(1500));
+        assert!(paths.windows_originals().exists());
+    }
+
     fn sandbox(rx: &Receiver<EngineCtl>) -> Option<(bool, bool)> {
         rx.try_iter()
             .filter_map(|c| match c {
@@ -2525,6 +2909,7 @@ mod tests {
                     foreground: Box::new(MockForeground),
                     displays: Box::new(MockDisplays),
                     keys: Box::new(mp_platform::mock::MockKeyWatch::default()),
+                    shell: mp_config::Shell::default(),
                 },
             );
             app.engine = ctl;

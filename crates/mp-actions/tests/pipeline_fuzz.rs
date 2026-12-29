@@ -141,6 +141,7 @@ fn gen_context(rng: &mut Rng) -> MapContext<'static> {
     MapContext {
         foreground_process: rng.pick(&[None, Some("chrome.exe"), Some("notepad.exe")]),
         dpi: rng.pick(&[96.0, 144.0, 0.0, -1.0, f32::NAN, f32::INFINITY, 1.0e-30]),
+        shell: rng.pick(&[mp_config::Shell::Windows10, mp_config::Shell::Windows11]),
         sandbox: rng.chance(10),
         device: None,
     }

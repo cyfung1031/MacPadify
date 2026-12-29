@@ -16,6 +16,7 @@ pub mod pipe;
 pub mod rawinput;
 pub mod registry;
 pub mod sendinput;
+pub mod shell;
 pub mod system_touchpad;
 pub mod token;
 pub mod tray;

@@ -12,7 +12,7 @@ pub mod store;
 pub mod system_plan;
 pub mod validate;
 
-pub use action::{Action, KeyChord, MouseButton, MouseClickKind, SystemAction};
+pub use action::{Action, KeyChord, MouseButton, MouseClickKind, Shell, SystemAction};
 pub use paths::{atomic_write, Paths};
 pub use schema::*;
 pub use store::{read_settings, LoadHealth, Loaded, SettingsStore, StoreError};

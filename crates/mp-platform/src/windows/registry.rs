@@ -1,12 +1,12 @@
-//! Per-user registry values (`HKEY_CURRENT_USER`): `RegGetValueW`, `RegSetKeyValueW`,
+//! Registry values, per user (`HKEY_CURRENT_USER`) unless noted: `RegGetValueW`, `RegSetKeyValueW`,
 //! `RegDeleteKeyValueW`. Used by autostart (the `Run` value) and the touchpad settings
 //! (`PrecisionTouchPad` DWORDs). A missing key or value reads as `None` and deletes as success.
 
 use windows::core::HSTRING;
 use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, WIN32_ERROR};
 use windows::Win32::System::Registry::{
-    RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_DWORD, REG_SZ,
-    RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
+    RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE,
+    REG_DWORD, REG_SZ, RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
 };
 
 use crate::{Error, Result};
@@ -62,12 +62,21 @@ pub fn write_dword(subkey: &str, name: &str, value: u32) -> Result<()> {
 
 /// A string value, or `None` when the key or value does not exist.
 pub fn read_string(subkey: &str, name: &str) -> Result<Option<String>> {
+    read_string_in(HKEY_CURRENT_USER, subkey, name)
+}
+
+/// A string value of the machine (`HKEY_LOCAL_MACHINE`), or `None` when it does not exist.
+pub fn read_machine_string(subkey: &str, name: &str) -> Result<Option<String>> {
+    read_string_in(HKEY_LOCAL_MACHINE, subkey, name)
+}
+
+fn read_string_in(root: HKEY, subkey: &str, name: &str) -> Result<Option<String>> {
     let (sub, value) = (HSTRING::from(subkey), HSTRING::from(name));
     let mut size = 0u32;
     // SAFETY: a size query (no buffer).
     let status = unsafe {
         RegGetValueW(
-            HKEY_CURRENT_USER,
+            root,
             &sub,
             &value,
             RRF_RT_REG_SZ,
@@ -85,7 +94,7 @@ pub fn read_string(subkey: &str, name: &str) -> Result<Option<String>> {
     // SAFETY: `buf` holds `size` bytes.
     let status = unsafe {
         RegGetValueW(
-            HKEY_CURRENT_USER,
+            root,
             &sub,
             &value,
             RRF_RT_REG_SZ,
