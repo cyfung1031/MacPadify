@@ -27,6 +27,9 @@ confirmed on real hardware before relying on them (written on macOS without a Wi
   `Layout` (finger slots, axes in mm, frame-value link collections) and counts valid slots per
   report (`SlotCounter`, hybrid frames included); `windows/rawinput.rs` does the Win32 calls.
   A pad without a usable physical range is assumed to be 100 × 65 mm (`size_is_guess`).
+- A query that fails is not "not a touchpad" (`crate::probe`): it is repeated after 250 ms, doubling up
+  to 30 s, driven by the device's own reports, and at once when Windows announces the device again.
+  The settings window says that a touchpad cannot be read yet, and Windows keeps its gestures.
 - The thread runs on the shared `windows/window_thread.rs` helper (hidden window + message
   loop, closed and joined when the handle drops), which the tray, hotkeys and hook reuse.
 
@@ -41,14 +44,18 @@ confirmed on real hardware before relying on them (written on macOS without a Wi
 - Relative moves are affected by "Enhance pointer precision" and the pointer speed setting.
   **VERIFY**: whether to send absolute moves (`MOUSEEVENTF_ABSOLUTE|VIRTUALDESK`) computed
   from `GetCursorPos` to make drag speed independent of the user's mouse settings.
-- `release_all()`: emit up for every button we hold down; release held modifiers.
+- `release_all()`: emit up for every button we hold down; release held modifiers. It is owed until
+  `SendInput` has taken it.
+- The rules for held buttons and keys are portable (`crate::inject`) and tested everywhere;
+  `windows/sendinput.rs` only builds `INPUT`s.
 
 ### Key presses during the release delay (`windows/keys.rs`) — `KeyWatch`
 
 Apps ignore Ctrl+C while a mouse button is held, so a key press ends a drag's release delay.
 `GetAsyncKeyState` is read every 10 ms, only during that delay, and compared with a snapshot taken
-when it began. No keyboard hook or keyboard Raw Input is installed, and which key it was is neither
-kept nor logged. Tab, Shift, Alt, Escape and the Windows keys do not count: they are used to reach a
+when it began. No keyboard hook or keyboard Raw Input is installed, and which key it was is never
+logged: only one up/down bit per key stays in memory. A Ctrl that was down before the delay does not
+end it, so Ctrl+drag still copies; the button is then released with the C, which the app may miss. Tab, Shift, Alt, Escape and the Windows keys do not count: they are used to reach a
 drop target.
 
 ## 3. Suppressor (`windows/hook.rs`) — `WH_MOUSE_LL`
@@ -78,14 +85,24 @@ Two mechanisms:
    `RightClickZoneEnabled`, `TapAndDrag`, `CursorSpeed`, `AAPThreshold`, `LeaveOnWithMouse`).
    **VERIFY**: which registry changes take effect live vs after sign-out; if not live,
    broadcast `WM_SETTINGCHANGE` and, failing that, show "Takes effect after sign-out".
+   `cursorSpeed` is 1 to 20: `tracking_speed × 20`, rounded, at least 1. The live adapter refuses a
+   plan with any other value before it writes anything.
    **VERIFY** exact value semantics of `*FingerSlideEnabled` (0 = nothing, other values map
    to Windows' own swipe presets).
 
 `SystemPlan` (computed in `mp-config::system_plan`) = desired value per key. Agent stores
 originals in `%APPDATA%\MacPadify\windows-originals.toml` the first time it changes a key,
 and restores from there. An original is either the key's value or "absent" (the key had no
-value, so restore deletes it). The file is version 2 (`version = 2`, `absent = [...]`,
-`[values]`); a file without `version` is version 1 (values only) and still loads.
+value, so restore deletes it), together with where it was read. The file is version 3:
+`version = 3`, `absent = [...]` (registry), `[registry]`, `[live]` (SPI) and `[unknown]`. Every field is
+always written. Version 2 (`absent`, `[values]`) and files without `version` (values only) still load;
+their values go to `[unknown]` and are restored to wherever the key lives then.
+
+- A key is written and restored where its original was read, also when SPI comes or goes in between:
+  a registry value MacPadify created is deleted from the registry even if SPI works by then. While
+  that place is unavailable the operation fails, the original stays in the file, and it is retried.
+- An empty file, a file that lists no value, and unknown or missing fields count as damage:
+  MacPadify deletes the file when nothing is left to restore, so it never writes such a file.
 
 - A key that leaves the plan (MacPadify turned off, or `manage_windows_gestures` turned off)
   goes back to its original and leaves the file, when `restore_windows_gestures_on_exit` is
@@ -106,13 +123,16 @@ value, so restore deletes it). The file is version 2 (`version = 2`, `absent = [
 |---|---|
 | 3-finger drag or any 3-finger swipe bound (global, or in an app rule that can match and is not `disable_all`; SETTINGS_SPEC §9 rule 3) | ThreeFingerSlide = off |
 | any 4-finger swipe bound (same scope) | FourFingerSlide = off |
-| 3-finger tap (look up) | ThreeFingerTap = off |
+| 3-finger tap with an action that does something: `look_up` when Look up is on that tap, or `tap_three` (same scope). The default Look up has no Windows equivalent, so Windows keeps this tap by default | ThreeFingerTap = off |
 | 4-finger tap bound (same scope) | FourFingerTap = off |
 | scroll_engine=macpadify | pan = off |
 | scroll_engine=macpadify and zoom_in_out, once `ENGINE_PINCH_READY` is set (until ROADMAP P5, Windows keeps pinch) | ZoomEnabled = off (the engine's `Pinch` owns pinch) |
 | secondary_click=bottom_left | rightClickZone = off |
 | dragging.style=double_tap* | tapAndDrag = on (OS does it) |
 | dragging.style=three_finger | tapAndDrag = off (reference README asks users to do this manually) |
+
+The engine recognizes a tap or custom swipe exactly when the plan takes it
+(`mp_config::binding_in_use`). Nothing in the first four rows is taken before a touchpad could be read.
 
 ## 6. Privileges (`windows/elevation.rs`, `windows/autostart.rs`)
 
@@ -122,18 +142,58 @@ value, so restore deletes it). The file is version 2 (`version = 2`, `absent = [
   relaunch through it (`schtasks /run` equivalent `IRegisteredTask::Run`) to avoid UAC each
   login. Non-elevated autostart = `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`
   value `MacPadify` = `"<current exe path>" --background`; the task runs the same command.
-- Portable exe: `Autostart::mode()` reports `Off` when the Run value or task action points at
-  a different path, so the agent re-registers with the current one at startup.
-  `macpadify --uninstall` removes both mechanisms.
+- Both names are fixed, so an entry found there may be someone else's. MacPadify changes or removes an
+  entry only when it knows that it is its own (`crate::startup`):
+
+  | The entry starts | What happens |
+  |---|---|
+  | this executable | it is MacPadify's own: kept, or removed when it is not wanted |
+  | an executable that this installation registered before (`autostart.toml` in the data folder) | a portable app that was moved: repaired at startup, or removed |
+  | anything else, whatever the file name | left alone and reported (`Error::AutostartConflict`). General shows its command, and "Replace it" or "Remove it" approves that change (below) |
+  | something for another Windows user (the task names another SID; the task name is machine-wide) | left alone, and no conflict unless this user wants the task too. It cannot be approved |
+  | unknown: the query failed, its answer makes no sense, or this user or the task's user cannot be told | never changed; reported and queried again |
+
+  A task is this user's when its principal is (a SID, or a name that resolves to it). MacPadify's own also
+  starts at this user's sign-in; one with another trigger counts as "anything else".
+
+  An approval (`ClaimAutostart { id }`) covers one change of one entry: the place, the whole definition as it
+  was read, and the wanted mode (`startup::Conflict`). Each entry is read again right before it is changed;
+  if anything differs, nothing is changed and the new state is shown under a new id. Of two entries the
+  second is shown once the first is resolved, and a click counts only when the entry has been shown for
+  0.7 s, so a double click cannot approve it.
+
+  A copy that was registered by a build without `autostart.toml` and then moved needs "Replace it" once.
+  `macpadify --uninstall` removes MacPadify's own entries; when it leaves another one it says so and exits 1.
+  The task is started (`schtasks /Run`) only while it starts this executable.
+- Exactly one entry may exist, and every change is read back (`crate::startup`). The task is queried
+  through `ITaskService` (`schtasks` prints XML in the console code page, which breaks other paths): only the "not found" codes mean that there is none. An error or
+  an unreadable definition is reported as incomplete, retried, and makes `--uninstall` exit 1.
 - Toggling elevation requires one UAC prompt: `ShellExecuteExW(lpVerb="runas")` of
   `macpadify.exe --apply-elevation=on|off` (replaces the reference's separate
-  Elevator exe and StartupAction-in-settings-file handoff).
+  Elevator exe and StartupAction-in-settings-file handoff). The settings window sends
+  `SetWorkWithAdminApps`; the value in an ordinary edit is ignored. A cancelled prompt changes nothing.
+  The helper (`mp-agent/src/elevate.rs`) goes on from the settings file, so the prompt opens only once
+  the last edit is saved, and an agent that cannot save a later one does not quit for the helper. The helper
+  notes the setting, the autostart entry and the rights of the running agent, stops it, switches autostart,
+  saves the setting, starts the new agent and asks it whether it has the wanted rights. If Windows does not say how
+  MacPadify starts now, nothing is changed: an agent is started again and the message says why. The setting is
+  not taken for the answer, because the two can differ. After a later failure:
+  - turning **on**: setting, entry and rights go back to what was noted. Rights that could not be read are
+    not guessed: the agent comes back without administrator rights and the message says so;
+  - turning **off**: a saved change stays, and a normal start is tried a second time. The helper never
+    starts an elevated agent after the user asked to drop the rights. If the change could not be saved, the
+    setting stays on, a normal agent runs, and the row says that the mode is not in effect;
+  - at most one agent runs, and there is no second prompt. The helper shows a message with the reason; when
+    no agent could be started, or it is still elevated, also with what to do. An agent that is elevated while
+    the setting is off says so in its row (`warn-admin-still-running`).
+- With **Launch at login** off there is no task: the mode holds for the agent started by the switch. An
+  agent that is started later without the rights says so under the setting.
 - Status: the task is created from task XML with `schtasks.exe /Create /XML` (and started with
-  `schtasks /Run`) rather than `ITaskService`; `--apply-elevation` asks the running agent to
+  `schtasks /Run`) and read through `ITaskService`; `--apply-elevation` asks the running agent to
   quit, switches the mode and starts the agent again (through the task when on, through
   `explorer.exe` when off, so it runs unelevated). **VERIFY** on hardware, including a standard
-  user who elevates with an administrator's credentials (the task would then name the
-  administrator's SID).
+  user who elevates with an administrator's credentials. That is not supported yet: the helper then
+  works for the administrator (task, settings file, agent), and the user's own agent keeps running.
 - Future: `uiAccess=true` manifest + Authenticode + install under Program Files. That is an
   optional *installed* edition; the portable exe never needs it.
 
@@ -142,10 +202,9 @@ value, so restore deletes it). The file is version 2 (`version = 2`, `absent = [
 Named mutex `Local\MacPadify.Agent.<SID>`, held for the agent's lifetime (the handle lives in
 `App`). `ERROR_ALREADY_EXISTS`, or `ERROR_ACCESS_DENIED` (the mutex belongs to an
 elevated agent), means another agent runs. A second launch sends `OpenSettings` over the pipe and exits; the agent focuses the open
-settings window (`AgentToUi::Activate`) or starts `macpadify.exe --settings`. If the new instance
-is elevated and the old one is not, it asks the old one to `Quit` (IPC) and takes over
-(reference behaviour, minus process killing). The same take-over is used by `--uninstall`,
-`--restore-windows` and crash restarts (`--restarts=n` waits up to 5 s for the mutex).
+settings window (`AgentToUi::Activate`) or starts `macpadify.exe --settings`. A take-over asks
+the running agent to `Quit` (IPC) and waits up to 15 s for the mutex; `--apply-elevation`,
+`--uninstall` and `--restore-windows` use it. A crash restart (`--restarts=n`) waits up to 5 s.
 
 Focus: Windows lets the settings window, a background process, come to the front only when the
 process the user is working with hands its right over. The agent (after a tray click) and a
@@ -159,6 +218,8 @@ window minimised, and behind another app, brings it to the front.
 - Foreground app: `GetForegroundWindow` → `GetWindowThreadProcessId` →
   `QueryFullProcessImageNameW`; cached per HWND for 250 ms.
 - DPI: per-monitor v2 manifest; `MonitorFromPoint(GetCursorPos)` + `GetDpiForMonitor`.
+- Pause hotkey: `RegisterHotKey` on the tray's window. A new hotkey is registered under a second id
+  before the old one is removed (`crate::hotkey_slot`), so one that is taken leaves the old one working.
 - Tray: `Shell_NotifyIconW` + `TrackPopupMenu`, re-add on `TaskbarCreated` message. The same
   hidden window reports lock/unlock (`WTSRegisterSessionNotification`), suspend/resume
   (`WM_POWERBROADCAST`) and sign-out (`WM_ENDSESSION`, answered only after the agent's
@@ -167,9 +228,10 @@ window minimised, and behind another app, brings it to the front.
   - `windows` crate (version pinned in the workspace);
   - the manifest (asInvoker, PerMonitorV2, long paths, UTF-8) is embedded by `embed-manifest`
     in `crates/macpadify/build.rs`. It needs no `rc.exe`, so cross-checks from macOS cover it;
-  - static CRT via `.cargo/config.toml`, so no VC++ redistributable is needed;
-  - targets `x86_64-pc-windows-msvc` and `aarch64-pc-windows-msvc`. Many touchpad laptops
-    are ARM64, and the software renderer avoids their weak OpenGL drivers;
+  - static CRT via `.cargo/config.toml` for every target, so no VC++ redistributable is needed. The
+    workflows check the imports of each executable they build (`.github/scripts/check-imports.ps1`);
+  - targets `x86_64-pc-windows-msvc`, `aarch64-pc-windows-msvc` and `i686-pc-windows-msvc`. Many
+    touchpad laptops are ARM64, and the software renderer avoids their weak OpenGL drivers;
   - icon and version info need `rc.exe` and are added on Windows CI [P6].
 - SmartScreen: an unsigned download warns on first run; Authenticode signing is P6.
 
@@ -177,7 +239,11 @@ window minimised, and behind another app, brings it to the front.
 
 - Name `\\.\pipe\MacPadify-<user SID>-<session id>`: pipe names are machine-wide, so the session
   id keeps two sign-ins of one user apart (RDP, fast user switching).
-- `PIPE_REJECT_REMOTE_CLIENTS`; at most 4 instances; byte mode.
+- `PIPE_REJECT_REMOTE_CLIENTS`; at most 4 instances; byte mode. The agent accepts only while an
+  instance is free. `DisconnectNamedPipe` discards what the client has not read, so a client that is let
+  go gets 2 s, from that moment, to read what is queued and hang up. A thread of its own then cuts the
+  connection, also under a write that the client does not read.
+- A `--mock` run uses the name with `-mock` appended, so it never meets the real agent.
 - Security descriptor `D:P(A;;GA;;;<SID>)(A;;GA;;;SY)S:(ML;;NW;;;ME)`. Without the explicit
   medium label, a pipe created by an elevated agent gets a high label, and the normal-user
   settings window can't write to it. **VERIFY** on hardware with "Work with administrator apps".

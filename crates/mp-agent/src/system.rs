@@ -5,36 +5,71 @@
 //!
 //! Fail closed: a damaged file is moved aside, and no Windows setting changes until the moved
 //! file is removed by hand. Guessing the originals would make MacPadify's own values permanent.
+//! A file that is present but lists nothing is damaged too: MacPadify deletes the file when
+//! nothing is left to restore, so it never writes an empty one.
+//!
+//! Each original records where it was read (live settings or registry). The key is written and
+//! restored there and nowhere else, even when the live settings come or go in between: a value
+//! created in the registry is deleted from the registry. While that place is unavailable the
+//! original stays recorded and the operation fails, to be retried.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::PathBuf;
 
 use mp_config::{atomic_write, Paths, SystemPlan, SystemTouchpadKey};
-use mp_platform::{Error, SystemTouchpad};
+use mp_platform::{Error, SystemTouchpad, TouchpadBackend};
 use serde::{Deserialize, Serialize};
 
-/// Format version written by this build. Files without a `version` key are version 1: a bare
-/// table of `key = value`, which recorded only keys that had a value. They still load.
-const FORMAT_VERSION: u32 = 2;
+/// Format version written by this build. Older files still load:
+/// - version 1 has no `version` key: a bare table of `key = value`, keys that had a value only;
+/// - version 2 added `absent`, but not where each value was read.
+const FORMAT_VERSION: u32 = 3;
 /// Where a damaged originals file is moved. While it exists, MacPadify stays fail-closed.
 const QUARANTINE_FILE: &str = "windows-originals.corrupt.toml";
 
-/// Format version 2 on disk.
-#[derive(Serialize, Deserialize)]
-struct OriginalsFile {
+/// Format version 2 on disk. Both fields were always written.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileV2 {
+    #[allow(dead_code)]
     version: u32,
-    /// Keys that had no value before MacPadify wrote them. Restore deletes them.
-    #[serde(default)]
     absent: BTreeSet<SystemTouchpadKey>,
-    #[serde(default)]
     values: BTreeMap<SystemTouchpadKey, u32>,
 }
 
+/// Format version 3 on disk. Every field is always written, so a missing one means damage.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileV3 {
+    version: u32,
+    /// Keys that had no registry value before MacPadify wrote one. Restore deletes them.
+    absent: BTreeSet<SystemTouchpadKey>,
+    /// Values read from the registry.
+    registry: BTreeMap<SystemTouchpadKey, u32>,
+    /// Values read from the live settings.
+    live: BTreeMap<SystemTouchpadKey, u32>,
+    /// Values from a file that did not say where they were read.
+    unknown: BTreeMap<SystemTouchpadKey, u32>,
+}
+
+/// What a key was before MacPadify changed it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Original {
+    /// The registry had no value.
+    Absent,
+    Registry(u32),
+    Live(u32),
+    /// From an older file: restored to wherever the key lives now.
+    Unknown(u32),
+}
+
+type Journal = BTreeMap<SystemTouchpadKey, Original>;
+
 pub struct Originals {
     path: PathBuf,
-    /// Per key MacPadify changed: the value it had before, or `None` when it had none.
-    originals: BTreeMap<SystemTouchpadKey, Option<u32>>,
+    /// Per key MacPadify changed: what it was before.
+    originals: Journal,
     /// Why no Windows setting may change: the originals file is damaged or unreadable.
     blocked: Option<String>,
 }
@@ -128,13 +163,22 @@ impl Originals {
     ) -> mp_platform::Result<()> {
         self.check_open()?;
         // Read every new key before writing anything, so a failed read changes nothing.
-        let mut recorded = BTreeMap::new();
-        for key in plan.0.keys().filter(|k| !self.originals.contains_key(*k)) {
-            recorded.insert(*key, touchpad.read(*key)?);
-        }
-        if !recorded.is_empty() {
+        let new: Vec<SystemTouchpadKey> = plan
+            .0
+            .keys()
+            .filter(|k| !self.originals.contains_key(*k))
+            .copied()
+            .collect();
+        if !new.is_empty() {
             let mut next = self.originals.clone();
-            next.extend(recorded);
+            for (key, reading) in touchpad.read(&new)? {
+                let original = match (reading.backend, reading.value) {
+                    (_, None) => Original::Absent,
+                    (TouchpadBackend::Registry, Some(v)) => Original::Registry(v),
+                    (TouchpadBackend::Live, Some(v)) => Original::Live(v),
+                };
+                next.insert(key, original);
+            }
             self.store(next)?;
         }
         if restore_removed {
@@ -144,32 +188,66 @@ impl Originals {
                 .filter(|k| !plan.0.contains_key(*k))
                 .copied()
                 .collect();
-            if !leaving.is_empty() {
-                self.restore_keys(touchpad, &leaving)?;
-                let mut next = self.originals.clone();
-                for key in &leaving {
-                    next.remove(key);
-                }
-                self.store(next)?;
-            }
+            self.restore_keys(touchpad, &leaving)?;
         }
-        let needs_signout = touchpad.apply(plan)?;
-        if !needs_signout.is_empty() {
-            log::info!("these Windows settings apply after sign-out: {needs_signout:?}");
+        let keys: Vec<SystemTouchpadKey> = plan.0.keys().copied().collect();
+        let mut live = SystemPlan::default();
+        let mut registry = SystemPlan::default();
+        for (key, backend) in self.backends(touchpad, &keys)? {
+            match backend {
+                TouchpadBackend::Live => live.0.insert(key, plan.0[&key]),
+                TouchpadBackend::Registry => registry.0.insert(key, plan.0[&key]),
+            };
+        }
+        // Live first: it is the one that can be unavailable, and then nothing was written.
+        for (backend, part) in [
+            (TouchpadBackend::Live, live),
+            (TouchpadBackend::Registry, registry),
+        ] {
+            if part.0.is_empty() {
+                continue;
+            }
+            let needs_signout = touchpad.apply(backend, &part)?;
+            if !needs_signout.is_empty() {
+                log::info!("these Windows settings apply after sign-out: {needs_signout:?}");
+            }
         }
         Ok(())
     }
 
-    /// Put every original back and delete the file. On failure the file stays, so a later
-    /// restore (`--restore-windows`, or the next quit) can finish the job.
+    /// Put every original back and delete the file. Originals that could not be put back stay in
+    /// the file, so a later restore (`--restore-windows`, or the next quit) finishes the job.
     pub fn restore(&mut self, touchpad: &mut dyn SystemTouchpad) -> mp_platform::Result<()> {
         self.check_open()?;
-        if self.originals.is_empty() {
-            return Ok(());
-        }
         let keys: Vec<SystemTouchpadKey> = self.originals.keys().copied().collect();
-        self.restore_keys(touchpad, &keys)?;
-        self.store(BTreeMap::new())
+        self.restore_keys(touchpad, &keys)
+    }
+
+    /// Where each recorded key is written: where its original was read. An original of unknown
+    /// origin goes where the key lives now.
+    fn backends(
+        &self,
+        touchpad: &dyn SystemTouchpad,
+        keys: &[SystemTouchpadKey],
+    ) -> mp_platform::Result<BTreeMap<SystemTouchpadKey, TouchpadBackend>> {
+        let mut out = BTreeMap::new();
+        let mut unknown = Vec::new();
+        for key in keys {
+            match self.originals.get(key) {
+                Some(Original::Live(_)) => {
+                    out.insert(*key, TouchpadBackend::Live);
+                }
+                Some(Original::Absent | Original::Registry(_)) => {
+                    out.insert(*key, TouchpadBackend::Registry);
+                }
+                Some(Original::Unknown(_)) | None => unknown.push(*key),
+            }
+        }
+        if !unknown.is_empty() {
+            let readings = touchpad.read(&unknown)?;
+            out.extend(readings.into_iter().map(|(k, r)| (k, r.backend)));
+        }
+        Ok(out)
     }
 
     fn check_open(&self) -> mp_platform::Result<()> {
@@ -179,33 +257,68 @@ impl Originals {
         }
     }
 
-    /// Write back the original of each key, deleting the keys that had none.
+    /// Puts back the original of each key, deleting the ones that had no value, and drops what
+    /// was put back from the file. One place failing does not stop the other; the first error
+    /// is returned and its keys stay recorded.
     fn restore_keys(
-        &self,
+        &mut self,
         touchpad: &mut dyn SystemTouchpad,
         keys: &[SystemTouchpadKey],
     ) -> mp_platform::Result<()> {
-        let mut values = SystemPlan::default();
+        if keys.is_empty() {
+            return Ok(());
+        }
+        let backends = self.backends(touchpad, keys)?;
+        let mut live = SystemPlan::default();
+        let mut registry = SystemPlan::default();
         let mut absent = Vec::new();
         for key in keys {
-            match self.originals[key] {
-                Some(v) => {
-                    values.0.insert(*key, v);
+            let value = match self.originals[key] {
+                Original::Absent => {
+                    absent.push(*key);
+                    continue;
                 }
-                None => absent.push(*key),
+                Original::Registry(v) | Original::Live(v) => v,
+                // An older record may be a registry 0, which the live settings do not allow.
+                Original::Unknown(v) if *key == SystemTouchpadKey::CursorSpeed => v.max(1),
+                Original::Unknown(v) => v,
+            };
+            match backends.get(key) {
+                Some(TouchpadBackend::Live) => live.0.insert(*key, value),
+                _ => registry.0.insert(*key, value),
+            };
+        }
+        let mut next = self.originals.clone();
+        let mut first_error = None;
+        let mut settle = |result: mp_platform::Result<()>, done: &[SystemTouchpadKey]| match result
+        {
+            Ok(()) => next.retain(|k, _| !done.contains(k)),
+            Err(e) => {
+                first_error.get_or_insert(e);
+            }
+        };
+        for (backend, part) in [
+            (TouchpadBackend::Live, live),
+            (TouchpadBackend::Registry, registry),
+        ] {
+            if !part.0.is_empty() {
+                let done: Vec<SystemTouchpadKey> = part.0.keys().copied().collect();
+                settle(touchpad.apply(backend, &part).map(drop), &done);
             }
         }
-        if !values.0.is_empty() {
-            touchpad.apply(&values)?;
-        }
         if !absent.is_empty() {
-            touchpad.remove(&absent)?;
+            settle(touchpad.remove(&absent), &absent);
         }
-        Ok(())
+        let stored = if next.len() == self.originals.len() {
+            Ok(())
+        } else {
+            self.store(next)
+        };
+        first_error.map_or(stored, Err)
     }
 
     /// Make `next` the file's content, deleting the file when nothing is recorded, then keep it.
-    fn store(&mut self, next: BTreeMap<SystemTouchpadKey, Option<u32>>) -> mp_platform::Result<()> {
+    fn store(&mut self, next: Journal) -> mp_platform::Result<()> {
         if next.is_empty() {
             match std::fs::remove_file(&self.path) {
                 Ok(()) => {}
@@ -229,43 +342,79 @@ fn os_error(api: &'static str, detail: impl std::fmt::Display) -> Error {
     }
 }
 
-/// Read either format. One bad entry makes the whole file unusable: nothing is trusted partly.
-fn parse(text: &str) -> Result<BTreeMap<SystemTouchpadKey, Option<u32>>, String> {
+/// Read any supported format. One bad entry makes the whole file unusable, and so does a file
+/// that lists nothing: nothing is trusted partly.
+fn parse(text: &str) -> Result<Journal, String> {
     let table: toml::Table = toml::from_str(text).map_err(|e| e.to_string())?;
-    if !table.contains_key("version") {
-        let values: BTreeMap<SystemTouchpadKey, u32> =
-            toml::from_str(text).map_err(|e| e.to_string())?;
-        return Ok(values.into_iter().map(|(k, v)| (k, Some(v))).collect());
-    }
-    let file: OriginalsFile = toml::from_str(text).map_err(|e| e.to_string())?;
-    if file.version != FORMAT_VERSION {
-        return Err(format!("format version {} is not supported", file.version));
-    }
-    let mut originals: BTreeMap<SystemTouchpadKey, Option<u32>> =
-        file.values.into_iter().map(|(k, v)| (k, Some(v))).collect();
-    for key in file.absent {
-        if originals.insert(key, None).is_some() {
-            return Err(format!("{key:?} is recorded both with and without a value"));
+    let mut originals = Journal::new();
+    let mut add = |entries: Vec<(SystemTouchpadKey, Original)>| {
+        for (key, original) in entries {
+            if originals.insert(key, original).is_some() {
+                return Err(format!("{key:?} is recorded more than once"));
+            }
         }
+        Ok(())
+    };
+    fn values(
+        map: BTreeMap<SystemTouchpadKey, u32>,
+        kind: fn(u32) -> Original,
+    ) -> Vec<(SystemTouchpadKey, Original)> {
+        map.into_iter().map(|(k, v)| (k, kind(v))).collect()
+    }
+    fn absent(set: BTreeSet<SystemTouchpadKey>) -> Vec<(SystemTouchpadKey, Original)> {
+        set.into_iter().map(|k| (k, Original::Absent)).collect()
+    }
+    match table.get("version") {
+        None => {
+            let map = toml::from_str(text).map_err(|e| e.to_string())?;
+            add(values(map, Original::Unknown))?;
+        }
+        Some(toml::Value::Integer(2)) => {
+            let file: FileV2 = toml::from_str(text).map_err(|e| e.to_string())?;
+            // Only the registry can lack a value, so these are certain.
+            add(absent(file.absent))?;
+            add(values(file.values, Original::Unknown))?;
+        }
+        Some(toml::Value::Integer(v)) if *v == i64::from(FORMAT_VERSION) => {
+            let file: FileV3 = toml::from_str(text).map_err(|e| e.to_string())?;
+            add(absent(file.absent))?;
+            add(values(file.registry, Original::Registry))?;
+            add(values(file.live, Original::Live))?;
+            add(values(file.unknown, Original::Unknown))?;
+        }
+        Some(other) => return Err(format!("format version {other} is not supported")),
+    }
+    if originals.is_empty() {
+        return Err("it lists no saved values".into());
     }
     Ok(originals)
 }
 
-fn serialize(
-    originals: &BTreeMap<SystemTouchpadKey, Option<u32>>,
-) -> Result<String, toml::ser::Error> {
-    toml::to_string(&OriginalsFile {
+fn serialize(originals: &Journal) -> Result<String, toml::ser::Error> {
+    let mut file = FileV3 {
         version: FORMAT_VERSION,
-        absent: originals
-            .iter()
-            .filter(|(_, v)| v.is_none())
-            .map(|(k, _)| *k)
-            .collect(),
-        values: originals
-            .iter()
-            .filter_map(|(k, v)| v.map(|v| (*k, v)))
-            .collect(),
-    })
+        absent: BTreeSet::new(),
+        registry: BTreeMap::new(),
+        live: BTreeMap::new(),
+        unknown: BTreeMap::new(),
+    };
+    for (&key, original) in originals {
+        match *original {
+            Original::Absent => {
+                file.absent.insert(key);
+            }
+            Original::Registry(v) => {
+                file.registry.insert(key, v);
+            }
+            Original::Live(v) => {
+                file.live.insert(key, v);
+            }
+            Original::Unknown(v) => {
+                file.unknown.insert(key, v);
+            }
+        }
+    }
+    toml::to_string(&file)
 }
 
 /// A fresh data folder for one test (`Paths` with no file in it yet).
@@ -290,7 +439,7 @@ mod tests {
     use super::*;
     use mp_config::SystemTouchpadKey as K;
     use mp_platform::mock::{MemorySystemTouchpad, TouchpadCall, TouchpadState};
-    use mp_platform::SystemCapabilities;
+    use mp_platform::{Reading, SystemCapabilities};
     use std::sync::{Arc, Mutex};
 
     fn plan(pairs: &[(K, u32)]) -> SystemPlan {
@@ -318,7 +467,7 @@ mod tests {
     struct CheckingTouchpad {
         inner: MemorySystemTouchpad,
         file: PathBuf,
-        on_disk_before_write: Vec<Option<BTreeMap<K, Option<u32>>>>,
+        on_disk_before_write: Vec<Option<Journal>>,
     }
 
     impl CheckingTouchpad {
@@ -333,12 +482,16 @@ mod tests {
         fn capabilities(&self) -> mp_platform::Result<SystemCapabilities> {
             self.inner.capabilities()
         }
-        fn read(&self, key: K) -> mp_platform::Result<Option<u32>> {
-            self.inner.read(key)
+        fn read(&self, keys: &[K]) -> mp_platform::Result<BTreeMap<K, Reading>> {
+            self.inner.read(keys)
         }
-        fn apply(&mut self, plan: &SystemPlan) -> mp_platform::Result<Vec<K>> {
+        fn apply(
+            &mut self,
+            backend: TouchpadBackend,
+            plan: &SystemPlan,
+        ) -> mp_platform::Result<Vec<K>> {
             self.snapshot();
-            self.inner.apply(plan)
+            self.inner.apply(backend, plan)
         }
         fn remove(&mut self, keys: &[K]) -> mp_platform::Result<()> {
             self.snapshot();
@@ -368,6 +521,109 @@ mod tests {
             None,
             "absent before, absent after"
         );
+        assert!(!paths.windows_originals().exists());
+    }
+
+    /// MP-02: a file that is present but holds nothing to restore is damaged, not finished.
+    #[test]
+    fn a_file_without_entries_or_with_an_unknown_shape_fails_closed() {
+        for (i, text) in [
+            "",
+            "# nothing here\n",
+            "version = 2\n",
+            "version = 3\n",
+            "version = 2\nabsent = []\n[values]\n",
+            "version = 2\nabsent = []\n[valuse]\ntap_enabled = 1\n",
+            "version = 2\nabsent = [\"tap_enabled\"]\n[values]\ntap_enabled = 1\n",
+            "version = 3\nabsent = []\n[registry]\ntap_enabled = 1\n[live]\ntap_enabled = 1\n[unknown]\n",
+            "version = \"2\"\n",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let paths = scratch_paths(&format!("shape-{i}"));
+            write_file(&paths, text);
+            let (mut mock, state) = touchpad(&[(K::TapEnabled, 1)]);
+            let mut originals = Originals::load(&paths);
+            assert!(originals.blocked().is_some(), "{text:?}");
+            assert!(originals.restore(&mut mock).is_err(), "{text:?}");
+            let wanted = plan(&[(K::TapEnabled, 0)]);
+            assert!(originals.apply_plan(&mut mock, &wanted, true).is_err());
+            assert!(state.lock().unwrap().calls.is_empty(), "{text:?}");
+            let kept = std::fs::read_to_string(paths.root.join(QUARANTINE_FILE)).unwrap();
+            assert_eq!(kept, text, "the damaged file is preserved");
+        }
+    }
+
+    #[test]
+    fn older_files_and_absent_only_files_round_trip() {
+        let v2 = parse("version = 2\nabsent = [\"tap_enabled\"]\n[values]\n").unwrap();
+        assert_eq!(v2, Journal::from([(K::TapEnabled, Original::Absent)]));
+        assert_eq!(parse(&serialize(&v2).unwrap()).unwrap(), v2);
+        let v1 = parse("cursor_speed = 0\n").unwrap();
+        assert_eq!(v1, Journal::from([(K::CursorSpeed, Original::Unknown(0))]));
+        let mixed = Journal::from([
+            (K::TapEnabled, Original::Live(1)),
+            (K::PanEnabled, Original::Registry(0)),
+            (K::ZoomEnabled, Original::Unknown(1)),
+            (K::FeedbackEnabled, Original::Absent),
+        ]);
+        assert_eq!(parse(&serialize(&mixed).unwrap()).unwrap(), mixed);
+    }
+
+    /// MP-03: a registry value MacPadify created is deleted from the registry, although the
+    /// live settings became available in between.
+    #[test]
+    fn a_created_registry_value_is_deleted_after_the_live_settings_return() {
+        let paths = scratch_paths("spi-returns");
+        let (mut mock, state) = touchpad(&[(K::PanEnabled, 1)]);
+        let wanted = plan(&[(K::TapEnabled, 1), (K::PanEnabled, 0)]);
+        let mut originals = Originals::load(&paths);
+        originals.apply_plan(&mut mock, &wanted, true).unwrap();
+        let live = BTreeMap::from([(K::TapEnabled, 1), (K::PanEnabled, 0)]);
+        state.lock().unwrap().live = Some(live.clone());
+
+        // A restart in between must not change the outcome.
+        let mut originals = Originals::load(&paths);
+        originals.apply_plan(&mut mock, &wanted, true).unwrap();
+        originals.restore(&mut mock).unwrap();
+
+        assert_eq!(value(&state, K::TapEnabled), None, "deleted");
+        assert_eq!(value(&state, K::PanEnabled), Some(1));
+        assert_eq!(state.lock().unwrap().live, Some(live), "never written");
+        assert!(!paths.windows_originals().exists());
+        let calls = state.lock().unwrap().calls.len();
+        originals.restore(&mut mock).unwrap();
+        assert_eq!(state.lock().unwrap().calls.len(), calls, "nothing twice");
+    }
+
+    /// The reverse: a live original waits for the live settings instead of going elsewhere,
+    /// while the rest is restored.
+    #[test]
+    fn a_live_original_is_kept_while_the_live_settings_are_unavailable() {
+        let paths = scratch_paths("spi-leaves");
+        let (mut mock, state) = touchpad(&[]);
+        state.lock().unwrap().live = Some(BTreeMap::from([(K::TapEnabled, 0)]));
+        let mut originals = Originals::load(&paths);
+        originals
+            .apply_plan(
+                &mut mock,
+                &plan(&[(K::TapEnabled, 1), (K::ThreeFingerSlideEnabled, 0)]),
+                true,
+            )
+            .unwrap();
+        let live = state.lock().unwrap().live.take();
+        assert_eq!(live, Some(BTreeMap::from([(K::TapEnabled, 1)])));
+
+        assert!(originals.restore(&mut mock).is_err());
+        assert_eq!(value(&state, K::TapEnabled), None, "not written elsewhere");
+        assert_eq!(value(&state, K::ThreeFingerSlideEnabled), None, "restored");
+
+        state.lock().unwrap().live = live;
+        let mut later = Originals::load(&paths);
+        later.restore(&mut mock).unwrap();
+        let live = state.lock().unwrap().live.clone();
+        assert_eq!(live, Some(BTreeMap::from([(K::TapEnabled, 0)])));
         assert!(!paths.windows_originals().exists());
     }
 
@@ -436,12 +692,12 @@ mod tests {
             .cloned()
             .flatten()
             .expect("the original is on disk before the first write");
-        assert_eq!(first.get(&K::TapEnabled), Some(&Some(1)));
+        assert_eq!(first.get(&K::TapEnabled), Some(&Original::Registry(1)));
         assert_eq!(value(&state, K::TapEnabled), Some(0));
         assert_eq!(
             state.lock().unwrap().calls,
             vec![
-                TouchpadCall::Read(K::TapEnabled),
+                TouchpadCall::Read(vec![K::TapEnabled]),
                 TouchpadCall::Apply(vec![K::TapEnabled]),
             ],
             "the original is read before the write it guards"
@@ -476,7 +732,7 @@ mod tests {
             )
             .unwrap();
         let text = std::fs::read_to_string(paths.windows_originals()).unwrap();
-        assert!(text.contains("version = 2"), "{text}");
+        assert!(text.contains("version = 3"), "{text}");
 
         originals.restore(&mut mock).unwrap();
         assert_eq!(

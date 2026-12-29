@@ -1,7 +1,10 @@
 //! View-model: Settings ⇄ `Bridge` properties. Option tables here are the single source of
 //! truth for dropdown order (the markup only shows the labels Rust gives it).
 
-use mp_config::system_plan::{ENGINE_CLICK_READY, ENGINE_ROTATE_READY, ENGINE_THUMB_PINCH_READY};
+use mp_config::system_plan::{
+    DRAG_LOCK_READY, ENGINE_CLICK_READY, ENGINE_PINCH_READY, ENGINE_ROTATE_READY,
+    ENGINE_THUMB_PINCH_READY, STRICT_PALM_READY,
+};
 use mp_config::*;
 use slint::{ModelRc, SharedString, VecModel};
 
@@ -155,6 +158,16 @@ pub fn binding_ready(key: &str) -> bool {
     }
 }
 
+/// Drag lock behaves like the drag without it until it is built.
+fn drag_style_ready(v: &DragStyle) -> bool {
+    *v != DragStyle::DoubleTapLock || DRAG_LOCK_READY
+}
+
+/// Strict palm rejection behaves like normal until it is built.
+fn palm_ready(v: &PalmRejection) -> bool {
+    *v != PalmRejection::Strict || STRICT_PALM_READY
+}
+
 fn labels<T>(table: &[(&str, T)]) -> ModelRc<SharedString> {
     ModelRc::new(VecModel::from(
         table
@@ -166,12 +179,16 @@ fn labels<T>(table: &[(&str, T)]) -> ModelRc<SharedString> {
 
 // ───────────────────────────── actions ─────────────────────────────
 
-/// Picker entries: "None", every SystemAction, then "Custom…" (keys/mouse/launch; edited by
-/// the ShortcutRecorder / app picker, TODO [P3]).
+/// The last picker entry stands for a key, mouse or launch action. The window cannot edit one yet
+/// (ShortcutRecorder / app picker, TODO [P3]), so the entry says where it can be edited.
+const CUSTOM_LABEL: &str = "Custom… (edit in settings.toml)";
+
+/// Picker entries: "None", every SystemAction, then [`CUSTOM_LABEL`]. An action Windows has no
+/// equivalent for is marked like every other choice that does nothing yet.
 pub fn action_labels() -> Vec<String> {
     let mut v = vec!["None".to_string()];
     v.extend(SystemAction::ALL.iter().map(|a| system_action_label(*a)));
-    v.push("Custom…".into());
+    v.push(CUSTOM_LABEL.into());
     v
 }
 
@@ -186,7 +203,7 @@ pub fn system_action_label(a: SystemAction) -> String {
     }
     match a.chord() {
         Some(chord) => format!("{out} ({chord})"),
-        None => out,
+        None => format!("{out}{LATER_SUFFIX}"),
     }
 }
 
@@ -242,6 +259,21 @@ pub fn binding_mut<'a>(b: &'a mut Bindings, key: &str) -> Option<&'a mut Action>
     })
 }
 
+/// Subtitle of a binding row: why its action does not run, or nothing.
+fn binding_note(key: &str, s: &Settings) -> &'static str {
+    let look_up_taps = s.point_click.look_up == LookUp::ThreeFingerTap;
+    match key {
+        _ if !binding_ready(key) => LATER_NOTE,
+        "look_up" if !s.bindings.look_up.is_effective() => {
+            "Windows has no Look Up, so the gesture stays with Windows. Pick an action to use it"
+        }
+        "tap_three" if look_up_taps && s.bindings.look_up.is_effective() => {
+            "Look up uses the three-finger tap, so this action does not run"
+        }
+        _ => "",
+    }
+}
+
 fn binding_rows(s: &Settings, table: &[(&str, &str)]) -> ModelRc<BindingRow> {
     let mut b = s.bindings.clone();
     let rows: Vec<BindingRow> = table
@@ -250,7 +282,7 @@ fn binding_rows(s: &Settings, table: &[(&str, &str)]) -> ModelRc<BindingRow> {
             key: (*key).into(),
             title: (*title).into(),
             action: binding_mut(&mut b, key).map_or(0, |a| action_index(a)),
-            note: if binding_ready(key) { "" } else { LATER_NOTE }.into(),
+            note: binding_note(key, s).into(),
         })
         .collect();
     ModelRc::new(VecModel::from(rows))
@@ -272,10 +304,40 @@ pub fn warning_text(message_id: &str) -> &'static str {
         "warn-zoom-macpadify-pinch" => {
             "Windows pinch zoom is off because the MacPadify scroll engine owns pinch."
         }
+        "warn-windows-pending" => {
+            "Windows' touchpad settings are not all changed yet. MacPadify keeps trying."
+        }
+        "warn-autostart-pending" => {
+            "The entry that starts MacPadify at sign-in could not be fully changed. MacPadify keeps trying; an entry made with administrator rights can only be removed with them."
+        }
+        "warn-hotkey-invalid" => {
+            "Not used: a shortcut needs exactly one key besides Ctrl, Alt, Shift and Win."
+        }
+        "warn-hotkey-taken" => {
+            "Another program already uses this shortcut. The previous one still works."
+        }
+        "warn-hotkey-failed" => "Windows did not accept this shortcut yet. MacPadify keeps trying.",
+        "warn-admin-not-running" => {
+            "Not in effect: MacPadify runs without administrator rights. Switch this off and on again."
+        }
+        "warn-autostart-conflict" => {
+            "Something else starts at sign-in under MacPadify's name, so MacPadify left it alone."
+        }
+        "warn-admin-still-running" => {
+            "MacPadify still runs with administrator rights. To drop them, quit it from the tray and start it again."
+        }
+        "warn-settings-damaged" => {
+            "The settings file is damaged and could not be backed up, so MacPadify is off and changes nothing in Windows. The file is unchanged. Delete old settings.toml.bad files in the data folder, then try again."
+        }
+        "warn-settings-moved" => {
+            "The settings file was damaged and is kept as settings.toml.bad, but a new one can't be written. MacPadify is off and changes nothing in Windows."
+        }
         "warn-settings-reset" => "Settings file was unreadable and has been reset.",
-        "warn-settings-unreadable" => "Settings file can't be read. Using default settings.",
+        "warn-settings-unreadable" => {
+            "The settings file can't be read, so MacPadify is off and changes nothing in Windows."
+        }
         "warn-settings-newer" => {
-            "Settings were saved by a newer MacPadify. Using default settings; the file is unchanged."
+            "The settings were saved by a newer MacPadify, so this one is off and changes nothing in Windows. The file is unchanged."
         }
         "warn-settings-unwritable" => {
             "Settings can't be saved in the data folder. Changes last until MacPadify quits."
@@ -330,6 +392,7 @@ pub fn install_options(b: &Bridge<'_>) {
     b.set_secondary_click_options(marked_labels(SECONDARY_CLICK, |v| {
         *v != SecondaryClick::BottomLeft || ENGINE_CLICK_READY
     }));
+    b.set_pinch_ready(ENGINE_PINCH_READY);
     b.set_rotate_ready(ENGINE_ROTATE_READY);
     b.set_thumb_pinch_ready(ENGINE_THUMB_PINCH_READY);
     b.set_engine_options(labels(ENGINE));
@@ -339,9 +402,9 @@ pub fn install_options(b: &Bridge<'_>) {
     b.set_momentum_options(labels(MOMENTUM));
     b.set_page_swipe_options(labels(PAGE_SWIPE));
     b.set_finger_options(labels(FINGERS));
-    b.set_drag_style_options(labels(DRAG_STYLE));
+    b.set_drag_style_options(marked_labels(DRAG_STYLE, drag_style_ready));
     b.set_drag_button_options(labels(DRAG_BUTTON));
-    b.set_palm_options(labels(PALM));
+    b.set_palm_options(marked_labels(PALM, palm_ready));
     b.set_log_level_options(labels(LOG_LEVEL));
     let actions: Vec<SharedString> = action_labels().into_iter().map(Into::into).collect();
     b.set_action_options(ModelRc::new(VecModel::from(actions)));
@@ -426,7 +489,7 @@ pub fn write(b: &Bridge<'_>, s: &Settings) {
 }
 
 /// Read every edited property on top of `base` (keeps fields the UI does not show:
-/// devices, app rules, custom actions).
+/// devices, app rules, custom actions; the administrator mode, which is not an edit).
 pub fn read(b: &Bridge<'_>, base: &Settings) -> Settings {
     let mut s = base.clone();
     let u = |v: i32| v.max(0) as u32;
@@ -434,7 +497,6 @@ pub fn read(b: &Bridge<'_>, base: &Settings) -> Settings {
     let g = &mut s.general;
     g.enabled = b.get_enabled();
     g.launch_at_login = b.get_launch_at_login();
-    g.work_with_admin_apps = b.get_work_with_admin_apps();
     g.show_tray_icon = b.get_show_tray_icon();
     g.language = b.get_language().to_string();
     g.manage_windows_gestures = b.get_manage_windows_gestures();
@@ -602,6 +664,45 @@ mod tests {
         assert_eq!(look_up[0], "Off");
         assert!(look_up[2].ends_with(LATER_SUFFIX));
         assert_eq!(look_up.len(), LOOK_UP.len());
+    }
+
+    /// MP-30: a choice that behaves like another one says so, and keeps its place in the list.
+    #[test]
+    fn choices_without_an_effect_of_their_own_are_marked() {
+        let marked = |labels: Vec<SharedString>| -> Vec<usize> {
+            let later = |l: &SharedString| l.ends_with(LATER_SUFFIX);
+            (0..labels.len()).filter(|i| later(&labels[*i])).collect()
+        };
+        let drag = marked_label_texts(DRAG_STYLE, drag_style_ready);
+        assert_eq!(
+            marked(drag),
+            [index_of(DRAG_STYLE, &DragStyle::DoubleTapLock) as usize]
+        );
+        let palm = marked_label_texts(PALM, palm_ready);
+        assert_eq!(
+            marked(palm),
+            [index_of(PALM, &PalmRejection::Strict) as usize]
+        );
+        let actions = action_labels().into_iter().map(Into::into).collect();
+        let look_up = action_index(&Action::system(SystemAction::LookUp)) as usize;
+        assert_eq!(marked(actions), [look_up]);
+        for a in SystemAction::ALL {
+            assert_eq!(
+                system_action_label(*a).ends_with(LATER_SUFFIX),
+                !a.is_available()
+            );
+        }
+    }
+
+    #[test]
+    fn binding_notes_explain_who_owns_the_three_finger_tap() {
+        let mut s = Settings::default();
+        assert!(binding_note("look_up", &s).contains("stays with Windows"));
+        assert_eq!(binding_note("tap_three", &s), "");
+        s.bindings.look_up = Action::system(SystemAction::Search);
+        assert_eq!(binding_note("look_up", &s), "");
+        assert!(binding_note("tap_three", &s).contains("does not run"));
+        assert_eq!(binding_note("launchpad", &s), LATER_NOTE);
     }
 
     #[test]

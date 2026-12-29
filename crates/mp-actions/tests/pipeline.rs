@@ -497,11 +497,32 @@ fn three_finger_motion_with_drag_enabled_is_a_drag_never_a_swipe() {
 
 // ───────────────────────────────── taps ─────────────────────────────────
 
-/// Three-finger tap with default settings: look up is the default action, which has no keystroke
-/// on Windows, so the engine reports the tap and the mapper sends nothing.
+/// Three-finger tap with default settings: look up has no keystroke on Windows, so MacPadify
+/// leaves the tap to Windows (`SystemPlan`) and does not recognize it either.
 #[test]
-fn three_finger_tap_with_default_look_up_produces_no_output() {
+fn three_finger_tap_with_default_look_up_is_left_to_windows() {
     let mut p = Pipeline::new(Settings::default());
+    p.place(&[(200, 300), (300, 300), (400, 300)]);
+    p.hold(40);
+    p.lift_all();
+    p.idle(10);
+
+    assert!(p.events.is_empty(), "{:?}", p.events);
+    assert!(p.commands().is_empty());
+    let plan = mp_config::SystemPlan::from_settings(&Settings::default());
+    assert!(!plan
+        .0
+        .contains_key(&mp_config::SystemTouchpadKey::ThreeFingerTapEnabled));
+}
+
+/// The same tap with a custom look up action runs it once.
+#[test]
+fn three_finger_tap_runs_a_custom_look_up_action() {
+    let mut s = Settings::default();
+    s.bindings.look_up = Action::Keys {
+        chord: KeyChord::new("Win+S"),
+    };
+    let mut p = Pipeline::new(s);
     p.place(&[(200, 300), (300, 300), (400, 300)]);
     p.hold(40);
     let t_lift = p.now;
@@ -509,10 +530,9 @@ fn three_finger_tap_with_default_look_up_produces_no_output() {
     p.idle(10);
 
     assert_eq!(p.events.len(), 1, "{:?}", p.events);
-    assert_eq!(p.events[0].phase, Phase::Discrete);
     assert_eq!(p.events[0].kind, GestureKind::Tap { fingers: 3 });
     assert_eq!(p.events[0].t, t_lift);
-    assert!(p.commands().is_empty(), "look up has no Windows chord");
+    assert_eq!(p.commands().len(), 1);
 }
 
 /// Three-finger tap with look up turned off and a `tap_three` chord: the chord is sent once.

@@ -1242,6 +1242,41 @@ mod tests {
         assert!(s.contacts.iter().all(|c| c.class == ContactClass::Finger));
     }
 
+    /// MP-30: strict palm rejection is labelled "later version" exactly as long as it sees every
+    /// contact like normal does.
+    #[test]
+    fn strict_palm_rejection_differs_from_normal_only_once_it_is_ready() {
+        let classes = |mode| {
+            let mut cfg = cfg();
+            cfg.palm_rejection = mode;
+            let mut seen = Vec::new();
+            // Every corner and the middle of the pad, sure and unsure, small to palm-sized.
+            for (x, y) in [
+                (1.0, 1.0),
+                (99.0, 1.0),
+                (1.0, 64.0),
+                (99.0, 64.0),
+                (50.0, 30.0),
+            ] {
+                for confidence in [true, false] {
+                    for size in [None, Some(5.0), Some(12.0), Some(14.9), Some(20.0)] {
+                        let mut tr = ContactTracker::new();
+                        let c = Contact {
+                            confidence,
+                            size: size.map(|s| Vec2::new(s, s)),
+                            ..down(1, x, y)
+                        };
+                        seen.push(tr.update(&frame(0, &[c]), &cfg).count);
+                    }
+                }
+            }
+            seen
+        };
+        let differs = classes(PalmRejection::Strict) != classes(PalmRejection::Normal);
+        assert_eq!(differs, mp_config::system_plan::STRICT_PALM_READY);
+        assert_ne!(classes(PalmRejection::Off), classes(PalmRejection::Normal));
+    }
+
     #[test]
     fn palm_rejection_strict_still_rejects_palms() {
         // Strict's edge-band rejection needs a typing signal the engine does not have yet

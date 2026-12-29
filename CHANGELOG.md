@@ -39,6 +39,13 @@ Windows input, output, the settings window and system integration are not implem
 - Settings load cannot fail. Unreadable or invalid content falls back to defaults (#11).
 - Protocol: the IPC wire shape is kept stable, and unknown app-rule fields are preserved.
 
+- A three-finger tap stays with Windows until Look up or `tap_three` has an action that does something.
+- Pause and resume do nothing while MacPadify is off in the settings.
+- `macpadify-replay run` applies per-touchpad settings and prints its assumptions; unknown, repeated or
+  incomplete options are errors.
+- Smaller and lighter: about 15 % less private memory in the idle agent, no allocation on timer ticks, no
+  rewrite of unchanged settings, a smaller settings window and tighter zips.
+
 ### Fixed
 
 - Cursor jumps caused by wrong finger positions, swapped contacts and touchpads that multiply
@@ -47,6 +54,37 @@ Windows input, output, the settings window and system integration are not implem
   side of the pad.
 - Touchpads that send one contact per report and repeat the contact count.
 - Fingers were lifted when the engine thread woke late, although their reports were queued.
+- Touchpads that send every position twice keep all of their motion.
+- Engineering audit of 27 Dec 2026 (MP-01 to MP-30):
+  - recovery: mock runs cannot touch the saved Windows originals, empty or unknown files count as damaged,
+    each original is restored where it was read, and a half-failed change is always reconciled;
+  - input: the master switch outranks resume, a failed release of buttons stays owed, a second touchpad
+    cannot release a drag, and late processing no longer splits a touch;
+  - Windows: administrator mode really restarts the agent and is verified, autostart changes are read
+    back, a failed touchpad query is retried, a taken hotkey keeps the old one, and the slowest tracking
+    speed is valid;
+  - settings files that cannot be used change nothing until the user decides;
+  - IPC: Try it ends with its window, no busy accept loop, final errors are readable, evicted clients
+    are cut off, and stale edits never cross a reconnect;
+  - recording: the picked touchpad, a real time limit, no hang on write errors, honest results;
+  - the 32-bit package links the C runtime statically, and every package is checked for it.
+- Review of those fixes (PR #66):
+  - swapping the mouse buttons during a drag, then clicking on a second touchpad, no longer leaves the
+    dragged button held;
+  - a failed change of the administrator mode returns to the actual previous state, tries to start MacPadify
+    again, and says what went wrong and what is left to do. Nothing is changed while an edit is unsaved or
+    when Windows does not say how MacPadify starts now;
+  - an entry at sign-in is replaced or removed only when it is this installation's own, or the user approves
+    that change of that entry; a second entry is asked about separately. A logon task whose user cannot be
+    told is left alone. After moving a copy registered by an earlier build, choose "Replace it" once;
+  - a settings window that stops reading is cut off within 2 s of its removal, also in the middle of a
+    message;
+  - a damaged settings file that cannot be backed up or replaced keeps MacPadify off, instead of running on
+    defaults;
+  - unplugging the recorded touchpad always ends the recording, also when MacPadify is busy or the touchpad
+    is back at once, and an empty recording says why;
+  - the touchpad picked in the window stays picked when another one is plugged in or out;
+  - administrator mode works when the path of MacPadify has characters outside the console code page.
 - Engine semantics (#12):
   - a thumb is latched when three fingers land above it, and promoted only on joint motion;
   - resting thumbs are not counted as fingers;

@@ -6,7 +6,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::Arc;
 use std::time::Duration;
 
-use crossbeam_channel::{select, Receiver, Sender, TrySendError};
+use crossbeam_channel::{Receiver, Select, Sender, TryRecvError, TrySendError};
 use mp_actions::{ActionMapper, MapContext};
 use mp_config::Settings;
 use mp_core::{CommandBatch, DeviceId, DeviceInfo, Frame, Micros, OutputCommand};
@@ -16,6 +16,7 @@ use mp_platform::{Displays, ForegroundApp, InputEvent, KeyWatch};
 
 use crate::msg::{AgentMsg, EngineCtl};
 use crate::ownership::ContinuousOwner;
+use crate::recorder::RecordTap;
 
 /// Engine deadlines closer than this switch on 1 ms timers (`mp_platform::perf::precise_timers`).
 const PRECISE_TIMER_HORIZON: Micros = Micros(20_000);
@@ -25,9 +26,42 @@ const TEE_INTERVAL: Micros = Micros(16_000);
 /// A gesture's `Begin` and every one-shot gesture look it up afresh.
 const FOREGROUND_REFRESH: Micros = Micros(250_000);
 
+/// Pause before a deadline that did not clear is looked at again.
+const STUCK_RETRY: Micros = Micros(1_000);
+
+/// How often a notice that found the agent's inbox full is offered again, while no input arrives.
+const NOTICE_RETRY: Micros = Micros(50_000);
+
+/// What the agent has to hear but did not have room for yet. Each kind is kept once, with its
+/// latest content, so this cannot grow.
+#[derive(Default)]
+struct Notices {
+    /// The list of touchpads changed (`EngineThread::infos` holds it).
+    devices: bool,
+    /// Whether a possible touchpad cannot be read, when that changed.
+    unavailable: Option<bool>,
+    /// The engine panicked, with this message.
+    panicked: Option<String>,
+}
+
+impl Notices {
+    fn any(&self) -> bool {
+        self.devices || self.unavailable.is_some() || self.panicked.is_some()
+    }
+}
+
+/// What one [`EngineThread::turn`] did.
+#[derive(Debug, PartialEq, Eq)]
+enum Turn {
+    /// Something was processed; there may be more.
+    Worked,
+    /// Nothing is left to do until input arrives or this much time has passed.
+    Wait(Option<Micros>),
+}
+
 /// How often the keyboard is looked at during a drag's release delay. Ctrl goes down well before
 /// the C of Ctrl+C, so the button is up in time.
-const KEY_POLL: Duration = Duration::from_millis(10);
+const KEY_POLL: Micros = Micros(10_000);
 
 /// Fires `p`'s deadlines up to `until` in the shared order (`DevicePipeline::run_due`). A
 /// deadline that never clears is logged and left pending; the engine thread carries on.
@@ -54,13 +88,19 @@ pub struct EngineThread {
     devices: HashMap<DeviceId, DevicePipeline>,
     infos: Vec<DeviceInfo>,
     mapper: ActionMapper,
+    /// Paused by the user or held back by the agent. The master switch (`general.enabled`) is
+    /// checked separately, from the settings themselves ([`EngineThread::idle`]).
     paused: bool,
+    /// The next input event, taken off the queue so its time can be compared with the deadlines.
+    staged: Option<InputEvent>,
+    /// An overdue deadline that a tick did not clear: input goes first until it changes.
+    stuck: Option<Micros>,
     sandbox: bool,
     perform_system_actions: bool,
     tee_frames: bool,
     tee_gestures: bool,
     /// The recording in progress, if any; reports go to it before any filtering.
-    record: Option<crate::recorder::RecordTap>,
+    record: Option<RecordTap>,
     foreground: Box<dyn ForegroundApp>,
     /// Last foreground app name and when it was looked up; `None` while no app rule exists.
     foreground_name: Option<String>,
@@ -70,11 +110,14 @@ pub struct EngineThread {
     /// `keys` has been started for the release delay in progress.
     watching_keys: bool,
     output: Sender<CommandBatch>,
-    /// The agent's bounded inbox. The engine never blocks on it (`notify_agent`).
+    /// The agent's bounded inbox. The engine never blocks on it: the visualizer and the gesture
+    /// log are dropped when it is full, everything else waits in `notices`.
     agent: Sender<AgentMsg>,
+    notices: Notices,
     /// Reused per report so the steady state does not allocate (ARCHITECTURE.md §11).
     frames: Vec<Frame>,
     events: Vec<GestureEvent>,
+    ids: Vec<DeviceId>,
     precise_timers: bool,
     last_tee: Option<(Micros, usize)>,
     /// Which device's continuous gesture owns the shared pointer and mapper.
@@ -82,8 +125,12 @@ pub struct EngineThread {
 }
 
 impl EngineThread {
+    /// Starts the engine thread. `paused` is the state before the first control message, so no
+    /// input is acted on while the agent is still starting up.
+    #[allow(clippy::too_many_arguments)]
     pub fn spawn(
         settings: Arc<Settings>,
+        paused: bool,
         input: Receiver<InputEvent>,
         ctl: Receiver<EngineCtl>,
         output: Sender<CommandBatch>,
@@ -95,7 +142,7 @@ impl EngineThread {
             displays,
             keys,
         } = sensors;
-        let mut t = EngineThread::new(settings, output, agent, foreground, displays, keys);
+        let mut t = EngineThread::new(settings, paused, output, agent, foreground, displays, keys);
         std::thread::Builder::new()
             .name("engine".into())
             .spawn(move || {
@@ -107,6 +154,7 @@ impl EngineThread {
 
     fn new(
         settings: Arc<Settings>,
+        paused: bool,
         output: Sender<CommandBatch>,
         agent: Sender<AgentMsg>,
         foreground: Box<dyn ForegroundApp>,
@@ -118,7 +166,9 @@ impl EngineThread {
             settings,
             devices: HashMap::new(),
             infos: Vec::new(),
-            paused: false,
+            paused,
+            staged: None,
+            stuck: None,
             sandbox: false,
             perform_system_actions: false,
             tee_frames: false,
@@ -132,8 +182,10 @@ impl EngineThread {
             watching_keys: false,
             output,
             agent,
+            notices: Notices::default(),
             frames: Vec::with_capacity(4),
             events: Vec::with_capacity(8),
+            ids: Vec::with_capacity(4),
             precise_timers: false,
             last_tee: None,
             continuous: ContinuousOwner::default(),
@@ -141,68 +193,67 @@ impl EngineThread {
     }
 
     fn run(&mut self, mut input: Receiver<InputEvent>, ctl: Receiver<EngineCtl>) {
-        // The overdue deadline last ticked ahead of input. If a tick leaves the same deadline
-        // overdue (a timer that does not clear), input and control are served before the next
-        // tick, so the thread can never spin past Shutdown.
-        let mut ticked_overdue: Option<Micros> = None;
         loop {
-            let watching = self.watch_keys(mp_platform::now());
-            let deadline = self.next_deadline();
-            let wait = deadline.map(|d| Micros(d.0.saturating_sub(mp_platform::now().0)));
-            // An overdue deadline runs before any queued input: a steady stream of reports
-            // (from this or another device) must not starve timeouts, and a deadline is always
-            // processed before input that arrived after it (review INT-03). Input that is already
-            // queued arrived before now, though: it is processed first (each report runs its own
-            // device's deadlines up to its time), or a late wake-up of this thread would lift
-            // fingers whose reports are waiting right here, and drop what they drag.
-            if wait == Some(Micros::ZERO) && deadline != ticked_overdue {
-                ticked_overdue = deadline;
-                let step = catch_unwind(AssertUnwindSafe(|| {
-                    self.catch_up(&input, mp_platform::now());
-                }));
-                if let Err(payload) = step {
-                    self.recover(payload);
+            // Engine logic panics (including unfilled `todo!`s) must not kill the agent:
+            // release buttons, reset, report, keep running (ARCHITECTURE.md §8).
+            let step = catch_unwind(AssertUnwindSafe(|| {
+                self.flush_notices();
+                // Control first, once per turn: a backlog of input cannot delay Shutdown.
+                match ctl.try_recv() {
+                    Ok(EngineCtl::Shutdown) | Err(TryRecvError::Disconnected) => return None,
+                    Ok(c) => {
+                        self.on_ctl(c);
+                        return Some(Turn::Worked);
+                    }
+                    Err(TryRecvError::Empty) => {}
                 }
-                continue;
-            }
-            ticked_overdue = None;
+                // The clock is read before the queue, so a report queued by now is seen.
+                let now = mp_platform::now();
+                Some(match self.turn(&input, now) {
+                    // Only here is everything that arrived by `now` processed, so the engine's
+                    // state is current when the keyboard is looked at.
+                    Turn::Wait(wait) if self.watch_keys(now) => {
+                        Turn::Wait(Some(wait.map_or(KEY_POLL, |w| w.min(KEY_POLL))))
+                    }
+                    turn => turn,
+                })
+            }));
+            let wait = match step {
+                Ok(Some(Turn::Worked)) => continue,
+                Ok(Some(Turn::Wait(wait))) => self.wait_for(wait),
+                Ok(None) => break,
+                Err(payload) => {
+                    self.recover(payload);
+                    continue;
+                }
+            };
             let precise = wait.is_some_and(|w| w < PRECISE_TIMER_HORIZON);
             if precise != self.precise_timers {
                 self.precise_timers = precise;
                 mp_platform::perf::precise_timers(precise);
             }
             // No deadline ⇒ sleep until input arrives: zero CPU while nobody touches the pad.
-            let timeout = wait.map_or(Duration::from_secs(3600), |w| Duration::from_micros(w.0));
-            let timeout = if watching {
-                timeout.min(KEY_POLL)
-            } else {
-                timeout
-            };
-            // Engine logic panics (including unfilled `todo!`s) must not kill the agent:
-            // release buttons, reset, report, keep running (ARCHITECTURE.md §8).
-            let step = catch_unwind(AssertUnwindSafe(|| -> bool {
-                select! {
-                    recv(input) -> ev => match ev {
-                        Ok(ev) => { self.on_input(ev); true }
-                        Err(_) => {
-                            // Input source ended (script finished / input thread died):
-                            // keep serving ticks and control messages.
-                            log::warn!("input source stopped");
-                            input = crossbeam_channel::never();
-                            true
-                        }
-                    },
-                    recv(ctl) -> c => match c {
-                        Ok(EngineCtl::Shutdown) | Err(_) => false,
-                        Ok(c) => { self.on_ctl(c); true }
-                    },
-                    default(timeout) => { self.on_tick(mp_platform::now()); true }
+            let mut ready = Select::new();
+            ready.recv(&input);
+            ready.recv(&ctl);
+            match wait {
+                Some(w) => {
+                    let _ = ready.ready_timeout(Duration::from_micros(w.0));
                 }
-            }));
-            match step {
-                Ok(true) => {}
-                Ok(false) => break,
-                Err(payload) => self.recover(payload),
+                None => {
+                    ready.ready();
+                }
+            }
+            // Nothing is staged here: `turn` waits only once it has processed everything.
+            match input.try_recv() {
+                Ok(ev) => self.staged = Some(ev),
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => {
+                    // Input source ended (script finished / input thread died): keep serving
+                    // ticks and control messages.
+                    log::warn!("input source stopped");
+                    input = crossbeam_channel::never();
+                }
             }
         }
         if self.precise_timers {
@@ -212,13 +263,48 @@ impl EngineThread {
         let _ = self.output.send(cmds);
     }
 
-    /// Processes the input queued by `now`, then the deadlines due at `now`. Bounded: input that
-    /// arrives meanwhile waits for the next round.
-    fn catch_up(&mut self, input: &Receiver<InputEvent>, now: Micros) {
-        for ev in input.try_iter().take(input.len()) {
-            self.on_input(ev);
+    /// One step: the earliest of the next queued input event and the deadlines due by `now`.
+    ///
+    /// Input is ordered against deadlines by when it was acquired, not by when this thread gets
+    /// to it. After a stall, a report that arrived before a silence deadline is therefore
+    /// processed before it, exactly as in replay: a continuous touch is not split. At the same
+    /// instant the deadline goes first (`DevicePipeline::push_report`). Deadlines of other devices
+    /// up to a report's time run before that report, so a steady stream starves nothing.
+    fn turn(&mut self, input: &Receiver<InputEvent>, now: Micros) -> Turn {
+        if self.staged.is_none() {
+            self.staged = input.try_recv().ok();
         }
-        self.on_tick(now);
+        // Device changes carry no time: they take effect in queue order.
+        let staged_at = self.staged.as_ref().map(|ev| match ev {
+            InputEvent::Report(r) => r.t,
+            _ => Micros::ZERO,
+        });
+        let deadline = self.next_deadline();
+        if let Some(d) = deadline {
+            if d <= now && staged_at.is_none_or(|t| d < t) && self.stuck != Some(d) {
+                self.on_tick(staged_at.map_or(now, |t| t.min(now)));
+                self.stuck = self.next_deadline().filter(|next| *next == d);
+                return Turn::Worked;
+            }
+        }
+        if let Some(ev) = self.staged.take() {
+            self.stuck = None;
+            self.on_input(ev);
+            return Turn::Worked;
+        }
+        if self.stuck.take().is_some() {
+            return Turn::Wait(Some(STUCK_RETRY));
+        }
+        Turn::Wait(deadline.map(|d| d.saturating_sub(now)))
+    }
+
+    /// How long to sleep: until the next deadline, but not past the next offer of a notice.
+    fn wait_for(&self, deadline: Option<Micros>) -> Option<Micros> {
+        if self.notices.any() {
+            Some(deadline.map_or(NOTICE_RETRY, |d| d.min(NOTICE_RETRY)))
+        } else {
+            deadline
+        }
     }
 
     /// During a drag's release delay, releases the button as soon as a key is pressed. Returns
@@ -259,8 +345,12 @@ impl EngineThread {
     /// Drops device `id`'s pipeline and releases whatever it held. Its engine is reset, which
     /// emits `Cancel` for an active gesture, and the mapper releases the button on that. If the
     /// device owned continuous output, ownership is cleared and everything is released even when
-    /// no `Cancel` arrived, so a dropped owner never leaves the primary button down.
+    /// no `Cancel` arrived, so a dropped owner never leaves the primary button down. A recording
+    /// of it ends too: what comes back, even at once, is a new session of the device.
     fn teardown_device(&mut self, id: DeviceId) {
+        if let Some(tap) = self.record.take_if(|tap| tap.device() == id) {
+            tap.lost();
+        }
         if let Some(mut p) = self.devices.remove(&id) {
             let mut events = Vec::new();
             p.engine.reset(mp_platform::now(), &mut events);
@@ -290,19 +380,25 @@ impl EngineThread {
                     .insert(info.id, DevicePipeline::new(info.clone(), cfg));
                 self.infos.retain(|d| d.id != info.id);
                 self.infos.push(info);
-                self.notify_agent(AgentMsg::Devices(self.infos.clone()));
+                self.notices.devices = true;
+                self.flush_notices();
             }
             InputEvent::DeviceRemoved(id) => {
                 self.teardown_device(id);
                 self.infos.retain(|d| d.id != id);
-                self.notify_agent(AgentMsg::Devices(self.infos.clone()));
+                self.notices.devices = true;
+                self.flush_notices();
+            }
+            InputEvent::DeviceUnavailable(now) => {
+                self.notices.unavailable = Some(now);
+                self.flush_notices();
             }
             InputEvent::Report(report) => {
                 // Recorded as the device sent it, paused or not: the recording is for replay.
                 if let Some(tap) = self.record.as_mut() {
                     tap.offer(&report);
                 }
-                if self.paused || !self.device_enabled(report.device) {
+                if self.idle() || !self.device_enabled(report.device) {
                     return;
                 }
                 let Some(p) = self.devices.get_mut(&report.device) else {
@@ -341,7 +437,15 @@ impl EngineThread {
         }
     }
 
+    /// Whether gestures are off as a whole: switched off in the settings, or paused.
+    fn idle(&self) -> bool {
+        self.paused || !self.settings.general.enabled
+    }
+
     fn device_enabled(&self, id: DeviceId) -> bool {
+        if self.settings.devices.is_empty() {
+            return true;
+        }
         let Some(info) = self.infos.iter().find(|d| d.id == id) else {
             return true;
         };
@@ -354,8 +458,9 @@ impl EngineThread {
     fn on_tick(&mut self, now: Micros) {
         let mut frames = std::mem::take(&mut self.frames);
         let mut events = std::mem::take(&mut self.events);
-        let ids: Vec<DeviceId> = self.devices.keys().copied().collect();
-        for id in ids {
+        let mut ids = std::mem::take(&mut self.ids);
+        ids.extend(self.devices.keys());
+        for id in ids.drain(..) {
             let Some(p) = self.devices.get_mut(&id) else {
                 continue;
             };
@@ -369,6 +474,7 @@ impl EngineThread {
             self.dispatch(id, &events);
             events.clear();
         }
+        self.ids = ids;
         self.frames = frames;
         self.events = events;
     }
@@ -378,8 +484,8 @@ impl EngineThread {
             EngineCtl::Settings(s) => {
                 // Engine, assembler and mapper switch together (review INT-02): the engine
                 // cancels its gesture and forgets its contacts, so the assembler drops its
-                // contact set and partial frame too (its lift silence is the fixed
-                // `LIFT_SILENCE`, not a setting). The same physical input then behaves exactly as after a replug.
+                // contact set and partial frame too (its lift silences are the fixed
+                // `LIFT_SILENCE` and `LIFT_SILENCE_PROVEN`, not a setting). The same physical input then behaves exactly as after a replug.
                 let now = mp_platform::now();
                 let ids: Vec<DeviceId> = self.devices.keys().copied().collect();
                 for id in ids {
@@ -397,6 +503,9 @@ impl EngineThread {
                 }
                 self.mapper.set_settings(s.clone());
                 self.settings = s;
+                if !self.settings.general.enabled {
+                    self.reset_all();
+                }
             }
             EngineCtl::Paused(paused) => {
                 if paused {
@@ -414,7 +523,16 @@ impl EngineThread {
             }
             EngineCtl::TeeFrames(on) => self.tee_frames = on,
             EngineCtl::TeeGestures(on) => self.tee_gestures = on,
-            EngineCtl::Record(tap) => self.record = tap,
+            EngineCtl::Record(tap) => {
+                self.record = tap;
+                // The agent picked from its list, which can be older than the last unplug.
+                let gone = |tap: &mut RecordTap| self.infos.iter().all(|d| d.id != tap.device());
+                if let Some(tap) = self.record.take_if(gone) {
+                    tap.lost();
+                    self.notices.devices = true;
+                    self.flush_notices();
+                }
+            }
             EngineCtl::Shutdown => unreachable!("handled in run"),
         }
     }
@@ -431,9 +549,15 @@ impl EngineThread {
             .iter()
             .find(|d| d.id == source)
             .and_then(|info| self.settings.devices.get(&info.key));
+        // Only motion is scaled, so a tap, a swipe or a press costs no system calls here.
+        let dpi = if events.iter().any(|e| e.phase == Phase::Change) {
+            self.displays.dpi_at_cursor()
+        } else {
+            0.0
+        };
         let ctx = MapContext {
             foreground_process: self.foreground_name.as_deref(),
-            dpi: self.displays.dpi_at_cursor(),
+            dpi,
             sandbox: self.sandbox && !self.perform_system_actions,
             device,
         };
@@ -483,17 +607,26 @@ impl EngineThread {
         }
     }
 
-    /// Sends a message the agent must see (device list, engine panic) without blocking the
-    /// engine thread. The inbox only fills when the agent thread has stopped reading, for
-    /// example while it shuts down and joins this thread; blocking here would deadlock that.
-    fn notify_agent(&self, msg: AgentMsg) {
-        if let Err(TrySendError::Full(msg)) = self.agent.try_send(msg) {
-            let what = match msg {
-                AgentMsg::Devices(_) => "device list",
-                AgentMsg::EnginePanicked(_) => "engine panic notice",
-                _ => "message",
-            };
-            log::warn!("agent inbox full; dropped the {what}");
+    /// Offers the agent what it must see (device list, engine panic), without blocking the engine
+    /// thread: the agent may have stopped reading because it shuts down and joins this thread.
+    /// What finds no room stays in `notices` and is offered again until it does.
+    fn flush_notices(&mut self) {
+        // An agent that is gone counts as told. The devices go before "unavailable", which only
+        // means something while there is none.
+        let told = |msg| !matches!(self.agent.try_send(msg), Err(TrySendError::Full(_)));
+        while self.notices.any() && !self.agent.is_full() {
+            let n = &mut self.notices;
+            if let Some(detail) = n.panicked.take() {
+                if !told(AgentMsg::EnginePanicked(detail.clone())) {
+                    n.panicked = Some(detail);
+                }
+            } else if n.devices {
+                n.devices = !told(AgentMsg::Devices(self.infos.clone()));
+            } else if let Some(now) = n.unavailable {
+                if told(AgentMsg::DeviceUnavailable(now)) {
+                    n.unavailable = None;
+                }
+            }
         }
     }
 
@@ -520,6 +653,7 @@ impl EngineThread {
             .or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string()))
             .unwrap_or_else(|| "unknown panic".into());
         log::error!("engine panicked: {msg}");
+        // In order with everything already queued: the panic hook leaves this to the output thread.
         let mut release = CommandBatch::new();
         release.push(OutputCommand::ReleaseAll);
         let _ = self.output.send(release);
@@ -531,7 +665,8 @@ impl EngineThread {
         }
         self.mapper = ActionMapper::new(self.settings.clone());
         self.continuous.clear();
-        self.notify_agent(AgentMsg::EnginePanicked(msg));
+        self.notices.panicked = Some(msg);
+        self.flush_notices();
     }
 }
 
@@ -556,6 +691,7 @@ mod tests {
         let (agent_tx, _agent_rx) = unbounded();
         let t = EngineThread::new(
             Arc::new(settings),
+            false,
             out_tx,
             agent_tx,
             Box::new(MockForeground),
@@ -634,6 +770,215 @@ mod tests {
             .count()
     }
 
+    fn at(ev: InputEvent) -> Micros {
+        match ev {
+            InputEvent::Report(r) => r.t,
+            _ => Micros::ZERO,
+        }
+    }
+
+    /// Runs turns at time `now` until the thread would wait.
+    fn settle_at(t: &mut EngineThread, input: &Receiver<InputEvent>, now: Micros) {
+        for _ in 0..10_000 {
+            if let Turn::Wait(_) = t.turn(input, now) {
+                return;
+            }
+        }
+        panic!("the backlog does not end");
+    }
+
+    /// MP-26: the agent picked the touchpad from a list that was older than its unplug. The
+    /// recording ends at once, and the agent hears of it.
+    #[test]
+    fn a_recording_of_a_touchpad_that_is_gone_ends_at_once() {
+        let (mut t, _out) = thread(Settings::default());
+        let (agent, inbox) = unbounded();
+        t.agent = agent;
+        let paths = crate::system::scratch_paths("record-gone");
+        let (recorder, tap) =
+            crate::recorder::Recorder::start(&paths.recordings(), &device(2), String::new())
+                .unwrap();
+        t.on_input(InputEvent::DeviceAdded(device(1)));
+        inbox.try_iter().for_each(drop);
+        t.on_ctl(EngineCtl::Record(Some(tap)));
+        assert!(recorder.is_lost());
+        assert!(matches!(inbox.try_recv(), Ok(AgentMsg::Devices(d)) if d.len() == 1));
+        assert!(recorder.finish().unwrap().disconnected);
+        let _ = std::fs::remove_dir_all(&paths.root);
+    }
+
+    /// MP-15: reports that waited in the queue while the thread was held up are processed at the
+    /// times they arrived. The drag is the same as with a prompt thread, and as in replay.
+    #[test]
+    fn a_late_worker_orders_queued_reports_before_later_deadlines() {
+        let mut reports = Vec::new();
+        for i in 0..60u64 {
+            let x = 200 + 10 * i.saturating_sub(13) as i32;
+            reports.push(hand(1, 1_000 * MS + i * 8 * MS, x, false));
+        }
+        let end = Micros(1_000 * MS + 59 * 8 * MS);
+        let run = |stall_every: usize| {
+            let (mut t, rx) = thread(linear_drag());
+            let (tx, input) = unbounded();
+            tx.send(InputEvent::DeviceAdded(device(1))).unwrap();
+            for chunk in reports.chunks(stall_every) {
+                let last = chunk.last().cloned().map(at).unwrap();
+                chunk.iter().for_each(|r| tx.send(r.clone()).unwrap());
+                // The thread wakes up just before the next report, with everything queued.
+                settle_at(&mut t, &input, Micros(last.0 + 7 * MS));
+            }
+            // A true gap: the lift is due 40 ms after the last report, and not earlier.
+            settle_at(&mut t, &input, Micros(end.0 + LIFT_SILENCE.0 - 1));
+            assert!(t.devices[&DeviceId(1)].assembler.next_deadline().is_some());
+            settle_at(&mut t, &input, end + LIFT_SILENCE);
+            assert!(t.devices[&DeviceId(1)].assembler.next_deadline().is_none());
+            settle_at(&mut t, &input, Micros(end.0 + 5_000 * MS));
+            rx.try_iter().flatten().collect::<Vec<OutputCommand>>()
+        };
+        let prompt = run(1);
+        assert!(prompt.len() > 10);
+        for stall in [2, 7, 30, 60] {
+            assert_eq!(run(stall), prompt, "stalled for {stall} reports");
+        }
+    }
+
+    /// MP-24: offline replay gives the commands the agent gives, with a touchpad whose own drag
+    /// settings differ sharply from the global ones, and nothing for one that is switched off.
+    #[test]
+    fn replay_matches_the_agent_for_a_touchpad_with_its_own_settings() {
+        for enabled in [true, false] {
+            let mut s = Settings::default();
+            s.dragging.cursor_speed = 0.1;
+            let pad = mp_config::DeviceOverrides {
+                enabled,
+                dragging_cursor_speed: Some(1.0),
+                dragging_cursor_acceleration: Some(0.0),
+                ..Default::default()
+            };
+            s.devices.insert(device(1).key, pad);
+            let reports: Vec<RawReport> = (0..60u64)
+                .map(|i| {
+                    let x = 200 + 5 * i.saturating_sub(13) as i32;
+                    match hand(1, i * 8 * MS, x, i == 59) {
+                        InputEvent::Report(r) => r,
+                        _ => unreachable!(),
+                    }
+                })
+                .collect();
+
+            let (mut t, rx) = thread(s.clone());
+            let (tx, input) = unbounded();
+            tx.send(InputEvent::DeviceAdded(device(1))).unwrap();
+            for r in &reports {
+                tx.send(InputEvent::Report(r.clone())).unwrap();
+            }
+            settle_at(&mut t, &input, Micros(10_000 * MS));
+            let live: Vec<OutputCommand> = rx.try_iter().flatten().collect();
+
+            let options = mp_replay::Options::default();
+            let steps = reports.into_iter().map(Ok);
+            let replayed: Vec<OutputCommand> =
+                mp_replay::replay_commands(device(1), s, &options, steps)
+                    .unwrap()
+                    .into_iter()
+                    .flat_map(|(_, mapped)| mapped.commands)
+                    .collect();
+            assert_eq!(replayed, live, "enabled: {enabled}");
+            assert_eq!(live.is_empty(), !enabled);
+        }
+    }
+
+    /// A backlog of one device does not hold back another device's deadline.
+    #[test]
+    fn a_backlog_of_one_device_does_not_starve_another_devices_deadline() {
+        let (mut t, _rx) = thread(linear_drag());
+        let (tx, input) = unbounded();
+        for id in [1, 2] {
+            tx.send(InputEvent::DeviceAdded(device(id))).unwrap();
+        }
+        let t0 = 1_000 * MS;
+        tx.send(hand(2, t0, 200, false)).unwrap();
+        for i in 1..=50 {
+            tx.send(hand(1, t0 + i * 8 * MS, 200, false)).unwrap();
+        }
+        let now = Micros(t0 + 400 * MS);
+        let mut turns = 0;
+        while !t.devices.contains_key(&DeviceId(2))
+            || turns < 4
+            || t.devices[&DeviceId(2)].assembler.next_deadline().is_some()
+        {
+            t.turn(&input, now);
+            turns += 1;
+            assert!(turns < 20, "device 2 lifts after 40 ms worth of reports");
+        }
+        assert!(input.len() > 30, "most of the backlog is still queued");
+    }
+
+    /// MP-05: with the master switch off nothing is acted on, whatever the pause state says, and
+    /// switching off in mid-drag releases once.
+    #[test]
+    fn the_master_switch_outranks_resume() {
+        let mut off = linear_drag();
+        off.general.enabled = false;
+        let (mut t, rx) = thread(off);
+        t.on_input(InputEvent::DeviceAdded(device(1)));
+        t.on_ctl(EngineCtl::Paused(false));
+        start_drag(&mut t, 1, 1_000 * MS, 10);
+        assert!(buttons(&rx).is_empty(), "off, although not paused");
+
+        t.on_ctl(EngineCtl::Settings(Arc::new(linear_drag())));
+        start_drag(&mut t, 1, 5_000 * MS, 10);
+        assert_eq!(buttons(&rx), vec![true]);
+        let mut off = linear_drag();
+        off.general.enabled = false;
+        t.on_ctl(EngineCtl::Settings(Arc::new(off)));
+        assert_eq!(buttons(&rx), vec![false]);
+        start_drag(&mut t, 1, 9_000 * MS, 10);
+        assert!(buttons(&rx).is_empty());
+    }
+
+    #[test]
+    fn a_thread_that_starts_paused_ignores_input_until_resumed() {
+        let (out_tx, rx) = unbounded();
+        let (agent_tx, _agent_rx) = unbounded();
+        let mut t = EngineThread::new(
+            Arc::new(linear_drag()),
+            true,
+            out_tx,
+            agent_tx,
+            Box::new(MockForeground),
+            Box::new(MockDisplays),
+            Box::new(MockKeyWatch::default()),
+        );
+        t.on_input(InputEvent::DeviceAdded(device(1)));
+        start_drag(&mut t, 1, 1_000 * MS, 10);
+        assert!(buttons(&rx).is_empty());
+        t.on_ctl(EngineCtl::Paused(false));
+        start_drag(&mut t, 1, 5_000 * MS, 10);
+        assert_eq!(buttons(&rx), vec![true]);
+    }
+
+    /// The real loop, with a clock running: it ends on Shutdown although input keeps coming, and
+    /// survives the input source going away.
+    #[test]
+    fn shutdown_is_served_with_input_queued_or_gone() {
+        for gone in [false, true] {
+            let (mut t, _rx) = thread(linear_drag());
+            let (tx, input) = unbounded();
+            let (ctl_tx, ctl) = unbounded();
+            tx.send(InputEvent::DeviceAdded(device(1))).unwrap();
+            for i in 0..1_000 {
+                tx.send(hand(1, i * 8 * MS, 200, false)).unwrap();
+            }
+            let tx = (!gone).then_some(tx);
+            let worker = std::thread::spawn(move || t.run(input, ctl));
+            std::thread::sleep(Duration::from_millis(50));
+            ctl_tx.send(EngineCtl::Shutdown).unwrap();
+            worker.join().unwrap();
+            drop(tx);
+        }
+    }
+
     /// Review INT-01: device B's drag never presses, moves or releases while device A's drag owns
     /// the pointer, and removing B leaves A's drag alone. A's drag ends exactly once.
     #[test]
@@ -708,6 +1053,7 @@ mod tests {
         let (agent_tx, _agent_rx) = unbounded();
         let t = EngineThread::new(
             Arc::new(settings),
+            false,
             out_tx,
             agent_tx,
             Box::new(CountingForeground {
@@ -1054,7 +1400,44 @@ mod tests {
             tx.send(hand(1, now, x, false)).unwrap();
             now += 8 * MS;
         }
-        t.catch_up(&input, Micros(now));
+        settle_at(&mut t, &input, Micros(now));
         assert_eq!(buttons(&rx), vec![true], "still held");
+    }
+
+    /// The real loop looks at the keyboard during the release delay, without any input arriving.
+    #[test]
+    fn the_running_loop_ends_the_release_delay_on_a_key() {
+        let mut s = linear_drag();
+        s.dragging.release_delay_ms = 2_000;
+        let (mut t, rx) = thread(s);
+        let key = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        t.keys = Box::new(MockKeyWatch(key.clone()));
+        let (tx, input) = unbounded();
+        let (ctl_tx, ctl) = unbounded();
+        tx.send(InputEvent::DeviceAdded(device(1))).unwrap();
+        // Everything up to the lift is already in the past.
+        let t0 = mp_platform::now().0 + 1_000 * MS;
+        std::thread::sleep(Duration::from_millis(1_200));
+        let mut x = 200;
+        for i in 0..24u64 {
+            if i >= 13 {
+                x += 10;
+            }
+            tx.send(hand(1, t0 + i * 8 * MS, x, i == 23)).unwrap();
+        }
+        let worker = std::thread::spawn(move || t.run(input, ctl));
+        std::thread::sleep(Duration::from_millis(150));
+        assert_eq!(buttons(&rx), vec![true], "held during the delay");
+        key.store(true, std::sync::atomic::Ordering::Relaxed);
+        let end = std::time::Instant::now() + Duration::from_millis(1_000);
+        let mut released = buttons(&rx);
+        while released.is_empty() && std::time::Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(5));
+            released = buttons(&rx);
+        }
+        assert_eq!(released, vec![false], "released by the key");
+        ctl_tx.send(EngineCtl::Shutdown).unwrap();
+        worker.join().unwrap();
+        drop(tx);
     }
 }

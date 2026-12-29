@@ -22,7 +22,8 @@ pub use frame::{
 };
 pub use geom::{Direction, Vec2, MM_PER_INCH};
 pub use output::{
-    Button, CommandBatch, KeyStroke, OutputCommand, VirtualKey, MAX_COMMANDS_PER_EVENT,
+    Button, CommandBatch, KeyStroke, LaunchCommand, OutputCommand, VirtualKey,
+    MAX_COMMANDS_PER_EVENT,
 };
 pub use time::Micros;
 

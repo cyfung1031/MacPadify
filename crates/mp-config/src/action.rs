@@ -37,6 +37,18 @@ pub enum Action {
 }
 
 impl Action {
+    /// Whether this action does anything when its gesture fires: not `None`, and not a system
+    /// action Windows has no equivalent for ([`SystemAction::is_available`]). The system plan,
+    /// the engine configuration and the mapper all use this, so a gesture is taken from Windows
+    /// only when MacPadify has something to do with it.
+    pub fn is_effective(&self) -> bool {
+        match self {
+            Action::None => false,
+            Action::System { name } => name.is_available(),
+            _ => true,
+        }
+    }
+
     /// `Action::System` for `name`.
     pub const fn system(name: SystemAction) -> Self {
         Action::System { name }
@@ -187,6 +199,12 @@ impl SystemAction {
         })
     }
 
+    /// Whether running this action sends anything. `LookUp` has no Windows equivalent yet, so a
+    /// gesture bound to it must stay with Windows.
+    pub fn is_available(self) -> bool {
+        self.chord().is_some()
+    }
+
     /// Actions that change focus/desktop. The Try-it sandbox only logs these (UI_DESIGN.md §5).
     pub fn is_system_level(self) -> bool {
         matches!(
@@ -243,6 +261,14 @@ impl KeyChord {
     /// A chord from its text, unchecked (`validate::normalize` checks it).
     pub fn new(s: &str) -> Self {
         KeyChord(s.to_string())
+    }
+
+    /// The global hotkey this chord names, or why it cannot be one: it does not parse, or it
+    /// does not have exactly one key that is not a modifier.
+    pub fn parse_hotkey(&self) -> Result<crate::chord::Hotkey, String> {
+        let strokes = self.parse().map_err(|e| e.to_string())?;
+        crate::chord::hotkey(&strokes)
+            .ok_or_else(|| "a hotkey needs exactly one key that is not a modifier".into())
     }
 
     /// The key strokes this chord sends ([`crate::chord::parse_chord`]).

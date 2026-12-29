@@ -138,6 +138,9 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
       - run: cargo build --release --locked -p macpadify
+      - name: Check that no C runtime DLL is needed
+        shell: pwsh
+        run: .github/scripts/check-imports.ps1 target/release/macpadify.exe
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: upload
         with:

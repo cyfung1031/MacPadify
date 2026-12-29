@@ -95,35 +95,28 @@ pub struct EngineConfig {
 }
 
 /// Finger counts that have at least one custom swipe binding (`swipe_<dir>_three|four`) that
-/// is not `None`, globally or in any app rule. Three fingers are left out under the
-/// three-finger drag (`drag`): a three-finger swipe starts a drag there, so the binding could
-/// never fire (GESTURE_ENGINE.md §4.2).
+/// can fire, globally or in an app rule (`mp_config::binding_in_use`, shared with the system
+/// plan). Three fingers are left out under the three-finger drag (`drag`): a three-finger swipe
+/// starts a drag there, so the binding could never fire (GESTURE_ENGINE.md §4.2).
 fn custom_swipe_fingers(s: &Settings, drag: bool) -> impl Iterator<Item = u8> {
-    use mp_config::Action;
     let b = &s.bindings;
-    let global = |actions: [&Action; 4]| actions.iter().any(|a| **a != Action::None);
-    let three = global([
-        &b.swipe_up_three,
-        &b.swipe_down_three,
-        &b.swipe_left_three,
-        &b.swipe_right_three,
-    ]);
-    let four = global([
-        &b.swipe_up_four,
-        &b.swipe_down_four,
-        &b.swipe_left_four,
-        &b.swipe_right_four,
-    ]);
-    let per_app = |suffix: &str| {
-        s.app_rules.iter().any(|r| {
-            r.bindings.iter().any(|(key, action)| {
-                key.starts_with("swipe_") && key.ends_with(suffix) && *action != Action::None
-            })
-        })
+    let used = |keys: [(&str, &mp_config::Action); 4]| {
+        keys.iter()
+            .any(|(key, action)| mp_config::binding_in_use(s, key, action))
     };
-    let three = three || per_app("_three");
-    let three = three && !drag;
-    let four = four || per_app("_four");
+    let three = !drag
+        && used([
+            ("swipe_up_three", &b.swipe_up_three),
+            ("swipe_down_three", &b.swipe_down_three),
+            ("swipe_left_three", &b.swipe_left_three),
+            ("swipe_right_three", &b.swipe_right_three),
+        ]);
+    let four = used([
+        ("swipe_up_four", &b.swipe_up_four),
+        ("swipe_down_four", &b.swipe_down_four),
+        ("swipe_left_four", &b.swipe_left_four),
+        ("swipe_right_four", &b.swipe_right_four),
+    ]);
     [(three, 3u8), (four, 4u8)]
         .into_iter()
         .filter_map(|(on, n)| on.then_some(n))
@@ -158,7 +151,6 @@ impl EngineConfig {
         swipe_fingers.dedup();
 
         let macpadify_scroll = mp_config::runs_macpadify_scroll(s);
-        let look_up_tap = s.point_click.look_up == LookUp::ThreeFingerTap;
 
         EngineConfig {
             pad_size_mm: device.size_mm(),
@@ -168,12 +160,16 @@ impl EngineConfig {
             thumb_zone_mm: a.thumb_zone_mm,
 
             pointer: mp_config::runs_macpadify_pointer(s),
-            tap_three_finger: look_up_tap || s.bindings.tap_three != mp_config::Action::None,
-            tap_four_finger: s.bindings.tap_four != mp_config::Action::None,
+            tap_three_finger: mp_config::uses_tap_three(s),
+            tap_four_finger: mp_config::uses_tap_four(s),
             smart_zoom: s.scroll_zoom.smart_zoom,
             secondary_click_bottom_left: s.point_click.secondary_click
                 == SecondaryClick::BottomLeft,
-            middle_click_three: s.bindings.click_three != mp_config::Action::None,
+            middle_click_three: mp_config::binding_in_use(
+                s,
+                "click_three",
+                &s.bindings.click_three,
+            ),
             force_click_look_up: s.point_click.look_up == LookUp::ForceClick,
             scroll: macpadify_scroll,
             pinch: macpadify_scroll && s.scroll_zoom.zoom_in_out,
@@ -228,14 +224,55 @@ mod tests {
         assert!(c.three_finger_drag);
         assert_eq!(c.swipe_fingers, vec![4]);
         assert!(
-            c.tap_three_finger,
-            "look up via three-finger tap is the macOS default"
+            !c.tap_three_finger,
+            "look up has no Windows equivalent yet, so the tap stays with Windows"
         );
         assert!(
             !c.scroll && !c.pointer,
             "Windows owns pointer and scroll by default"
         );
         assert!(c.edge_swipe && c.thumb_pinch);
+    }
+
+    /// MP-11: the engine recognizes a tap exactly when the system plan takes it from Windows,
+    /// also when only an app rule binds it.
+    #[test]
+    fn taps_are_recognized_exactly_when_the_plan_claims_them() {
+        use mp_config::{Action, AppRule, SystemAction, SystemPlan, SystemTouchpadKey as K};
+        let rule = |key: &str, disable_all: bool| AppRule {
+            process: "editor.exe".into(),
+            disable_all,
+            bindings: [(key.to_string(), Action::system(SystemAction::Copy))]
+                .into_iter()
+                .collect(),
+        };
+        let mut off = Settings::default();
+        off.point_click.look_up = LookUp::Off;
+        for (key, plan_key) in [
+            ("tap_three", K::ThreeFingerTapEnabled),
+            ("tap_four", K::FourFingerTapEnabled),
+        ] {
+            for (rules, want) in [
+                (vec![], false),
+                (vec![rule(key, false)], true),
+                (vec![rule(key, true)], false),
+                (vec![rule("tap_none", false), rule(key, false)], false),
+            ] {
+                let mut s = off.clone();
+                s.app_rules = rules;
+                let c = EngineConfig::compile(&s, &DeviceInfo::mock());
+                let on = if key == "tap_three" {
+                    c.tap_three_finger
+                } else {
+                    c.tap_four_finger
+                };
+                assert_eq!(on, want, "{key} {:?}", s.app_rules);
+                assert_eq!(
+                    SystemPlan::from_settings(&s).0.contains_key(&plan_key),
+                    want
+                );
+            }
+        }
     }
 
     #[test]

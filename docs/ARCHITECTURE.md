@@ -225,7 +225,7 @@ its first report, read from the device's Scan Time (100 µs units, 16-bit wrap) 
 reports it, so a burst of buffered reports keeps the device spacing; without Scan Time, host time
 is used. Scan time may lead host time by at most 50 ms. A step back of more than 50 ms is a device
 clock restart. Either way the clock is rebased on host time, and frame times never decrease. A
-contact silent for `LIFT_SILENCE` (40 ms) is lifted at its deadline, not at the time of the next
+contact silent for `LIFT_SILENCE` (40 ms, or 120 ms once the pad has proven that it reports lifts) is lifted at its deadline, not at the time of the next
 report.
 
 Timers: the engine exposes `next_deadline() -> Option<Micros>`. The engine thread waits with
@@ -254,8 +254,12 @@ one OS pointer. Continuous gestures (drag, pointer, scroll, pinch) are owned by 
 (`mp-agent/src/ownership.rs`): the first `Begin` owns until its own `End`/`Cancel`, and other
 devices' continuous events are dropped meanwhile. When the owning device is removed, or re-announced
 with changed info, its button is released. An identical re-announce is ignored, so it does not
-cancel a live gesture. Overdue deadlines run before queued input, and every deadline up to a
-report's time runs before that report. Within a device, assembler and engine deadlines fire earliest
+cancel a live gesture. Discrete gestures pass from any device, but a click of the physical button a
+drag holds is absorbed by the output sink (`mp-platform/src/inject.rs`), so a second touchpad
+cannot let go of the drag. Input is ordered against deadlines by when it was acquired, not by
+when the engine thread gets to it (`EngineThread::turn`): after a stall, a report queued before a
+deadline is processed before it, and every deadline up to a report's time runs before that report.
+Control messages are served between events, so a backlog cannot delay a shutdown. Within a device, assembler and engine deadlines fire earliest
 first, each at its own time. The agent, mp-replay and the pipeline tests all drive a device through
 `mp_engine::DevicePipeline` (`push_report`, `run_due`), so they share one implementation of that order. A settings change resets each device's
 assembler together with its engine; the assembler's lift silence is the fixed
@@ -295,7 +299,8 @@ mock bundle elsewhere, so `macpadify --mock` runs on macOS for UI/IPC developmen
 
 ```
 startup: SettingsStore::load()  → migrate(version) → validate::normalize()
-         → apply_system(SystemTouchpad)   (only keys MacPadify manages, remembering originals)
+         → apply_system(SystemTouchpad)   (only keys MacPadify manages, remembering originals;
+           three- and four-finger gestures only once a touchpad could be read)
          → broadcast Arc<Settings>
 UI edit: SetSettings(s, seq) → validate::normalize → broadcast → reply SettingsApplied(reply_to = seq)
          → apply only the OS side effects that changed (plan, autostart, hotkey, tray, hook)
@@ -320,12 +325,19 @@ rotate it; no line is lost.
 |---|---|
 | `settings.toml` | Human-readable; preserving comments is a non-goal. Atomic write + fsync. |
 | `windows-originals.toml` | Windows values before MacPadify changed them (or that the key was absent); written durably *before* the first change, deleted after restore. A damaged file is moved to `windows-originals.corrupt.toml`, and no Windows setting changes until that file is removed. |
+| `autostart.toml` | The executables this installation registered to start at sign-in, so that it recognizes its own entry after it was moved (WINDOWS_INTEGRATION.md §6). Removed with the entry. |
+| `mock/windows-originals.toml` | The same for a `--mock` run, whose touchpad exists in memory only. It never reads or writes the real file. |
 | `logs/agent.log`, `logs/settings.log` | Capped at 1 MiB, one rotation (`*.1.log`): at most 4 MiB total. Level from `MACPADIFY_LOG`, later `general.log_level`. |
 | `logs/cli-errors.log` | Command-line errors (rejected before logging starts). Same cap and rotation as above, at most 2 MiB. |
 | `recordings/*.mprec` | Only when the user records a gesture. |
 
-If the folder is read-only or the file can't be read, the agent runs on defaults in memory and
-shows a warning (`warn-settings-unreadable` or `warn-settings-unwritable`). Bad content can never stop gestures.
+If the folder is read-only, the settings are used in memory and a warning is shown
+(`warn-settings-unwritable`). If a settings file exists but cannot be read, or a newer version wrote
+it, the user's intent is unknown (`LoadHealth`): the agent starts with gestures off, changes no Windows
+setting and no autostart entry, refuses edits, and the settings window shows a banner with "Try again"
+and "Start over" (which keeps the old file as a backup). A missing file is a first run, and a corrupt
+one is moved aside and replaced by defaults. If it cannot be moved, or no new file can be written after
+that, the settings are held in the same way.
 
 ---
 
@@ -341,11 +353,14 @@ shows a warning (`warn-settings-unreadable` or `warn-settings-unwritable`). Bad 
   (`OutputSink::release_all()` is part of the trait contract.)
 - Panic policy: engine thread is wrapped in `catch_unwind`; on panic it logs, calls
   `release_all`, resets the engine, and continues.
-- Panic hook (`crates/macpadify/src/main.rs`): every panic is logged with a backtrace and calls
+  A release that fails stays owed: the output thread repeats it every 250 ms and before the next
+  output, and a failed event before a `ReleaseAll` never skips it (`mp-platform/src/inject.rs`).
+- Panic hook (`crates/macpadify/src/main.rs`): every panic is logged with a backtrace. A panic on
+  any agent thread other than the engine makes the process untrustworthy: it calls
   `mp_platform::emergency_release()`, a lock-free button-up built only from atomics and
-  `SendInput`. A panic on any agent thread other than the engine makes the process
-  untrustworthy: it relaunches itself (`--background --restarts=n`, at most 3) and exits.
-  The new instance waits for the old mutex to be released.
+  `SendInput`, relaunches itself (`--background --restarts=n`, at most 3, keeping `--mock` and its
+  options) and exits. The new instance waits for the old mutex to be released. An engine panic does
+  not use it: its release goes through the output thread, in order with everything already queued.
 - Orderly shutdown: flush the pending save, drop the input source, stop the engine and join it
   (it sends a final release-all), join the output thread (its own `release_all`), then restore
   Windows settings, remove the hook and the tray icon.
@@ -358,31 +373,40 @@ shows a warning (`warn-settings-unreadable` or `warn-settings-unwritable`). Bad 
   retry; a damaged file is moved to `windows-originals.corrupt.toml` and must be handled by
   hand (WINDOWS_INTEGRATION.md §4).
 - Retries: a failed settings save or side effect (touchpad write, autostart, pause hotkey,
-  tray, suppressor) is not recorded as done. It is retried on a timer with exponential backoff
-  (1 s doubling, capped at 60 s), never in a loop. A failed save is attempted once more at
+  tray, suppressor) is forgotten before it is attempted and recorded only once it succeeded, so
+  after a half-finished change even going back to the old value runs. It is retried on a timer with
+  exponential backoff (1 s doubling, capped at 60 s), never in a loop, and noted under its setting
+  meanwhile. A pause hotkey that another program owns is retried only with the next settings
+  change. Due work runs before each message, so a busy inbox cannot hold it back. A failed save is attempted once more at
   shutdown.
 - Backpressure everywhere, nothing unbounded on the hot path:
   - input → engine: 256 reports;
   - engine → output: 256 batches;
-  - agent thread inbox (engine, IPC readers, tray): 1024 messages. The engine thread never
-    blocks on it: visualizer frames and gesture-log entries are dropped when it is full, and a
-    device list or panic notice that does not fit is logged and dropped. IPC readers and the
+  - agent thread inbox (engine, IPC readers, tray): 64 messages. The engine thread never
+    blocks on it: visualizer frames and gesture-log entries are dropped when it is full. A device
+    list or panic notice that does not fit is kept (the latest of each kind) and offered again, at least
+    every 50 ms, until it is delivered. IPC readers and the
     tray forwarder wait for room;
   - each IPC client: 64 messages. Frames and gestures are dropped when a client lags, and a
     client that stops reading control messages is disconnected; it reconnects and gets a
     fresh `Welcome`;
-  - IPC: at most 4 clients, and each message is at most 1 MiB. On Unix, each write syscall to a
+  - IPC: at most 4 clients; the next one is accepted once every handle of an earlier one is
+    closed. A client the agent lets go of gets 2 s in all, from that moment, to read what is queued
+    and hang up; then it is cut, also in the middle of a write. One that
+    is evicted is cut at once, also in the middle of a write. Each message is at most 1 MiB. On Unix, each write syscall to a
     peer gets 5 s. A peer that accepts nothing is cut off after 5 s, so a client that stops
     reading releases its slot. A peer that takes a few bytes and then stalls can hold one message
     for up to about 10 s, and a peer that drains slowly can hold it longer, since each syscall
     gets its own 5 s. The UI applies the same deadline to its writes: an agent that stalls its
     reads for more than 5 s ends the UI's session, and the UI reconnects after 2 s. (The Windows
-    pipe has no write deadline yet, P3.)
+    pipe has no write deadline; there, a full client queue evicts the client, which cancels its
+    pending write.)
 - Single instance per session: the named mutex is held for the agent's lifetime. A second
   launch forwards `OpenSettings`, which focuses the existing window (`AgentToUi::Activate`)
   or starts one.
-- Moved portable exe: an autostart entry or logon task pointing at another path counts as off,
-  so the agent re-registers it with the current path.
+- Moved portable exe: an autostart entry or logon task that starts the executable this installation
+  registered before is replaced by one with the current path. Entries of anything else under the same name
+  are left alone until the user decides (WINDOWS_INTEGRATION.md §6).
 
 ---
 
@@ -390,7 +414,7 @@ shows a warning (`warn-settings-unreadable` or `warn-settings-unwritable`). Bad 
 
 - Default: run as the normal user (`asInvoker`). Gestures then cannot drive elevated windows
   (UIPI). The UI offers "Work with administrator apps", which installs an elevated logon
-  Scheduled Task (same approach as the reference, implemented via the Task Scheduler COM API).
+  Scheduled Task (`WINDOWS_INTEGRATION.md` §6).
 - `uiAccess=true` (signed binary in Program Files) is the long-term option; documented in
   `WINDOWS_INTEGRATION.md`, not required for v1.
 - IPC pipe `\\.\pipe\MacPadify-<SID>-<session>`: current user + SYSTEM only, remote clients
@@ -466,18 +490,21 @@ Windows build measures them.
 | Install | none: no installer, no VC++ redistributable, no .NET/WinUI/WebView runtime | static CRT (`.cargo/config.toml`), manifest embedded by `embed-manifest` (no `rc.exe`) |
 | Agent memory | ≤ 10 MB private working set, flat over days | inline contact arrays; reused scratch buffers; bounded channels; size-capped logs; UI-only data lives in the settings process |
 | Settings window | ≤ 40 MB while open, 0 when closed | software renderer (no GPU driver in-process); models updated in place; process exits on close |
-| Idle CPU | 0 wakeups while no finger touches | engine blocks without a deadline; no polling; 1 ms timers only while a deadline is near |
+| Idle CPU | 0 wakeups while no finger touches | engine blocks without a deadline; no polling (the keyboard is looked at every 10 ms only during a drag's release delay); 1 ms timers only while a deadline is near |
 | Latency | report in → `SendInput` out ≤ 1 ms at p99 (engine work is µs) | no allocation, no locks and no disk I/O on the hot path; trace logging compiled out of release builds; above-normal thread priority; EcoQoS opt-out |
 | Startup | agent ready ≤ 150 ms, window shown ≤ 300 ms | no runtime to load; settings read once |
 
 "No allocation on the hot path" is measured for the pure core only (`mp-actions/tests/no_alloc.rs`):
 assembler, engine and mapper in steady continuous gestures of the covered kinds, with a bounded
-one-shot budget for building a key chord. The agent's dispatch looks up the foreground app only
+one-shot budget for building a key chord. The agent reuses its frame, event and device-id buffers,
+also on timer ticks, and asks for the monitor's DPI only for motion. Its dispatch looks up the foreground app only
 when an app rule exists, and then only at a gesture's `Begin`, for a one-shot gesture, and at
 most every 250 ms during one; `MapContext` borrows the name. The gesture tee (only while the
 Try-it log is open), the output channel, the logger and `SendInput` are not measured; neither are
 latency, channel depth or binary size (review PERF-02).
 
 Hot crates (`mp-core`, `mp-engine`, `mp-actions`, Slint's software renderer) are built at
-`opt-level=3` inside the size-optimised profile. `panic = "unwind"` stays, because recovering
+`opt-level=3` inside the size-optimised profile; the settings window (`mp-settings`, mostly generated
+glue that runs once or per click), the settings file code (`mp-config`, `toml`) and the window's input,
+clipboard and screen reader glue (`winit`, `arboard`, `accesskit_*`) at `opt-level="z"`. `panic = "unwind"` stays, because recovering
 from an engine panic is worth the small size cost.
