@@ -100,6 +100,21 @@ impl Arbiter {
         }
     }
 
+    /// The owner's gesture is over but its button is still held (see
+    /// [`Recognizer::in_release_delay`]).
+    pub fn in_release_delay(&self) -> bool {
+        self.owner
+            .is_some_and(|i| self.recognizers[i].in_release_delay())
+    }
+
+    /// Ends the release delay now instead of at its deadline. Does nothing outside one.
+    pub fn end_release_delay(&mut self, now: Micros, out: &mut Vec<GestureEvent>) {
+        if let Some(i) = self.owner.filter(|_| self.in_release_delay()) {
+            out.extend(self.recognizers[i].end_release_delay(now));
+            self.release();
+        }
+    }
+
     /// Earliest pending recognizer deadline or cooldown end.
     pub fn next_deadline(&self) -> Option<Micros> {
         let rec = self

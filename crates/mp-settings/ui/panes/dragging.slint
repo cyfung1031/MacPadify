@@ -21,7 +21,7 @@ export component DraggingPane inherits ScrollView {
         }
         if Bridge.drag-style == 1: Row {
             title: "Keep holding after lifting fingers (ms)";
-            subtitle: "Lift and re-place fingers without dropping. 0 = drop immediately";
+            subtitle: "After all fingers lift. Ends early when you point elsewhere or press a key. 0 = drop at once";
             key: "dragging.release_delay_ms";
             Number { accessible-label: "Keep holding after lifting fingers (ms)"; minimum: 0; maximum: 2000; value <=> Bridge.release-delay-ms; }
         }
@@ -37,12 +37,13 @@ export component DraggingPane inherits ScrollView {
         }
         if Bridge.drag-style == 1: Row {
             title: "Continue with two fingers";
+            subtitle: "Always on while \"Continue with one finger\" is on";
             key: "dragging.continue_with_two_fingers";
             Toggle { accessible-label: "Continue with two fingers"; checked <=> Bridge.drag-continue-with-two; }
         }
         if Bridge.drag-style == 1: Row {
             title: "Continue with one finger";
-            subtitle: "Lift two fingers and finish the drag with one";
+            subtitle: "Keep holding while at least one finger stays down";
             key: "dragging.continue_with_one_finger";
             Toggle { accessible-label: "Continue with one finger"; checked <=> Bridge.drag-continue-with-one; }
         }

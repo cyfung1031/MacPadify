@@ -37,8 +37,13 @@
 //! - One finger keeps the drag only with `drag_continue_with_one` (ThreeFingerDragOnWindows
 //!   issue #103). It then emits nothing unless `drag_one_finger_moves`: under the Windows pointer
 //!   engine Windows already moves the pointer for one finger, with the button still held.
+//!   Keeping the drag with one finger includes keeping it with two: 3 → 2 → 1 passes through two.
 //! - Re-placing three fingers during `Releasing` resumes only with `count == 3`. Two fingers do
 //!   not resume (libinput parity).
+//! - One or two fingers that point or scroll during `Releasing` end the drag at once (libinput
+//!   parity): Windows moves the pointer for them, and would drag the dropped item along.
+//! - Three contacts are not a three-finger hand when two of them were already scrolling (the third
+//!   is a palm), or when one is a hand resting still on the side edge of the pad.
 //! - After a deadline end, a later three-finger touch re-arms from zero travel. It does not
 //!   resume the old drag.
 //!
@@ -156,6 +161,17 @@ impl ArmHistory {
     }
 }
 
+/// During `Releasing`, a settled finger that moves this far is pointing or scrolling, mm.
+const RELEASE_POINT_MM: f32 = 1.5;
+/// Fingers left over from the drag must also outlast this before their motion counts: fingers
+/// rarely leave together, and the last one often slides as it lifts.
+const RELEASE_STRAGGLE: Micros = Micros::from_ms(100);
+/// Two fingers that both moved this far before a third contact landed were scrolling, mm.
+const SCROLL_MM: f32 = 3.0;
+/// A contact that landed this close to the left or right edge may be the hand holding the
+/// laptop, mm. It is a dragging finger only once it moves.
+const SIDE_GRIP_MM: f32 = 5.0;
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 // `Arming` holds the fixed arming ring inline; boxing it would allocate on every new touch, and
 // the engine hot path is allocation-free (ARCHITECTURE.md §11).
@@ -217,6 +233,14 @@ impl DragOrigin {
 pub struct ThreeFingerDragRecognizer {
     state: DragState,
     origin: DragOrigin,
+    /// When `Releasing` began.
+    released_at: Micros,
+    /// Fingers still down when `Releasing` began, and where they were.
+    left_over: ArrayVec<(u32, Vec2), MAX_CONTACTS>,
+    /// Two fingers alone on the pad, and where they were when they became two.
+    pair: Option<[(u32, Vec2); 2]>,
+    /// This touch scrolled with two fingers, so it does not become a drag.
+    scrolled: bool,
 }
 
 impl ThreeFingerDragRecognizer {
@@ -225,6 +249,10 @@ impl ThreeFingerDragRecognizer {
         ThreeFingerDragRecognizer {
             state: DragState::Idle,
             origin: DragOrigin::default(),
+            released_at: Micros::ZERO,
+            left_over: ArrayVec::new(),
+            pair: None,
+            scrolled: false,
         }
     }
 
@@ -266,7 +294,12 @@ impl ThreeFingerDragRecognizer {
     }
 
     /// Dragging ends or pauses: drop now if the delay is zero, else enter `Releasing`.
-    fn begin_release(&mut self, now: Micros, cfg: &EngineConfig) -> Proposal {
+    fn begin_release(&mut self, s: &TouchState, cfg: &EngineConfig) -> Proposal {
+        let now = s.t;
+        self.released_at = now;
+        self.left_over.clear();
+        self.left_over
+            .extend(s.fingers().map(|c| (c.id, c.pos)).take(MAX_CONTACTS));
         if cfg.drag_release_delay == Micros::ZERO {
             self.state = DragState::Idle;
             return Proposal::End(EventBuf::one(Self::event(now, Phase::End, Vec2::ZERO)));
@@ -293,6 +326,50 @@ impl ThreeFingerDragRecognizer {
         Proposal::Continue(EventBuf::one(Self::event(s.t, Phase::Change, d)))
     }
 
+    /// One or two fingers are pointing or scrolling while the button is still held.
+    fn pointing(&mut self, s: &TouchState) -> bool {
+        if s.new_touch {
+            self.left_over.clear();
+        }
+        self.left_over
+            .retain(|(id, _)| s.fingers().any(|c| c.id == *id));
+        let straggling = s.t.0 < self.released_at.0.saturating_add(RELEASE_STRAGGLE.0);
+        (1..=2).contains(&s.count)
+            && s.fingers().filter(|c| c.settled).any(|c| {
+                let from = match self.left_over.iter().find(|(id, _)| *id == c.id) {
+                    Some(_) if straggling => return false,
+                    Some((_, pos)) => *pos,
+                    None => c.start_pos,
+                };
+                (c.pos - from).length() >= RELEASE_POINT_MM
+            })
+    }
+
+    /// Notes whether two fingers alone on the pad have scrolled.
+    fn watch_scroll(&mut self, s: &TouchState) {
+        if s.new_touch {
+            self.pair = None;
+            self.scrolled = false;
+        }
+        if s.count != 2 {
+            self.pair = None;
+            return;
+        }
+        let mut now = [(0, Vec2::ZERO); 2];
+        for (slot, c) in now.iter_mut().zip(s.fingers()) {
+            *slot = (c.id, c.pos);
+        }
+        match self.pair {
+            Some(from) if from[0].0 == now[0].0 && from[1].0 == now[1].0 => {
+                let (a, b) = (now[0].1 - from[0].1, now[1].1 - from[1].1);
+                self.scrolled |= a.length() >= SCROLL_MM
+                    && b.length() >= SCROLL_MM
+                    && a.x * b.x + a.y * b.y > 0.0;
+            }
+            _ => self.pair = Some(now),
+        }
+    }
+
     /// `Idle`/`Arming`/`Failed`: wait for three settled fingers, then measure net travel.
     fn arm_step(&mut self, s: &TouchState, cfg: &EngineConfig) -> Proposal {
         if s.count == 0 {
@@ -303,6 +380,11 @@ impl ThreeFingerDragRecognizer {
             return Proposal::Fail;
         }
         if s.session_max_count > 3 || (s.session_max_count == 3 && s.count != 3) {
+            self.state = DragState::Failed;
+            return Proposal::Fail;
+        }
+        self.watch_scroll(s);
+        if self.scrolled && s.count == 3 {
             self.state = DragState::Failed;
             return Proposal::Fail;
         }
@@ -350,7 +432,7 @@ impl ThreeFingerDragRecognizer {
                 && least_finger_motion(s, joint, len) >= promote_threshold_mm(cfg)
                 && thumb_follow(s, joint, len) < 0.5 * len
         };
-        if travel >= cfg.drag_start_mm && hand_moved {
+        if travel >= cfg.drag_start_mm && hand_moved && !side_grip(s, cfg) {
             self.state = DragState::Dragging;
             self.origin = DragOrigin::at_begin(s);
             return Proposal::Begin(EventBuf::one(Self::event(s.t, Phase::Begin, Vec2::ZERO)));
@@ -372,8 +454,22 @@ impl ThreeFingerDragRecognizer {
         if self.track(s) == 3 && self.origin.peak == 3 {
             return self.drag_step(s, cfg);
         }
+        if self.pointing(s) {
+            self.state = DragState::Idle;
+            return Proposal::End(EventBuf::one(Self::event(s.t, Phase::End, Vec2::ZERO)));
+        }
         Proposal::Continue(EventBuf::new())
     }
+}
+
+/// A contact by the left or right edge has not moved since it landed: a hand holding the laptop,
+/// not a dragging finger.
+fn side_grip(s: &TouchState, cfg: &EngineConfig) -> bool {
+    s.fingers().any(|c| {
+        let x = c.start_pos.x;
+        (x <= SIDE_GRIP_MM || x >= cfg.pad_size_mm.x - SIDE_GRIP_MM)
+            && (c.pos - c.start_pos).length() < promote_threshold_mm(cfg)
+    })
 }
 
 /// Mean displacement of the fingers since they landed, or zero if it is not finite.
@@ -466,11 +562,13 @@ impl Recognizer for ThreeFingerDragRecognizer {
     ///   Three settled fingers: `Arming` tracks the longest net displacement from the anchors taken
     ///   when the window opened. At `drag_start_mm`, before the window ends → `Dragging`, `Begin` (zero
     ///   delta, no move during arming). An expired window re-anchors and reopens (`ARM_WINDOW`).
-    /// - `Dragging`: origin peak 3 and drag count 3, or count 2 with `drag_continue_with_two` → `Continue`
+    /// - `Dragging`: origin peak 3 and drag count 3, count 2 with `drag_continue_with_two` or
+    ///   `drag_continue_with_one`, or count 1 with `drag_continue_with_one` → `Continue`
     ///   with `Change` carrying the longest settled delta. Skipped (empty `Continue`) when ids changed
     ///   (a promotion excepted), when the delta exceeds `drag_max_jump_mm` (if non-zero), or when it is not finite.
     ///   Otherwise → `begin_release` (`Releasing` with deadline `t + release_delay`, or `End` if the delay is 0).
-    /// - `Releasing`: `t >= deadline` → `End`. Origin peak 3 and drag count 3 → `Dragging` (no `Begin`). Otherwise `Continue` (empty).
+    /// - `Releasing`: `t >= deadline` → `End`. Origin peak 3 and drag count 3 → `Dragging` (no `Begin`).
+    ///   One or two fingers pointing or scrolling → `End`. Otherwise `Continue` (empty).
     fn update(&mut self, s: &TouchState, cfg: &EngineConfig) -> Proposal {
         match self.state {
             DragState::Releasing { deadline } => self.releasing_step(s, cfg, deadline),
@@ -478,7 +576,7 @@ impl Recognizer for ThreeFingerDragRecognizer {
                 let n = self.track(s);
                 let keeps = self.origin.peak == 3
                     && (n == 3
-                        || (n == 2 && cfg.drag_continue_with_two)
+                        || (n == 2 && (cfg.drag_continue_with_two || cfg.drag_continue_with_one))
                         || (n == 1 && cfg.drag_continue_with_one));
                 if n == 1 && keeps && !cfg.drag_one_finger_moves {
                     // Windows moves the pointer for one finger; the button just stays held.
@@ -487,7 +585,7 @@ impl Recognizer for ThreeFingerDragRecognizer {
                 } else if keeps {
                     self.drag_step(s, cfg)
                 } else {
-                    self.begin_release(s.t, cfg)
+                    self.begin_release(s, cfg)
                 }
             }
             DragState::Idle | DragState::Arming { .. } | DragState::Failed => self.arm_step(s, cfg),
@@ -513,8 +611,19 @@ impl Recognizer for ThreeFingerDragRecognizer {
     }
 
     fn reset(&mut self) {
+        *self = Self::new();
+    }
+
+    fn in_release_delay(&self) -> bool {
+        matches!(self.state, DragState::Releasing { .. })
+    }
+
+    fn end_release_delay(&mut self, now: Micros) -> EventBuf {
+        if !self.in_release_delay() {
+            return EventBuf::new();
+        }
         self.state = DragState::Idle;
-        self.origin = DragOrigin::default();
+        EventBuf::one(Self::event(now, Phase::End, Vec2::ZERO))
     }
 
     /// Stuck-button guard: `Dragging` and `Releasing` hold the button and emit `Cancel`.
@@ -540,11 +649,11 @@ mod tests {
     use crate::Engine;
     use mp_core::{Contact, ContactPhase, DeviceId, Frame};
 
+    /// Defaults with one-finger continuation off: most tests below follow a drag into `Releasing`.
     fn cfg() -> EngineConfig {
-        EngineConfig::compile(
-            &mp_config::Settings::default(),
-            &mp_core::DeviceInfo::mock(),
-        )
+        let mut s = mp_config::Settings::default();
+        s.dragging.continue_with_one_finger = false;
+        EngineConfig::compile(&s, &mp_core::DeviceInfo::mock())
     }
 
     fn at(ms: u64) -> Micros {

@@ -11,6 +11,8 @@ use mp_core::{DeviceInfo, Micros, Vec2};
 pub struct EngineConfig {
     /// Physical size of the pad.
     pub pad_size_mm: Vec2,
+    /// Width of one horizontal device unit, mm.
+    pub x_unit_mm: f32,
 
     // Tracker
     /// How long a new contact is quarantined before it counts as settled.
@@ -152,6 +154,7 @@ impl EngineConfig {
 
         EngineConfig {
             pad_size_mm: device.size_mm(),
+            x_unit_mm: device.x.extent_mm / device.x.logical_span() as f32,
             settle: Micros::from_ms(a.finger_settle_ms.into()),
             palm_rejection: a.palm_rejection,
             thumb_zone_mm: a.thumb_zone_mm,

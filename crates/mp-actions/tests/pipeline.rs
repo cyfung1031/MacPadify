@@ -1522,3 +1522,175 @@ fn two_taps_around_a_thumb_that_stays_down_both_count() {
     assert_eq!(taps.len(), 2, "{:?}", p.events);
     assert_eq!(p.commands(), vec![chord(&[VK_WIN, VK_TAB]); 2]);
 }
+
+// ─────────────────────────── what users of ThreeFingerDragOnWindows reported ───────────────────
+
+/// Settings with no release delay, so anything that is not held by a finger drops at once.
+fn no_delay() -> Settings {
+    let mut s = linear_drag();
+    s.dragging.release_delay_ms = 0;
+    s
+}
+
+/// A drag in progress: three fingers down, moved 10 mm to the right.
+fn dragging(settings: Settings) -> Pipeline {
+    let mut p = Pipeline::new(settings);
+    p.place(&[(200, 300), (300, 300), (400, 300)]);
+    p.hold(100);
+    p.slide(100, 0, 50);
+    assert_eq!(p.button_commands().len(), 1, "the drag has begun");
+    p
+}
+
+/// Issue #101: one finger keeps its place and holds the item for as long as it stays down, while
+/// the other two lift, come back and go on. Lifting everything drops at once with no delay set.
+#[test]
+fn one_finger_anchors_the_drag_while_the_other_two_reposition() {
+    let mut p = dragging(no_delay());
+    for _ in 0..3 {
+        p.lift_last(2);
+        p.hold(1_500);
+        p.place(&[(200, 300), (300, 300)]);
+        p.hold(100);
+        // The two move; the anchor stays where it is.
+        let before = p.moved_px().0;
+        for _ in 0..50 {
+            for c in &mut p.hand[1..] {
+                c.x += 2;
+            }
+            p.report_hand();
+        }
+        let moved = p.moved_px().0 - before;
+        assert!((moved - px_for_mm(10.0)).abs() <= 1, "moved {moved} px");
+    }
+    assert_eq!(p.button_commands().len(), 1, "never dropped");
+    let lift = p.now;
+    p.lift_all();
+    assert_eq!(p.button_commands()[1..], [(lift, false)]);
+}
+
+/// Issue #103: fingers that leave one at a time pass through two; one finger still holds, even
+/// with the two-finger option off.
+#[test]
+fn one_finger_continues_after_passing_through_two() {
+    let mut s = no_delay();
+    s.dragging.continue_with_two_fingers = false;
+    let mut p = dragging(s);
+    p.lift_last(1);
+    p.hold(50);
+    p.lift_last(1);
+    p.slide(100, 0, 50);
+    assert_eq!(p.button_commands().len(), 1);
+    p.lift_all();
+    assert_eq!(p.button_commands().len(), 2);
+}
+
+/// After the drop, one finger that goes on pointing does not drag the item along until the
+/// release delay ends (libinput does the same).
+#[test]
+fn pointing_after_a_drag_drops_the_item_at_once() {
+    let mut p = dragging(linear_drag());
+    let lift = p.now;
+    p.lift_all();
+    p.idle(60);
+    p.place(&[(500, 300)]);
+    p.hold(50);
+    p.slide(60, 0, 20);
+    let up = p.button_commands()[1];
+    assert!(!up.1);
+    assert!(up.0 < lift + Micros::from_ms(300), "dropped at {:?}", up.0);
+}
+
+/// One finger resting after the lift is not pointing: three fingers can still come back.
+#[test]
+fn resting_a_finger_after_the_lift_keeps_the_grace_period() {
+    let mut p = dragging(linear_drag());
+    p.lift_all();
+    p.idle(60);
+    p.place(&[(200, 300)]);
+    p.hold(80);
+    p.place(&[(300, 300), (400, 300)]);
+    p.hold(60);
+    p.slide(100, 0, 50);
+    assert_eq!(p.button_commands().len(), 1, "same drag");
+}
+
+/// Issues #19, #73, #106: a palm the touchpad does not flag lands during a two-finger scroll.
+#[test]
+fn a_third_contact_during_a_scroll_does_not_start_a_drag() {
+    let mut p = Pipeline::new(linear_drag());
+    p.place(&[(400, 200), (500, 200)]);
+    p.hold(60);
+    p.slide(0, 60, 20);
+    p.place(&[(800, 500)]);
+    p.slide(0, 200, 50);
+    p.lift_all();
+    p.idle(1_000);
+    assert!(p.button_commands().is_empty());
+}
+
+/// One finger that was pointing can be joined by two more to start a drag, as on macOS.
+#[test]
+fn a_drag_can_start_from_a_pointing_finger() {
+    let mut p = Pipeline::new(linear_drag());
+    p.place(&[(200, 300)]);
+    p.hold(60);
+    p.slide(100, 0, 20);
+    p.place(&[(400, 300), (500, 300)]);
+    p.hold(60);
+    p.slide(100, 0, 50);
+    assert_eq!(p.button_commands().len(), 1);
+}
+
+/// Issue #106: a thumb holding the side of the pad plus two fingers is not a three-finger hand,
+/// until that contact moves too.
+#[test]
+fn a_still_contact_on_the_side_edge_does_not_make_a_drag() {
+    let mut p = Pipeline::new(linear_drag());
+    p.place(&[(500, 300), (600, 300), (20, 300)]);
+    p.hold(100);
+    p.slide_first(2, 100, 0, 50);
+    assert!(p.button_commands().is_empty());
+    p.slide(100, 0, 50);
+    assert_eq!(p.button_commands().len(), 1);
+}
+
+/// Issue #102: a finger reported at (0, 0) for one report, both before and during a drag.
+#[test]
+fn a_report_at_the_corner_neither_starts_nor_disturbs_a_drag() {
+    let mut p = Pipeline::new(linear_drag());
+    p.place(&[(200, 300), (300, 300), (400, 300)]);
+    p.hold(100);
+    let glitch = |p: &mut Pipeline| {
+        let real = p.hand[1];
+        (p.hand[1].x, p.hand[1].y) = (0, 0);
+        p.report_hand();
+        p.hand[1] = real;
+        p.report_hand();
+    };
+    glitch(&mut p);
+    p.hold(50);
+    assert!(p.button_commands().is_empty(), "a glitch is not travel");
+    p.slide(100, 0, 50);
+    let before = p.moved_px();
+    glitch(&mut p);
+    p.hold(50);
+    assert_eq!(p.moved_px(), before);
+    assert_eq!(p.button_commands().len(), 1);
+}
+
+/// A 100 ms gap in the reports of a pad that reports lifts does not drop a long drag, even with
+/// no release delay.
+#[test]
+fn a_stalled_report_stream_does_not_drop_the_drag() {
+    let mut p = Pipeline::new(no_delay());
+    p.place(&[(500, 300)]);
+    p.lift_all();
+    p.idle(500);
+    p.place(&[(200, 300), (300, 300), (400, 300)]);
+    p.hold(250);
+    p.slide(100, 0, 50);
+    p.idle(100);
+    p.slide(100, 0, 50);
+    assert_eq!(p.button_commands().len(), 1);
+}

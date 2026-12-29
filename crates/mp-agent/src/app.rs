@@ -247,6 +247,7 @@ impl App {
             elevation,
             foreground,
             displays,
+            keys,
             hotkeys,
             instance,
             tray_factory,
@@ -314,8 +315,11 @@ impl App {
             ctl_rx,
             out_tx,
             agent_tx.clone(),
-            foreground,
-            displays,
+            crate::engine_thread::Sensors {
+                foreground,
+                displays,
+                keys,
+            },
         );
 
         // ipc + tray
@@ -2326,8 +2330,11 @@ mod tests {
                 ctl_rx,
                 out,
                 inbox_tx.clone(),
-                Box::new(MockForeground),
-                Box::new(MockDisplays),
+                crate::engine_thread::Sensors {
+                    foreground: Box::new(MockForeground),
+                    displays: Box::new(MockDisplays),
+                    keys: Box::new(mp_platform::mock::MockKeyWatch::default()),
+                },
             );
             app.engine = ctl;
             let rx = connect(&mut app, 1);

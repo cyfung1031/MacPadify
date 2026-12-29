@@ -69,6 +69,14 @@ started and after some use.
       (**Dragging → Keep holding after lifting fingers**) the drag continues; after it, the item
       is dropped.
 - [ ] Drag inside MacPadify's own settings window.
+- [ ] While dragging, lift two fingers and keep one down for a few seconds: the item stays held.
+      Put the two back and go on. Then lift two and finish the drag with the one finger.
+- [ ] Drop something, then point somewhere else with one finger at once: the item stays put.
+- [ ] Select text, lift, and press Ctrl+C at once: the text is copied.
+- [ ] Start a drag as fast as you can, many times, left and right: the pointer never jumps.
+- [ ] Drag with your fingers close together: the pointer does not shake.
+- [ ] Scroll with two fingers and let your palm or thumb touch the pad: nothing is dragged.
+- [ ] Bluetooth touchpad, if you have one: a long drag is never dropped.
 
 **Gestures**
 - [ ] Three- and four-finger swipes and taps as configured in Settings.
@@ -108,5 +116,6 @@ Open an issue with:
   exactly.
 - The log: **General → Diagnostics → Logs → Open folder**, then `agent.log` (and
   `agent.1.log`), in `MacPadifyData` or `%APPDATA%\MacPadify`.
-  A crash also leaves its last lines there. MacPadify does not read the keyboard, so logs hold
-  no typed text; they can contain app names, folder paths and settings.
+  A crash also leaves its last lines there. MacPadify never records what you type, so logs hold
+  no typed text (while a drag waits for your fingers to return it checks *whether* a key was
+  pressed, not which, so that it can let go of the button); they can contain app names, folder paths and settings.

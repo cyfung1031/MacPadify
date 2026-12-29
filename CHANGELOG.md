@@ -28,8 +28,12 @@ Windows input, output, the settings window and system integration are not implem
 - Synthetic end-to-end tests from raw reports to output commands, boundary tests, and
   deterministic fuzzing of the whole pipeline (#11).
 
+- Three-finger drag: a key press, or pointing with one or two fingers, ends the release delay.
+
 ### Changed
 
+- `dragging.continue_with_one_finger` is on by default, and includes two fingers.
+- A long touch on a touchpad that reports lifts survives report gaps of up to 120 ms.
 - Performance: command batches and event buffers are inline, and a test checks that the
   three-finger drag path does not allocate (#10).
 - Settings load cannot fail. Unreadable or invalid content falls back to defaults (#11).
@@ -44,6 +48,13 @@ Windows input, output, the settings window and system integration are not implem
 
 ### Fixed
 
+- Cursor jumps caused by wrong finger positions, swapped contacts and touchpads that multiply
+  horizontal motion by 8.
+- Three-finger drags started by a palm during a two-finger scroll, or by a thumb resting on the
+  side of the pad.
+- Touchpads that send one contact per report and repeat the contact count.
+- Fingers were lifted when the engine thread woke late, although their reports were queued.
+- Touchpads that send a position more than once keep all of their motion.
 - Engineering audit of 27 Dec 2026 (MP-01 to MP-30):
   - recovery: mock runs cannot touch the saved Windows originals, empty or unknown files count as damaged,
     each original is restored where it was read, and a half-failed change is always reconciled;
@@ -72,7 +83,8 @@ Windows input, output, the settings window and system integration are not implem
     defaults;
   - unplugging the recorded touchpad always ends the recording, also when MacPadify is busy or the touchpad
     is back at once, and an empty recording says why;
-  - the touchpad picked in the window stays picked when another one is plugged in or out.
+  - the touchpad picked in the window stays picked when another one is plugged in or out;
+  - administrator mode works when the path of MacPadify has characters outside the console code page.
 - "Work with administrator apps" approved with another account's credentials is refused with a message,
   instead of starting a second agent for that account on the same touchpad.
 - Engine semantics (#12):

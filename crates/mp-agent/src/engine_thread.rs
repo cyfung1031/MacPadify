@@ -12,7 +12,7 @@ use mp_config::Settings;
 use mp_core::{CommandBatch, DeviceId, DeviceInfo, Frame, Micros, OutputCommand};
 use mp_engine::{DevicePipeline, EngineConfig, GestureEvent, Phase};
 use mp_ipc::GestureLogEntry;
-use mp_platform::{Displays, ForegroundApp, InputEvent};
+use mp_platform::{Displays, ForegroundApp, InputEvent, KeyWatch};
 
 use crate::msg::{AgentMsg, EngineCtl};
 use crate::ownership::ContinuousOwner;
@@ -59,6 +59,10 @@ enum Turn {
     Wait(Option<Micros>),
 }
 
+/// How often the keyboard is looked at during a drag's release delay. Ctrl goes down well before
+/// the C of Ctrl+C, so the button is up in time.
+const KEY_POLL: Micros = Micros(10_000);
+
 /// Fires `p`'s deadlines up to `until` in the shared order (`DevicePipeline::run_due`). A
 /// deadline that never clears is logged and left pending; the engine thread carries on.
 fn run_due(
@@ -70,6 +74,13 @@ fn run_due(
     if let Err(e) = p.run_due(until, frames, events) {
         log::error!("{e}");
     }
+}
+
+/// What the engine thread asks the system about while it maps gestures.
+pub struct Sensors {
+    pub foreground: Box<dyn ForegroundApp>,
+    pub displays: Box<dyn Displays>,
+    pub keys: Box<dyn KeyWatch>,
 }
 
 pub struct EngineThread {
@@ -95,6 +106,9 @@ pub struct EngineThread {
     foreground_name: Option<String>,
     foreground_at: Option<Micros>,
     displays: Box<dyn Displays>,
+    keys: Box<dyn KeyWatch>,
+    /// `keys` has been started for the release delay in progress.
+    watching_keys: bool,
     output: Sender<CommandBatch>,
     /// The agent's bounded inbox. The engine never blocks on it: the visualizer and the gesture
     /// log are dropped when it is full, everything else waits in `notices`.
@@ -121,10 +135,14 @@ impl EngineThread {
         ctl: Receiver<EngineCtl>,
         output: Sender<CommandBatch>,
         agent: Sender<AgentMsg>,
-        foreground: Box<dyn ForegroundApp>,
-        displays: Box<dyn Displays>,
+        sensors: Sensors,
     ) -> std::thread::JoinHandle<()> {
-        let mut t = EngineThread::new(settings, paused, output, agent, foreground, displays);
+        let Sensors {
+            foreground,
+            displays,
+            keys,
+        } = sensors;
+        let mut t = EngineThread::new(settings, paused, output, agent, foreground, displays, keys);
         std::thread::Builder::new()
             .name("engine".into())
             .spawn(move || {
@@ -141,6 +159,7 @@ impl EngineThread {
         agent: Sender<AgentMsg>,
         foreground: Box<dyn ForegroundApp>,
         displays: Box<dyn Displays>,
+        keys: Box<dyn KeyWatch>,
     ) -> Self {
         EngineThread {
             mapper: ActionMapper::new(settings.clone()),
@@ -159,6 +178,8 @@ impl EngineThread {
             foreground_name: None,
             foreground_at: None,
             displays,
+            keys,
+            watching_keys: false,
             output,
             agent,
             notices: Notices::default(),
@@ -188,7 +209,14 @@ impl EngineThread {
                 }
                 // The clock is read before the queue, so a report queued by now is seen.
                 let now = mp_platform::now();
-                Some(self.turn(&input, now))
+                Some(match self.turn(&input, now) {
+                    // Only here is everything that arrived by `now` processed, so the engine's
+                    // state is current when the keyboard is looked at.
+                    Turn::Wait(wait) if self.watch_keys(now) => {
+                        Turn::Wait(Some(wait.map_or(KEY_POLL, |w| w.min(KEY_POLL))))
+                    }
+                    turn => turn,
+                })
             }));
             let wait = match step {
                 Ok(Some(Turn::Worked)) => continue,
@@ -277,6 +305,34 @@ impl EngineThread {
         } else {
             deadline
         }
+    }
+
+    /// During a drag's release delay, releases the button as soon as a key is pressed. Returns
+    /// whether such a delay is running, so the caller keeps looking.
+    fn watch_keys(&mut self, now: Micros) -> bool {
+        let waiting = self.devices.values().any(|p| p.engine.in_release_delay());
+        if !waiting {
+            self.watching_keys = false;
+            return false;
+        }
+        if !self.watching_keys {
+            self.watching_keys = true;
+            self.keys.start();
+            return true;
+        }
+        if !self.keys.pressed() {
+            return true;
+        }
+        let ids: Vec<DeviceId> = self.devices.keys().copied().collect();
+        for id in ids {
+            let mut events = Vec::new();
+            if let Some(p) = self.devices.get_mut(&id) {
+                p.engine.end_release_delay(now, &mut events);
+            }
+            self.dispatch(id, &events);
+        }
+        self.watching_keys = false;
+        false
     }
 
     fn next_deadline(&self) -> Option<Micros> {
@@ -428,8 +484,8 @@ impl EngineThread {
             EngineCtl::Settings(s) => {
                 // Engine, assembler and mapper switch together (review INT-02): the engine
                 // cancels its gesture and forgets its contacts, so the assembler drops its
-                // contact set and partial frame too (its lift silence is the fixed
-                // `LIFT_SILENCE`, not a setting). The same physical input then behaves exactly as after a replug.
+                // contact set and partial frame too (its lift silences are the fixed
+                // `LIFT_SILENCE` and `LIFT_SILENCE_PROVEN`, not a setting). The same physical input then behaves exactly as after a replug.
                 let now = mp_platform::now();
                 let ids: Vec<DeviceId> = self.devices.keys().copied().collect();
                 for id in ids {
@@ -620,7 +676,7 @@ mod tests {
     use crossbeam_channel::{unbounded, Receiver};
     use mp_core::{Button, DeviceKey, RawContact, RawContacts, RawReport, LIFT_SILENCE};
     use mp_engine::{GestureKind, Phase};
-    use mp_platform::mock::{MockDisplays, MockForeground};
+    use mp_platform::mock::{MockDisplays, MockForeground, MockKeyWatch};
 
     const MS: u64 = 1_000;
 
@@ -640,6 +696,7 @@ mod tests {
             agent_tx,
             Box::new(MockForeground),
             Box::new(MockDisplays),
+            Box::new(MockKeyWatch::default()),
         );
         (t, out_rx)
     }
@@ -891,6 +948,7 @@ mod tests {
             agent_tx,
             Box::new(MockForeground),
             Box::new(MockDisplays),
+            Box::new(MockKeyWatch::default()),
         );
         t.on_input(InputEvent::DeviceAdded(device(1)));
         start_drag(&mut t, 1, 1_000 * MS, 10);
@@ -1003,6 +1061,7 @@ mod tests {
                 calls: calls.clone(),
             }),
             Box::new(MockDisplays),
+            Box::new(MockKeyWatch::default()),
         );
         (t, out_rx, calls)
     }
@@ -1298,5 +1357,87 @@ mod tests {
         assert_eq!(t.continuous.owner(), None);
         assert!(t.devices[&DeviceId(1)].assembler.next_deadline().is_none());
         assert!(t.devices[&DeviceId(1)].engine.next_deadline().is_none());
+    }
+
+    /// ThreeFingerDragOnWindows issue #86: a key pressed during the release delay (Ctrl+C right
+    /// after selecting text) releases the button at once. Keys before the lift do nothing.
+    #[test]
+    fn a_key_press_ends_the_release_delay() {
+        let (mut t, rx) = thread(linear_drag());
+        let key = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        t.keys = Box::new(MockKeyWatch(key.clone()));
+        let press = || key.store(true, std::sync::atomic::Ordering::Relaxed);
+        t.on_input(InputEvent::DeviceAdded(device(1)));
+        let (now, x) = start_drag(&mut t, 1, 1_000 * MS, 10);
+        press();
+        assert!(!t.watch_keys(Micros(now)), "not watched while dragging");
+        assert_eq!(buttons(&rx), vec![true]);
+
+        t.on_input(hand(1, now, x, true));
+        assert!(t.watch_keys(Micros(now)), "watched during the delay");
+        assert!(t.watch_keys(Micros(now + 10 * MS)));
+        assert!(buttons(&rx).is_empty(), "no key yet");
+        press();
+        assert!(!t.watch_keys(Micros(now + 20 * MS)));
+        assert_eq!(buttons(&rx), vec![false]);
+        assert_eq!(t.continuous.owner(), None);
+        settle(&mut t, now);
+        assert!(buttons(&rx).is_empty(), "released once");
+    }
+
+    /// The engine thread wakes late, past the silence deadline, with the reports of that time
+    /// already queued: the fingers never left, so the drag goes on.
+    #[test]
+    fn a_late_wake_up_reads_queued_reports_before_lifting_fingers() {
+        let mut s = linear_drag();
+        s.dragging.release_delay_ms = 0;
+        let (mut t, rx) = thread(s);
+        t.on_input(InputEvent::DeviceAdded(device(1)));
+        let (mut now, mut x) = start_drag(&mut t, 1, 1_000 * MS, 10);
+        let (tx, input) = unbounded();
+        for _ in 0..20 {
+            x += 10;
+            tx.send(hand(1, now, x, false)).unwrap();
+            now += 8 * MS;
+        }
+        settle_at(&mut t, &input, Micros(now));
+        assert_eq!(buttons(&rx), vec![true], "still held");
+    }
+
+    /// The real loop looks at the keyboard during the release delay, without any input arriving.
+    #[test]
+    fn the_running_loop_ends_the_release_delay_on_a_key() {
+        let mut s = linear_drag();
+        s.dragging.release_delay_ms = 2_000;
+        let (mut t, rx) = thread(s);
+        let key = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        t.keys = Box::new(MockKeyWatch(key.clone()));
+        let (tx, input) = unbounded();
+        let (ctl_tx, ctl) = unbounded();
+        tx.send(InputEvent::DeviceAdded(device(1))).unwrap();
+        // Everything up to the lift is already in the past.
+        let t0 = mp_platform::now().0 + 1_000 * MS;
+        std::thread::sleep(Duration::from_millis(1_200));
+        let mut x = 200;
+        for i in 0..24u64 {
+            if i >= 13 {
+                x += 10;
+            }
+            tx.send(hand(1, t0 + i * 8 * MS, x, i == 23)).unwrap();
+        }
+        let worker = std::thread::spawn(move || t.run(input, ctl));
+        std::thread::sleep(Duration::from_millis(150));
+        assert_eq!(buttons(&rx), vec![true], "held during the delay");
+        key.store(true, std::sync::atomic::Ordering::Relaxed);
+        let end = std::time::Instant::now() + Duration::from_millis(1_000);
+        let mut released = buttons(&rx);
+        while released.is_empty() && std::time::Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(5));
+            released = buttons(&rx);
+        }
+        assert_eq!(released, vec![false], "released by the key");
+        ctl_tx.send(EngineCtl::Shutdown).unwrap();
+        worker.join().unwrap();
+        drop(tx);
     }
 }

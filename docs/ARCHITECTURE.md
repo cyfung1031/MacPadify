@@ -225,7 +225,7 @@ its first report, read from the device's Scan Time (100 µs units, 16-bit wrap) 
 reports it, so a burst of buffered reports keeps the device spacing; without Scan Time, host time
 is used. Scan time may lead host time by at most 50 ms. A step back of more than 50 ms is a device
 clock restart. Either way the clock is rebased on host time, and frame times never decrease. A
-contact silent for `LIFT_SILENCE` (40 ms) is lifted at its deadline, not at the time of the next
+contact silent for `LIFT_SILENCE` (40 ms, or 120 ms once the pad has proven that it reports lifts) is lifted at its deadline, not at the time of the next
 report.
 
 Timers: the engine exposes `next_deadline() -> Option<Micros>`. The engine thread waits with
@@ -490,7 +490,7 @@ Windows build measures them.
 | Install | none: no installer, no VC++ redistributable, no .NET/WinUI/WebView runtime | static CRT (`.cargo/config.toml`), manifest embedded by `embed-manifest` (no `rc.exe`) |
 | Agent memory | ≤ 10 MB private working set, flat over days | inline contact arrays; reused scratch buffers; bounded channels; size-capped logs; UI-only data lives in the settings process |
 | Settings window | ≤ 40 MB while open, 0 when closed | software renderer (no GPU driver in-process); models updated in place; process exits on close |
-| Idle CPU | 0 wakeups while no finger touches | engine blocks without a deadline; no polling; 1 ms timers only while a deadline is near |
+| Idle CPU | 0 wakeups while no finger touches | engine blocks without a deadline; no polling (the keyboard is looked at every 10 ms only during a drag's release delay); 1 ms timers only while a deadline is near or a release delay runs |
 | Latency | report in → `SendInput` out ≤ 1 ms at p99 (engine work is µs) | no allocation, no locks and no disk I/O on the hot path; trace logging compiled out of release builds; above-normal thread priority; EcoQoS opt-out |
 | Startup | agent ready ≤ 150 ms, window shown ≤ 300 ms | no runtime to load; settings read once |
 
