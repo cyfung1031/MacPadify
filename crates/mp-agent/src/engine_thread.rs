@@ -405,7 +405,7 @@ impl EngineThread {
     /// setting). The same physical input then behaves exactly as after a replug. Call it with the
     /// new settings or mode in place; what is cancelled is still released by the mapper.
     fn reconfigure(&mut self) {
-        let now = mp_platform::now();
+        let now = clock();
         for info in self.infos.clone() {
             let cfg = self.config_for(&info);
             let Some(p) = self.devices.get_mut(&info.id) else {
@@ -436,7 +436,7 @@ impl EngineThread {
         }
         if let Some(mut p) = self.devices.remove(&id) {
             let mut events = Vec::new();
-            p.engine.reset(mp_platform::now(), &mut events);
+            p.engine.reset(clock(), &mut events);
             self.dispatch(id, &events);
         }
         if self.continuous.owner() == Some(id) {
@@ -718,7 +718,7 @@ impl EngineThread {
     }
 
     fn reset_all(&mut self) {
-        let now = mp_platform::now();
+        let now = clock();
         let ids: Vec<DeviceId> = self.devices.keys().copied().collect();
         for id in ids {
             let mut events = Vec::new();
@@ -756,6 +756,12 @@ impl EngineThread {
         self.flush_notices();
     }
 }
+
+/// The time for what the agent asks of the engine. Input has the same clock.
+#[cfg(not(test))]
+use mp_platform::now as clock;
+#[cfg(test)]
+use tests::clock;
 
 /// What the gesture log calls `ev`. The settings window translates it (`mp-settings` `gesture_text`).
 /// A gesture that goes on for a while is logged when it begins, a drag also when it ends.
@@ -821,7 +827,18 @@ mod tests {
         }
     }
 
+    thread_local! {
+        /// The tests write the times of their input down, so the time of the process, which goes on
+        /// meanwhile, must not get in between. A thread the tests start has the real one.
+        static FIXED: std::cell::Cell<Option<Micros>> = const { std::cell::Cell::new(None) };
+    }
+
+    pub(super) fn clock() -> Micros {
+        FIXED.get().unwrap_or_else(mp_platform::now)
+    }
+
     fn thread(settings: Settings) -> (EngineThread, Receiver<CommandBatch>) {
+        FIXED.set(Some(Micros(0)));
         let (out_tx, out_rx) = unbounded();
         let (agent_tx, _agent_rx) = unbounded();
         let t = EngineThread::new(
