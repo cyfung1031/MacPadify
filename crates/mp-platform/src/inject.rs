@@ -315,7 +315,20 @@ impl<R: RawInject> Injector<R> {
         } else if self.held.closed.load(Ordering::SeqCst) {
             Err(crate::Error::Unsupported("input while shutting down"))
         } else {
-            self.raw.inject(&self.buf)
+            let sent = self.raw.inject(&self.buf);
+            // An emergency release that ran during the call may have come before these presses.
+            if self.held.closed.load(Ordering::SeqCst) {
+                self.buf.retain(|e| matches!(e, RawEvent::Button(_, true)));
+                for e in &mut self.buf {
+                    if let RawEvent::Button(_, down) = e {
+                        *down = false;
+                    }
+                }
+                if !self.buf.is_empty() {
+                    let _ = self.raw.inject(&self.buf);
+                }
+            }
+            sent
         };
         self.buf.clear();
         let ups = std::mem::take(&mut self.batch_up);
@@ -572,7 +585,7 @@ mod tests {
         assert!(held.holds(Physical::Left));
     }
 
-    /// MP-06: a failed emergency release forgets nothing, so the output worker still can.
+    /// MP-06: a failed emergency release forgets nothing, so the next attempt still can.
     #[test]
     fn a_failed_emergency_release_keeps_the_button_held() {
         let (mut s, fake, held) = sink();
@@ -591,6 +604,29 @@ mod tests {
             "a dying process presses nothing more"
         );
         assert!(fake.take().is_empty());
+    }
+
+    /// The emergency release runs between the sink's check and its press: the press is undone.
+    #[test]
+    fn a_press_that_overtakes_the_emergency_release_is_undone() {
+        struct Racing(Fake, &'static HeldButtons);
+        impl RawInject for Racing {
+            fn inject(&mut self, events: &[RawEvent]) -> Result<()> {
+                self.1.emergency_release(|e| self.0.insert(e));
+                self.0.insert(events)
+            }
+            fn buttons_swapped(&self) -> bool {
+                false
+            }
+            fn launch(&mut self, _: &str, _: &[String]) -> Result<()> {
+                Ok(())
+            }
+        }
+        let held: &'static HeldButtons = Box::leak(Box::default());
+        let fake = Fake::default();
+        let mut s = Injector::new(Racing(fake.clone(), held), held);
+        s.send(&[button(Button::Primary, true)]).unwrap();
+        assert_eq!(fake.take().last(), Some(&up(Physical::Left)));
     }
 
     /// MP-14: clicks of the dragged button from a second touchpad change nothing.

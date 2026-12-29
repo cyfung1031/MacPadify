@@ -45,8 +45,8 @@ visualizer work against the mock platform. `pipe.rs` (the Windows transport) is 
   "Frozen window": the reply is expected to be delivered in the modal loop).
 
 ## P4 — System integration
-Status: implemented, awaiting the manual checks below. The logon task is managed with
-`schtasks` and task XML rather than `ITaskService`.
+Status: implemented, awaiting the manual checks below. The logon task is created with
+`schtasks` and task XML, and read through `ITaskService`.
 - `system_touchpad.rs` (SPI + registry), originals restore, autostart (self-healing path),
   elevation task, `--apply-elevation`.
 - Manual: Windows gestures switch off/on with MacPadify enabled/disabled; works with an

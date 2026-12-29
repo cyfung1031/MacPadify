@@ -89,6 +89,11 @@ impl<L> DeviceTable<L> {
         }
     }
 
+    /// Whether a device that may be a touchpad still cannot be read.
+    pub fn any_unreadable(&self) -> bool {
+        self.0.values().any(|e| matches!(e, Entry::Retry { .. }))
+    }
+
     /// The touchpad behind `handle`, if it is one.
     pub fn get_mut(&mut self, handle: isize) -> Option<&mut L> {
         match self.0.get_mut(&handle) {
@@ -153,6 +158,11 @@ mod tests {
         for i in 0..1_000 {
             t.see(8, Micros(i * 1_000 * MS), false, || panic!("confirmed"));
         }
+        assert!(!t.any_unreadable());
+        t.see(9, Micros(0), false, || Probe::Failed("caps"));
+        assert!(t.any_unreadable());
+        t.remove(9);
+        assert!(!t.any_unreadable(), "unplugged");
         assert_eq!(t.remove(7), Some(()));
         assert_eq!(t.remove(8), None);
     }

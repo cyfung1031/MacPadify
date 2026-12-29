@@ -157,7 +157,7 @@ The engine recognizes a tap or custom swipe exactly when the plan takes it
   `macpadify --uninstall` removes MacPadify's own entries; when it leaves another one it says so and exits 1.
   The task is started (`schtasks /Run`) only while it starts this executable.
 - Exactly one entry may exist, and every change is read back (`crate::startup`). The task is queried
-  with `schtasks /Query /XML /HRESULT`: only the "not found" codes mean that there is none. An error or
+  through `ITaskService` (`schtasks` prints XML in the console code page, which breaks other paths): only the "not found" codes mean that there is none. An error or
   an unreadable definition is reported as incomplete, retried, and makes `--uninstall` exit 1.
 - Toggling elevation requires one UAC prompt: `ShellExecuteExW(lpVerb="runas")` of
   `macpadify.exe --apply-elevation=on|off` (replaces the reference's separate
@@ -180,7 +180,7 @@ The engine recognizes a tap or custom swipe exactly when the plan takes it
 - With **Launch at login** off there is no task: the mode holds for the agent started by the switch. An
   agent that is started later without the rights says so under the setting.
 - Status: the task is created from task XML with `schtasks.exe /Create /XML` (and started with
-  `schtasks /Run`) rather than `ITaskService`; `--apply-elevation` asks the running agent to
+  `schtasks /Run`) and read through `ITaskService`; `--apply-elevation` asks the running agent to
   quit, switches the mode and starts the agent again (through the task when on, through
   `explorer.exe` when off, so it runs unelevated). **VERIFY** on hardware, including a standard
   user who elevates with an administrator's credentials (the task would then name the

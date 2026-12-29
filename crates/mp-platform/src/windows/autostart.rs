@@ -2,15 +2,24 @@
 //! User: HKCU\Software\Microsoft\Windows\CurrentVersion\Run "MacPadify" =
 //! `"<exe>" --background`.
 //! Elevated: Task Scheduler task `\MacPadify\Logon` (RunLevel Highest, LogonTrigger for this
-//! user, InteractiveToken, no execution limit, runs on battery), managed with `schtasks.exe`
-//! and a task XML (creating or deleting it needs elevation). **VERIFY** on hardware; the
-//! `ITaskService` COM route of the reference can replace `schtasks` later.
+//! user, InteractiveToken, no execution limit, runs on battery), created from a task
+//! XML and deleted with `schtasks.exe` (both need elevation), and read through `ITaskService`:
+//! `schtasks` prints XML in the console code page, which loses other characters. **VERIFY** on
+//! hardware.
 //!
 //! Which entries to keep is decided, and verified, by the portable `crate::startup`.
 
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+use windows::core::{BSTR, HRESULT};
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
+};
+use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
+use windows::Win32::System::TaskScheduler::{ITaskService, TaskScheduler};
+use windows::Win32::System::Variant::VARIANT;
 
 use super::registry;
 use super::token::{account_sid, user_sid};
@@ -158,67 +167,79 @@ fn task_entry(
     }
 }
 
-/// `schtasks` output: UTF-16LE when it starts with a BOM or has NULs, else UTF-8 (lossy).
-fn decode(bytes: &[u8]) -> String {
-    let utf16 = bytes.starts_with(&[0xFF, 0xFE])
-        || (bytes.len() > 2 && bytes.iter().skip(1).step_by(2).take(64).all(|&b| b == 0));
-    if utf16 {
-        let units: Vec<u16> = bytes
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|&c| u16::from_le_bytes(c))
-            .collect();
-        String::from_utf16_lossy(&units)
-            .trim_start_matches('\u{feff}')
-            .to_owned()
-    } else {
-        String::from_utf8_lossy(bytes).into_owned()
+/// The Windows `System32` folder. Windows programs are started by full path: a bare name is looked
+/// up in this program's own folder first, so a file planted there would run with administrator
+/// rights.
+fn system_dir() -> PathBuf {
+    let mut buf = [0u16; 260];
+    // SAFETY: the buffer's length is passed with it.
+    let len = unsafe { GetSystemDirectoryW(Some(&mut buf)) } as usize;
+    match buf.get(..len) {
+        Some(dir) if len > 0 => String::from_utf16_lossy(dir).into(),
+        _ => r"C:\Windows\System32".into(),
     }
 }
 
-fn schtasks(args: &[&str]) -> Result<std::process::Output> {
-    Command::new("schtasks.exe")
+fn schtasks_ok(args: &[&str]) -> Result<()> {
+    let out = Command::new(system_dir().join("schtasks.exe"))
         .args(args)
         .creation_flags(CREATE_NO_WINDOW)
         .output()
         .map_err(|e| Error::Os {
             api: "schtasks",
             detail: e.to_string(),
-        })
-}
-
-fn schtasks_ok(args: &[&str]) -> Result<()> {
-    let out = schtasks(args)?;
+        })?;
     if out.status.success() {
         Ok(())
     } else {
         Err(Error::Os {
             api: "schtasks",
-            detail: decode(&out.stderr).trim().to_owned(),
+            detail: String::from_utf8_lossy(&out.stderr).trim().to_owned(),
         })
     }
 }
 
-/// `HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND)` and `(ERROR_PATH_NOT_FOUND)`: the exit codes of
-/// `schtasks /Query /HRESULT` when the task, or its folder, does not exist.
-const NOT_FOUND: [i32; 2] = [0x8007_0002_u32 as i32, 0x8007_0003_u32 as i32];
+/// `HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND)` and `(ERROR_PATH_NOT_FOUND)`: the task, or its
+/// folder, does not exist.
+const NOT_FOUND: [HRESULT; 2] = [
+    HRESULT(0x8007_0002_u32 as i32),
+    HRESULT(0x8007_0003_u32 as i32),
+];
 
-/// What a finished `schtasks /Query /XML /HRESULT` says about the task. The text of the errors
-/// is localized, so only the exit code tells "no such task" from "not allowed to look".
-fn task_state(
-    code: Option<i32>,
-    stdout: &str,
-    stderr: &str,
-    parse: impl Fn(&str) -> Entry,
-) -> Entry {
-    match code {
-        Some(0) => parse(stdout),
-        Some(c) if NOT_FOUND.contains(&c) => Entry::Absent,
-        _ => Entry::Unknown(format!(
-            "the logon task cannot be queried: {}",
-            stderr.trim()
-        )),
+/// The XML definition of the logon task.
+fn query_task() -> windows::core::Result<String> {
+    /// Balances a successful `CoInitializeEx` on this thread.
+    struct Com;
+    impl Drop for Com {
+        fn drop(&mut self) {
+            // SAFETY: made only after CoInitializeEx succeeded on this thread.
+            unsafe { CoUninitialize() };
+        }
+    }
+    // SAFETY: balanced by `Com`, which is dropped after every interface below. A thread that
+    // already uses another apartment model reports an error here, and COM works on it all the same.
+    let _com = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
+        .is_ok()
+        .then_some(Com);
+    let local = VARIANT::default();
+    // SAFETY: COM is initialized; empty variants mean this computer and the current user.
+    unsafe {
+        let service: ITaskService = CoCreateInstance(&TaskScheduler, None, CLSCTX_INPROC_SERVER)?;
+        service.Connect(&local, &local, &local, &local)?;
+        let task = service
+            .GetFolder(&BSTR::from("\\"))?
+            .GetTask(&BSTR::from(TASK_NAME))?;
+        Ok(task.Xml()?.to_string())
+    }
+}
+
+/// What the answer of [`query_task`] says about the task. Only the "not found" codes mean that
+/// there is none: "not allowed to look" is something else.
+fn task_state(answer: windows::core::Result<String>, parse: impl Fn(&str) -> Entry) -> Entry {
+    match answer {
+        Ok(xml) => parse(&xml),
+        Err(e) if NOT_FOUND.contains(&e.code()) => Entry::Absent,
+        Err(e) => Entry::Unknown(format!("the logon task cannot be queried: {e}")),
     }
 }
 
@@ -283,7 +304,7 @@ pub fn launch_agent(elevated: bool) -> Result<()> {
             }
         }
     } else {
-        spawn(Command::new("explorer.exe").arg(&exe))
+        spawn(Command::new(system_dir().with_file_name("explorer.exe")).arg(&exe))
     }
 }
 
@@ -310,15 +331,9 @@ struct Entries {
 
 impl StartupEntries for Entries {
     fn task(&self) -> Entry {
-        match schtasks(&["/Query", "/TN", TASK_NAME, "/XML", "/HRESULT"]) {
-            Ok(out) => task_state(
-                out.status.code(),
-                &decode(&out.stdout),
-                &decode(&out.stderr),
-                |xml| task_entry(xml, &self.exe, user_sid(), account_sid),
-            ),
-            Err(e) => Entry::Unknown(e.to_string()),
-        }
+        task_state(query_task(), |xml| {
+            task_entry(xml, &self.exe, user_sid(), account_sid)
+        })
     }
 
     fn create_task(&mut self) -> Result<()> {
@@ -409,14 +424,13 @@ mod tests {
     #[test]
     fn only_the_not_found_codes_mean_there_is_no_task() {
         let parse = |_: &str| Entry::Current;
-        assert_eq!(task_state(Some(0), "", "", parse), Entry::Current);
+        let failed = |code| Err(windows::core::Error::from_hresult(code));
+        assert_eq!(task_state(Ok(String::new()), parse), Entry::Current);
         for code in NOT_FOUND {
-            assert_eq!(task_state(Some(code), "", "", parse), Entry::Absent);
+            assert_eq!(task_state(failed(code), parse), Entry::Absent);
         }
-        for code in [Some(0x8007_0005_u32 as i32), Some(1), None] {
-            let state = task_state(code, "", "denied", parse);
-            assert!(matches!(state, Entry::Unknown(_)), "{code:?}");
-        }
+        let denied = task_state(failed(HRESULT(0x8007_0005_u32 as i32)), parse);
+        assert!(matches!(denied, Entry::Unknown(_)), "{denied:?}");
     }
 
     const ME: &str = "S-1-5-21-1";
@@ -498,15 +512,24 @@ mod tests {
         assert!(account_sid(r"no such\account").is_err());
     }
 
+    /// The definition is read as UTF-16, so a path outside the console code page survives.
+    /// Creating the task needs elevation, which the Windows CI runner has; skipped without it, and
+    /// never touches a task that is there already.
     #[test]
-    fn schtasks_output_decodes_from_utf16_or_utf8() {
-        let text = "<Command>C:\\a.exe</Command>";
-        let utf16: Vec<u8> = std::iter::once(0xFEFFu16)
-            .chain(text.encode_utf16())
-            .flat_map(u16::to_le_bytes)
-            .collect();
-        assert_eq!(decode(&utf16), text);
-        assert_eq!(decode(text.as_bytes()), text);
+    fn a_task_with_a_non_ascii_path_reads_back_as_current() {
+        let exe = Path::new(r"C:\Usérs\觸控板\macpadify.exe");
+        let entries = Entries {
+            exe: exe.to_owned(),
+        };
+        if !crate::windows::token::is_elevated() || entries.task() != Entry::Absent {
+            eprintln!("skipped: not elevated, or a logon task exists");
+            return;
+        }
+        create_task(exe).unwrap();
+        let found = entries.task();
+        schtasks_ok(&["/Delete", "/TN", TASK_NAME, "/F"]).unwrap();
+        assert_eq!(found, Entry::Current);
+        assert_eq!(entries.task(), Entry::Absent);
     }
 
     #[test]

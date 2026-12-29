@@ -458,9 +458,10 @@ impl App {
                     self.apply_and_report();
                 }
             }
-            AgentMsg::DeviceUnavailable => {
-                if self.devices.is_empty() {
-                    self.status.touchpad_unavailable = true;
+            AgentMsg::DeviceUnavailable(now) => {
+                let now = now && self.devices.is_empty();
+                if self.status.touchpad_unavailable != now {
+                    self.status.touchpad_unavailable = now;
                     self.broadcast_status();
                 }
             }
@@ -2016,8 +2017,11 @@ mod tests {
         let mut app = test_app(&paths, Box::new(mock), FlakyHotkeys::default());
         app.pad_seen = false;
         app.apply_side_effects();
-        app.on_msg(AgentMsg::DeviceUnavailable);
+        app.on_msg(AgentMsg::DeviceUnavailable(true));
         assert!(app.status.touchpad_unavailable);
+        app.on_msg(AgentMsg::DeviceUnavailable(false));
+        assert!(!app.status.touchpad_unavailable, "it was no touchpad");
+        app.on_msg(AgentMsg::DeviceUnavailable(true));
         let slide = || {
             let s = state.lock().unwrap();
             s.values.get(&K::ThreeFingerSlideEnabled).copied()
@@ -2302,7 +2306,7 @@ mod tests {
                     button: false,
                 })
             };
-            while inbox_tx.try_send(AgentMsg::DeviceUnavailable).is_ok() {}
+            while inbox_tx.try_send(AgentMsg::DeviceUnavailable(true)).is_ok() {}
             for t in 0..6 {
                 input.send(report(1 + t % 2, t)).unwrap();
             }

@@ -38,15 +38,15 @@ const NOTICE_RETRY: Micros = Micros(50_000);
 struct Notices {
     /// The list of touchpads changed (`EngineThread::infos` holds it).
     devices: bool,
-    /// A touchpad cannot be read.
-    unavailable: bool,
+    /// Whether a possible touchpad cannot be read, when that changed.
+    unavailable: Option<bool>,
     /// The engine panicked, with this message.
     panicked: Option<String>,
 }
 
 impl Notices {
     fn any(&self) -> bool {
-        self.devices || self.unavailable || self.panicked.is_some()
+        self.devices || self.unavailable.is_some() || self.panicked.is_some()
     }
 }
 
@@ -333,8 +333,8 @@ impl EngineThread {
                 self.notices.devices = true;
                 self.flush_notices();
             }
-            InputEvent::DeviceUnavailable(_) => {
-                self.notices.unavailable = true;
+            InputEvent::DeviceUnavailable(now) => {
+                self.notices.unavailable = Some(now);
                 self.flush_notices();
             }
             InputEvent::Report(report) => {
@@ -566,8 +566,10 @@ impl EngineThread {
                 }
             } else if n.devices {
                 n.devices = !told(AgentMsg::Devices(self.infos.clone()));
-            } else {
-                n.unavailable = !told(AgentMsg::DeviceUnavailable);
+            } else if let Some(now) = n.unavailable {
+                if told(AgentMsg::DeviceUnavailable(now)) {
+                    n.unavailable = None;
+                }
             }
         }
     }

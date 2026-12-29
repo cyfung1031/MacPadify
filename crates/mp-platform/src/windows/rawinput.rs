@@ -431,6 +431,8 @@ struct Reader {
     /// `GetRawInputData` buffer, reused (u64 for RAWINPUT alignment).
     buf: Vec<u64>,
     usages: [u16; MAX_USAGES],
+    /// The last `DeviceUnavailable` sent.
+    unavailable: bool,
 }
 
 impl Reader {
@@ -442,6 +444,20 @@ impl Reader {
     /// Learns about `handle` if it is new or a failed query is due again; `announced` when
     /// Windows just reported its arrival. `false` once the engine side is gone.
     fn add_device(&mut self, handle: isize, announced: bool) -> bool {
+        self.look_at(handle, announced) && self.report_unavailable()
+    }
+
+    /// Tells the engine when "a possible touchpad cannot be read" starts or stops being true.
+    fn report_unavailable(&mut self) -> bool {
+        let now = self.devices.any_unreadable();
+        if now == self.unavailable {
+            return true;
+        }
+        self.unavailable = now;
+        self.send(InputEvent::DeviceUnavailable(now))
+    }
+
+    fn look_at(&mut self, handle: isize, announced: bool) -> bool {
         let query = || HidLayout::query(handle);
         match self.devices.see(handle, crate::now(), announced, query) {
             Seen::Known => true,
@@ -454,19 +470,18 @@ impl Reader {
             }
             Seen::Unavailable(why) => {
                 log::warn!("a possible touchpad cannot be read yet, trying again: {why}");
-                self.send(InputEvent::DeviceUnavailable(why))
+                true
             }
         }
     }
 
     fn remove_device(&mut self, handle: isize) -> bool {
-        match self.devices.remove(handle) {
-            Some(d) => {
-                log::info!("touchpad removed: {}", d.info.display_name);
-                self.send(InputEvent::DeviceRemoved(d.info.id))
-            }
-            None => true,
-        }
+        let gone = self.devices.remove(handle);
+        let alive = gone.is_none_or(|d| {
+            log::info!("touchpad removed: {}", d.info.display_name);
+            self.send(InputEvent::DeviceRemoved(d.info.id))
+        });
+        alive && self.report_unavailable()
     }
 
     /// The HID devices present now.
@@ -600,6 +615,7 @@ impl InputSource for RawInputSource {
                 devices: DeviceTable::default(),
                 buf: Vec::with_capacity(64),
                 usages: [0; MAX_USAGES],
+                unavailable: false,
             };
             if reader.enumerate() {
                 pump(|msg| match msg.message {

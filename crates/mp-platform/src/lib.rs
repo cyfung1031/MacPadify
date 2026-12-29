@@ -135,9 +135,9 @@ pub enum InputEvent {
     DeviceAdded(DeviceInfo),
     /// A touchpad went away.
     DeviceRemoved(DeviceId),
-    /// A device that may be a touchpad could not be read. It is tried again; when that works, a
-    /// `DeviceAdded` follows.
-    DeviceUnavailable(&'static str),
+    /// Whether a connected device that may be a touchpad cannot be read. It is tried again; when
+    /// it turns out to be a touchpad, a `DeviceAdded` comes first.
+    DeviceUnavailable(bool),
 }
 
 /// Stops the source when dropped.
@@ -227,7 +227,7 @@ pub trait SystemTouchpad: Send {
     /// The current value of each key, all read from one snapshot, and where each value lives.
     fn read(&self, keys: &[SystemTouchpadKey]) -> Result<BTreeMap<SystemTouchpadKey, Reading>>;
     /// Writes every key of `plan` to `backend`, and nowhere else. Fails, with nothing written
-    /// there, when `backend` is unavailable or a value is outside its documented range. Returns
+    /// there, when `backend` is unavailable, or a live value is outside its documented range. Returns
     /// keys that need sign-out to take effect.
     fn apply(
         &mut self,
