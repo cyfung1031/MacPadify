@@ -1,4 +1,5 @@
 // Settings window (`macpadify --settings`) — UI_DESIGN.md §2.
+import { Note } from "components/symbols.slint";
 import { Bridge, BindingRow, LiveContact, LogRow, PreviewSpec } from "bridge.slint";
 import { Button, ComboBox, Palette, Switch, TabWidget, VerticalBox, HorizontalBox, CheckBox } from "std-widgets.slint";
 import { GesturePreview, TouchpadLive } from "components/preview.slint";
@@ -45,13 +46,12 @@ component Header inherits HorizontalBox {
 component Banner inherits Rectangle {
     background: #c7770022;
     HorizontalBox {
-        Text {
-            text: "ⓘ " + Bridge.banner;
-            accessible-label: Bridge.banner;
-            accessible-live-region: assertive;
+        Note {
+            text: Bridge.banner;
+            colour: Palette.foreground;
+            font-size: 13px;
+            urgent: true;
             horizontal-stretch: 1;
-            vertical-alignment: center;
-            wrap: word-wrap;
         }
         if Bridge.held: Button {
             text: @tr("Try again");

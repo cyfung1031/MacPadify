@@ -39,6 +39,22 @@ function Set-Language([string]$Tag) {
     "version = 1`n[general]`nlanguage = `"$Tag`"`n" | Set-Content -NoNewline (Join-Path $data 'settings.toml')
 }
 
+# Process.MainWindowHandle does not do: the toolkit has an untitled helper window that is found first.
+Add-Type -Namespace Native -Name Window -MemberDefinition @'
+[DllImport("user32.dll", CharSet = CharSet.Unicode)]
+public static extern IntPtr FindWindowW(string cls, string title);
+[DllImport("user32.dll")]
+public static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+[DllImport("user32.dll")]
+public static extern bool PostMessageW(IntPtr window, uint message, IntPtr w, IntPtr l);
+'@
+function Find-Window($Process) {
+    $handle = [Native.Window]::FindWindowW([NullString]::Value, 'MacPadify')
+    $owner = 0
+    $null = [Native.Window]::GetWindowThreadProcessId($handle, [ref]$owner)
+    if ($owner -eq $Process.Id) { $handle } else { [IntPtr]::Zero }
+}
+
 Add-Type -AssemblyName System.Drawing, System.Windows.Forms
 function Save-Screen([string]$Name) {
     $b = [Windows.Forms.SystemInformation]::VirtualScreen
@@ -73,18 +89,19 @@ try {
         Start-Sleep 2
         Assert-Running $agent 'the mock agent'
         $window = Start-App '--settings'
-        for ($i = 0; $i -lt 40 -and $window.MainWindowHandle -eq 0; $i++) {
+        $handle = [IntPtr]::Zero
+        for ($i = 0; $i -lt 40 -and $handle -eq [IntPtr]::Zero; $i++) {
             Start-Sleep -Milliseconds 500
             Assert-Running $window "the settings window ($tag)"
-            $window.Refresh()
+            $handle = Find-Window $window
         }
-        if ($window.MainWindowTitle -ne 'MacPadify') { throw "the window did not open ($tag): '$($window.MainWindowTitle)'" }
+        if ($handle -eq [IntPtr]::Zero) { throw "the window did not open ($tag)" }
         Start-Sleep 3
         Assert-Running $window "the settings window ($tag)"
         Save-Screen "settings-$tag"
         $m = Measure-App $window
         Write-Host "Settings window ($tag): $($m.MB) MB, $($m.Handles) handles"
-        $null = $window.CloseMainWindow()
+        $null = [Native.Window]::PostMessageW($handle, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) # WM_CLOSE
         if (-not $window.WaitForExit(15000)) { throw "the window did not close ($tag)" }
         if ($window.ExitCode -ne 0) { throw "the window ended with exit code $($window.ExitCode) ($tag)" }
         Assert-Running $agent 'the mock agent, after its window closed,'
@@ -119,7 +136,7 @@ try {
     $started | Where-Object { -not $_.HasExited } | Stop-Process -ErrorAction SilentlyContinue
     Get-ChildItem $dir -Recurse -Include *.log, *.log.* -File | ForEach-Object {
         Write-Host "::group::$($_.FullName)"
-        Get-Content $_ -Tail 200
+        Get-Content $_ | Where-Object { $_ -notlike '*[[]mock output]*' } | Select-Object -Last 200
         Write-Host '::endgroup::'
     }
 }

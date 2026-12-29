@@ -1,4 +1,5 @@
 // Editor for a custom action: a shortcut, a mouse click or a program — UI_DESIGN.md §4.
+import { Note } from "symbols.slint";
 import { Bridge } from "../bridge.slint";
 import { Button, CheckBox, ComboBox, LineEdit, Palette, VerticalBox } from "std-widgets.slint";
 import { ShortcutField } from "../panes/common.slint";
@@ -62,12 +63,11 @@ export component ActionEditor inherits Rectangle {
                 text <=> Bridge.editor-args;
             }
         }
-        if Bridge.editor-error != "": Text {
-            text: "ⓘ " + Bridge.editor-error;
-            accessible-label: Bridge.editor-error;
-            accessible-live-region: assertive;
-            color: #c77700;
-            wrap: word-wrap;
+        if Bridge.editor-error != "": Note {
+            text: Bridge.editor-error;
+            colour: #c77700;
+            font-size: 13px;
+            urgent: true;
         }
         HorizontalLayout {
             alignment: end;
