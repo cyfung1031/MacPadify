@@ -57,6 +57,11 @@ fn string(rest: &str) -> String {
     }
 }
 
+/// A source file. Git may check it out with Windows line endings.
+fn source(path: PathBuf) -> String {
+    fs::read_to_string(path).unwrap().replace("\r\n", "\n")
+}
+
 fn crates() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
 }
@@ -66,14 +71,14 @@ fn used() -> BTreeSet<String> {
     let mut markup = Vec::new();
     files(&crates().join("mp-settings/ui"), "slint", &mut markup);
     for path in markup {
-        literals(&fs::read_to_string(path).unwrap(), "@tr(", &mut texts);
+        literals(&source(path), "@tr(", &mut texts);
     }
     let mut rust = Vec::new();
     for name in ["mp-settings", "mp-agent", "mp-platform"] {
         files(&crates().join(name).join("src"), "rs", &mut rust);
     }
     for path in rust {
-        let text = fs::read_to_string(path).unwrap();
+        let text = source(path);
         let code = text.split("#[cfg(test)]\nmod tests").next().unwrap();
         literals(code, "t(", &mut texts);
         literals(code, "tf(", &mut texts);
