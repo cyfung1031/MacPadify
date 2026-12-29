@@ -332,6 +332,9 @@ impl Autostart for MemoryAutostart {
     fn mode(&self) -> Result<AutostartMode> {
         Ok(self.0)
     }
+    fn owns_task(&self, _: &startup::Ownership) -> Result<bool> {
+        Ok(self.0 == AutostartMode::Elevated)
+    }
     fn set_mode(&mut self, mode: AutostartMode, _: &startup::Ownership) -> Result<()> {
         self.0 = mode;
         Ok(())

@@ -76,8 +76,9 @@ pub fn helper_failure(code: u32) -> Option<String> {
 /// the data of the user at the desktop, `session`. "Run as administrator" with another account does
 /// not: the agent, the registry and the entry at sign-in are that account's, while a portable data
 /// folder is shared, so the saved Windows originals would go to the wrong account and be deleted.
-/// Only a known difference is refused; the way back to the original settings must not depend on a
-/// lookup. The error is for the user.
+/// Only a known difference is refused here; the way back to the original settings must not depend on a
+/// lookup. When it fails, `system::check_owner` still protects originals that may be another
+/// account's. The error is for the user.
 pub fn check_session_user(
     own: mp_platform::Result<UserSid>,
     session: mp_platform::Result<UserSid>,

@@ -856,12 +856,12 @@ impl App {
         } else if !enabled
             && !self.status.elevated
             && matches!(
-                self.autostart.mode(),
-                Ok(AutostartMode::Off | AutostartMode::User)
+                self.registration.owns_task(self.autostart.as_ref()),
+                Ok(false)
             )
         {
-            // The mode was never in effect: no elevated agent and no logon task. Only the setting is
-            // left to change. A helper could be refused (`elevate::check_user`), for ever.
+            // The mode is not in effect: no elevated agent, and no logon task, also none from before
+            // MacPadify was moved. Only the setting is left to change. A helper could be refused (`elevate::check_user`), for ever.
             let mut s = (*self.settings).clone();
             s.general.work_with_admin_apps = false;
             self.settings = Arc::new(s);
@@ -2188,6 +2188,9 @@ mod tests {
             fn mode(&self) -> mp_platform::Result<AutostartMode> {
                 Ok(AutostartMode::Elevated)
             }
+            fn owns_task(&self, _: &Ownership) -> mp_platform::Result<bool> {
+                Ok(false)
+            }
             fn set_mode(&mut self, _: AutostartMode, _: &Ownership) -> mp_platform::Result<()> {
                 if self.0 == 0 {
                     return Ok(());
@@ -2573,6 +2576,9 @@ mod tests {
             fn mode(&self) -> mp_platform::Result<AutostartMode> {
                 Ok(AutostartMode::Off)
             }
+            fn owns_task(&self, _: &Ownership) -> mp_platform::Result<bool> {
+                Ok(false)
+            }
             fn set_mode(&mut self, m: AutostartMode, _: &Ownership) -> mp_platform::Result<()> {
                 self.0.lock().unwrap().push(m);
                 Ok(())
@@ -2635,6 +2641,8 @@ mod tests {
     struct Entries {
         run: Entry,
         task: Entry,
+        /// Deleting the task needs rights this agent lacks.
+        deny_delete: bool,
         asked: u32,
     }
 
@@ -2647,6 +2655,9 @@ mod tests {
             Ok(())
         }
         fn delete_task(&mut self) -> mp_platform::Result<()> {
+            if self.deny_delete {
+                return Err(mp_platform::Error::Unsupported("access denied"));
+            }
             self.task = Entry::Absent;
             Ok(())
         }
@@ -2666,6 +2677,9 @@ mod tests {
     impl Autostart for TwoEntries {
         fn mode(&self) -> mp_platform::Result<AutostartMode> {
             startup::mode(&*self.0.lock().unwrap())
+        }
+        fn owns_task(&self, o: &Ownership) -> mp_platform::Result<bool> {
+            startup::owns_task(&*self.0.lock().unwrap(), o)
         }
         fn set_mode(&mut self, mode: AutostartMode, o: &Ownership) -> mp_platform::Result<()> {
             let mut e = self.0.lock().unwrap();
@@ -2687,6 +2701,7 @@ mod tests {
         let entries = TwoEntries(Arc::new(Mutex::new(Entries {
             run: other_entry(run),
             task: other_entry(task),
+            deny_delete: false,
             asked: 0,
         })));
         app.autostart = Box::new(entries.clone());
@@ -2694,6 +2709,43 @@ mod tests {
         hello(&mut app, 1, true);
         app.apply_side_effects();
         (app, entries)
+    }
+
+    /// The logon task of a moved installation still starts the old copy with administrator rights, and
+    /// only the helper can remove it. A task of someone else is no reason for a prompt.
+    #[test]
+    fn a_logon_task_from_before_a_move_needs_the_helper_to_turn_off() {
+        for (registered, prompts) in [("old.exe", 1), ("another.exe", 0)] {
+            let mut app = ui_test_app("admin-off-moved");
+            let record = app.store.path().with_file_name("autostart.toml");
+            std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+            let text = format!("version = 1\nexecutables = [\"{registered}\"]\n");
+            std::fs::write(&record, text).unwrap();
+            let entries = TwoEntries(Arc::new(Mutex::new(Entries {
+                run: Entry::Absent,
+                task: other_entry("old.exe"),
+                deny_delete: true,
+                asked: 0,
+            })));
+            app.autostart = Box::new(entries.clone());
+            let fake = FakeElevation::default();
+            app.elevation = Box::new(fake.clone());
+            let mut s = Settings::default();
+            s.general.work_with_admin_apps = true;
+            app.settings = Arc::new(s);
+            app.apply_side_effects();
+            assert_eq!(app.autostart.mode().unwrap(), AutostartMode::User);
+            let _rx = connect(&mut app, 1);
+            hello(&mut app, 1, true);
+            app.on_msg(AgentMsg::Ui {
+                client: 1,
+                msg: UiToAgent::SetWorkWithAdminApps { enabled: false },
+            });
+            assert_eq!(fake.calls.lock().unwrap().len(), prompts, "{registered}");
+            assert_eq!(app.settings.general.work_with_admin_apps, prompts == 1);
+            assert_eq!(entries.0.lock().unwrap().task, other_entry("old.exe"));
+            let _ = std::fs::remove_file(&record);
+        }
     }
 
     fn claim(app: &mut App, id: u64) {

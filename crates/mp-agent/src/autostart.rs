@@ -73,6 +73,14 @@ impl Registration {
         Ok(())
     }
 
+    /// Whether a logon task of this installation is there, also one from before it was moved.
+    pub fn owns_task(&self, autostart: &dyn Autostart) -> mp_platform::Result<bool> {
+        autostart.owns_task(&Ownership {
+            previous: self.load(),
+            approved: None,
+        })
+    }
+
     /// A record that cannot be read proves nothing: entries of other executables then stay until
     /// the user decides.
     fn load(&self) -> Vec<String> {
@@ -127,6 +135,9 @@ mod tests {
     impl Autostart for Fake {
         fn mode(&self) -> mp_platform::Result<AutostartMode> {
             Ok(AutostartMode::Off)
+        }
+        fn owns_task(&self, _: &Ownership) -> mp_platform::Result<bool> {
+            Ok(false)
         }
         fn set_mode(&mut self, _: AutostartMode, o: &Ownership) -> mp_platform::Result<()> {
             self.asked.push(o.clone());

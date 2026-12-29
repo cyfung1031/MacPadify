@@ -106,6 +106,12 @@ started and after some use.
 - [ ] As a standard user, start PowerShell with **Run as administrator** and an administrator's password, and
       run `macpadify.exe --restore-windows` there: a message says that nothing was changed. From a normal
       PowerShell it works.
+- [ ] With a `MacPadifyData` folder that two accounts can write: start MacPadify in the first, switch users
+      without quitting it, and start it in the second. Its window says that the saved originals belong to
+      another account, and `windows-originals.toml` stays as it was.
+- [ ] With **Work with administrator apps** on, quit MacPadify, move its folder, start it there without
+      administrator rights and turn the switch off: there is a prompt, and afterwards Task Scheduler has no
+      `\MacPadify\Logon`.
 - [ ] With two touchpads: click with the second one during a drag on the first; the drag holds. Again, but
       switch the primary mouse button in Windows' settings during the drag: after the drag no button is stuck.
 - [ ] Move the MacPadify folder and start it there: **Launch at login** still works, from the new place.

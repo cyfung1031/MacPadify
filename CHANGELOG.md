@@ -90,7 +90,8 @@ Windows input, output, the settings window and system integration are not implem
   message is closed, and the log says why. A saved "on" that is not in effect can be turned off without a
   prompt.
 - `--restore-windows` and `--uninstall` started with another account's credentials are refused, instead of
-  working on that account's settings.
+  working on that account's settings. The saved Windows originals name the account they belong to, and no
+  other account uses or deletes them, also in a shared portable data folder.
 - Engine semantics (#12):
   - a thumb is latched when three fingers land above it, and promoted only on joint motion;
   - resting thumbs are not counted as fingers;

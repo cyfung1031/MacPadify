@@ -368,6 +368,13 @@ impl Autostart for WindowsAutostart {
         })
     }
 
+    fn owns_task(&self, ownership: &Ownership) -> Result<bool> {
+        let entries = Entries {
+            exe: current_exe()?,
+        };
+        startup::owns_task(&entries, ownership)
+    }
+
     fn set_mode(&mut self, mode: AutostartMode, ownership: &Ownership) -> Result<()> {
         startup::set_mode(
             &mut Entries {

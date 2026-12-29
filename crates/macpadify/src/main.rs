@@ -63,12 +63,13 @@ fn main() {
         }
     };
 
+    let paths = Paths::resolve();
     // Before the log is opened: for another user even that would be in the wrong data folder.
     let refused = match &run.mode {
         Mode::ApplyElevation { user, .. } => mp_agent::check_elevation_user(user)
             .err()
             .map(|message| (message, mp_agent::EXIT_ELEVATION_REFUSED)),
-        Mode::RestoreWindows | Mode::Uninstall => mp_agent::check_maintenance_user()
+        Mode::RestoreWindows | Mode::Uninstall => mp_agent::check_maintenance_user(paths.as_ref())
             .err()
             .map(|message| (message, 1)),
         Mode::Agent | Mode::Settings => None,
@@ -78,7 +79,6 @@ fn main() {
         std::process::exit(code);
     }
 
-    let paths = Paths::resolve();
     let log_name = if run.mode == Mode::Settings {
         "settings"
     } else {

@@ -12,19 +12,24 @@
 //! restored there and nowhere else, even when the live settings come or go in between: a value
 //! created in the registry is deleted from the registry. While that place is unavailable the
 //! original stays recorded and the operation fails, to be retried.
+//!
+//! The file names the Windows account whose settings it holds, because accounts can share a portable
+//! data folder. For any other account it is neither used nor changed.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use mp_config::{atomic_write, Paths, SystemPlan, SystemTouchpadKey};
+use mp_platform::sid::UserSid;
 use mp_platform::{Error, SystemTouchpad, TouchpadBackend};
 use serde::{Deserialize, Serialize};
 
 /// Format version written by this build. Older files still load:
 /// - version 1 has no `version` key: a bare table of `key = value`, keys that had a value only;
-/// - version 2 added `absent`, but not where each value was read.
-const FORMAT_VERSION: u32 = 3;
+/// - version 2 added `absent`, but not where each value was read;
+/// - version 3 added that, but not whose settings they are.
+const FORMAT_VERSION: u32 = 4;
 /// Where a damaged originals file is moved. While it exists, MacPadify stays fail-closed.
 const QUARANTINE_FILE: &str = "windows-originals.corrupt.toml";
 
@@ -38,11 +43,16 @@ struct FileV2 {
     values: BTreeMap<SystemTouchpadKey, u32>,
 }
 
-/// Format version 3 on disk. Every field is always written, so a missing one means damage.
+/// Format versions 3 and 4 on disk. Every field but `owner` is always written, so a missing one
+/// means damage.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct FileV3 {
+struct FileV4 {
     version: u32,
+    /// The SID of the account whose settings these are. Not in version 3, and left out when it is
+    /// not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    owner: Option<String>,
     /// Keys that had no registry value before MacPadify wrote one. Restore deletes them.
     absent: BTreeSet<SystemTouchpadKey>,
     /// Values read from the registry.
@@ -70,6 +80,11 @@ pub struct Originals {
     path: PathBuf,
     /// Per key MacPadify changed: what it was before.
     originals: Journal,
+    /// This process's account, when it is known.
+    me: Option<UserSid>,
+    /// The account the file names. A file that names none is not claimed for this account: it may
+    /// be another one's. It ends with the restore that deletes it.
+    owner: Option<UserSid>,
     /// Why no Windows setting may change: the originals file is damaged or unreadable.
     blocked: Option<String>,
 }
@@ -78,6 +93,12 @@ impl Originals {
     /// Read once at startup; kept in memory afterwards. Never fails: a problem is reported by
     /// [`Originals::blocked`] and makes every change refuse.
     pub fn load(paths: &Paths) -> Self {
+        Self::load_as(paths, mp_platform::user_sid().ok())
+    }
+
+    /// [`Originals::load`] for the account `me`.
+    fn load_as(paths: &Paths, me: Option<UserSid>) -> Self {
+        let mut owner = me.clone();
         let path = paths.windows_originals();
         let quarantine = path.with_file_name(QUARANTINE_FILE);
         let (originals, blocked) = if quarantine.exists() {
@@ -92,7 +113,13 @@ impl Originals {
         } else {
             match std::fs::read_to_string(&path) {
                 Ok(text) => match parse(&text) {
-                    Ok(originals) => (originals, None),
+                    Ok(file) if file.owner.is_some() && file.owner != me => {
+                        (BTreeMap::new(), Some(other_account(&path)))
+                    }
+                    Ok(file) => {
+                        owner = file.owner;
+                        (file.originals, None)
+                    }
                     Err(e) => {
                         // Moved, not deleted: the values it lists are the only record of what
                         // the user had before MacPadify.
@@ -131,6 +158,8 @@ impl Originals {
         Originals {
             path,
             originals,
+            me,
+            owner,
             blocked,
         }
     }
@@ -325,8 +354,11 @@ impl Originals {
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
                 Err(e) => return Err(os_error("delete windows-originals.toml", e)),
             }
+            // The next file is a new one, with this account's settings.
+            self.owner = self.me.clone();
         } else {
-            let text = serialize(&next).map_err(|e| os_error("serialize windows-originals", e))?;
+            let text = serialize(&next, self.owner.as_ref())
+                .map_err(|e| os_error("serialize windows-originals", e))?;
             atomic_write(&self.path, text.as_bytes())
                 .map_err(|e| os_error("write windows-originals.toml", e))?;
         }
@@ -342,11 +374,56 @@ fn os_error(api: &'static str, detail: impl std::fmt::Display) -> Error {
     }
 }
 
+/// Why the file at `path` is left alone by any account but its own.
+fn other_account(path: &Path) -> String {
+    format!(
+        "{} holds the touchpad settings of another Windows account, so no Windows touchpad setting \
+         is changed: run macpadify --restore-windows as that account, then start MacPadify again \
+         here. If that account no longer exists, delete the file",
+        path.display()
+    )
+}
+
+/// Whether a maintenance command that runs as `me` may use the saved originals in `paths`.
+/// `at_desktop`: `me` is known to be the user signed in to the desktop. This only reads, so a refused
+/// command has changed nothing. The error is for the user.
+///
+/// A file that names its account decides by itself. One that does not (an older version, or damaged)
+/// is `me`'s when the data folder is, but a portable folder can be shared; then only the user at the
+/// desktop may use it.
+pub fn check_owner(paths: &Paths, me: Option<&UserSid>, at_desktop: bool) -> Result<(), String> {
+    let path = paths.windows_originals();
+    let owner = match std::fs::read_to_string(&path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(_) => None,
+        Ok(text) => parse(&text).ok().and_then(|file| file.owner),
+    };
+    match owner {
+        Some(owner) if Some(&owner) == me => Ok(()),
+        Some(_) => Err(format!("Nothing was changed: {}.", other_account(&path))),
+        None if at_desktop || !paths.portable => Ok(()),
+        None => Err(format!(
+            "Nothing was changed: {} does not say whose touchpad settings it holds, and Windows did \
+             not say who is signed in. Sign in to Windows as the user of MacPadify and run this \
+             command from that desktop.",
+            path.display()
+        )),
+    }
+}
+
+/// What a file holds.
+#[derive(Debug, PartialEq, Eq)]
+struct Contents {
+    originals: Journal,
+    owner: Option<UserSid>,
+}
+
 /// Read any supported format. One bad entry makes the whole file unusable, and so does a file
 /// that lists nothing: nothing is trusted partly.
-fn parse(text: &str) -> Result<Journal, String> {
+fn parse(text: &str) -> Result<Contents, String> {
     let table: toml::Table = toml::from_str(text).map_err(|e| e.to_string())?;
     let mut originals = Journal::new();
+    let mut owner = None;
     let mut add = |entries: Vec<(SystemTouchpadKey, Original)>| {
         for (key, original) in entries {
             if originals.insert(key, original).is_some() {
@@ -375,8 +452,14 @@ fn parse(text: &str) -> Result<Journal, String> {
             add(absent(file.absent))?;
             add(values(file.values, Original::Unknown))?;
         }
-        Some(toml::Value::Integer(v)) if *v == i64::from(FORMAT_VERSION) => {
-            let file: FileV3 = toml::from_str(text).map_err(|e| e.to_string())?;
+        Some(toml::Value::Integer(v @ (3 | 4))) => {
+            let file: FileV4 = toml::from_str(text).map_err(|e| e.to_string())?;
+            if let Some(sid) = &file.owner {
+                owner = UserSid::parse(sid).filter(|_| *v == 4);
+                if owner.is_none() {
+                    return Err("its owner is not valid".into());
+                }
+            }
             add(absent(file.absent))?;
             add(values(file.registry, Original::Registry))?;
             add(values(file.live, Original::Live))?;
@@ -387,12 +470,13 @@ fn parse(text: &str) -> Result<Journal, String> {
     if originals.is_empty() {
         return Err("it lists no saved values".into());
     }
-    Ok(originals)
+    Ok(Contents { originals, owner })
 }
 
-fn serialize(originals: &Journal) -> Result<String, toml::ser::Error> {
-    let mut file = FileV3 {
+fn serialize(originals: &Journal, owner: Option<&UserSid>) -> Result<String, toml::ser::Error> {
+    let mut file = FileV4 {
         version: FORMAT_VERSION,
+        owner: owner.map(UserSid::to_string),
         absent: BTreeSet::new(),
         registry: BTreeMap::new(),
         live: BTreeMap::new(),
@@ -474,7 +558,7 @@ mod tests {
         fn snapshot(&mut self) {
             let text = std::fs::read_to_string(&self.file).ok();
             self.on_disk_before_write
-                .push(text.and_then(|t| parse(&t).ok()));
+                .push(text.and_then(|t| parse(&t).ok()).map(|file| file.originals));
         }
     }
 
@@ -497,6 +581,87 @@ mod tests {
             self.snapshot();
             self.inner.remove(keys)
         }
+    }
+
+    fn sid(text: &str) -> Option<UserSid> {
+        Some(UserSid::parse(text).unwrap())
+    }
+
+    const ALICE: &str = "S-1-5-21-1-2-3-1001";
+    const BOB: &str = "S-1-5-21-1-2-3-500";
+
+    /// Two accounts share a portable data folder.
+    #[test]
+    fn the_originals_of_another_account_are_neither_used_nor_changed() {
+        let mut paths = scratch_paths("owner");
+        paths.portable = true;
+        let file = paths.windows_originals();
+        let (mut alices, _) = touchpad(&[(K::TapEnabled, 0)]);
+        Originals::load_as(&paths, sid(ALICE))
+            .apply_plan(&mut alices, &plan(&[(K::TapEnabled, 1)]), true)
+            .unwrap();
+        let before = std::fs::read_to_string(&file).unwrap();
+        assert!(before.contains(ALICE), "{before}");
+
+        // Bob, and an account that cannot be told.
+        for me in [sid(BOB), None] {
+            // Not even when the session looks right.
+            let e = check_owner(&paths, me.as_ref(), true).unwrap_err();
+            assert!(e.contains("another Windows account"), "{e}");
+            let (mut bobs, state) = touchpad(&[(K::TapEnabled, 7)]);
+            let mut originals = Originals::load_as(&paths, me);
+            assert!(originals.blocked().is_some());
+            assert!(originals.restore(&mut bobs).is_err());
+            let wanted = plan(&[(K::TapEnabled, 1)]);
+            assert!(originals.apply_plan(&mut bobs, &wanted, true).is_err());
+            assert_eq!(value(&state, K::TapEnabled), Some(7));
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+        }
+
+        // Alice needs no answer about the session. Afterwards the folder is free for Bob.
+        assert_eq!(check_owner(&paths, sid(ALICE).as_ref(), false), Ok(()));
+        Originals::load_as(&paths, sid(ALICE))
+            .restore(&mut alices)
+            .unwrap();
+        assert!(!file.exists());
+        assert_eq!(check_owner(&paths, sid(BOB).as_ref(), false), Ok(()));
+        assert!(Originals::load_as(&paths, sid(BOB)).blocked().is_none());
+    }
+
+    /// Older files name no account, and a damaged one cannot be asked.
+    #[test]
+    fn a_shared_file_without_an_owner_needs_the_user_at_the_desktop() {
+        let mut paths = scratch_paths("no-owner");
+        let me = sid(ALICE);
+        let v3 = "version = 3\nabsent = []\n[registry]\ntap_enabled = 1\n[live]\n[unknown]\n";
+        for text in [v3, "tap_enabled = 1\n", "= damaged"] {
+            write_file(&paths, text);
+            for (portable, at_desktop, allowed) in [
+                (true, true, true),
+                (true, false, false),
+                (false, false, true),
+            ] {
+                paths.portable = portable;
+                let got = check_owner(&paths, me.as_ref(), at_desktop);
+                assert_eq!(got.is_ok(), allowed, "{text:?} {portable} {at_desktop}");
+            }
+            assert_eq!(
+                std::fs::read_to_string(paths.windows_originals()).unwrap(),
+                text
+            );
+        }
+
+        // Rewriting it does not make it Alice's; the file after it is.
+        write_file(&paths, v3);
+        let (mut mock, _) = touchpad(&[(K::TapEnabled, 0), (K::PanEnabled, 1)]);
+        let mut originals = Originals::load_as(&paths, me);
+        let wanted = plan(&[(K::TapEnabled, 0), (K::PanEnabled, 0)]);
+        let text = || std::fs::read_to_string(paths.windows_originals()).unwrap();
+        originals.apply_plan(&mut mock, &wanted, true).unwrap();
+        assert!(!text().contains("owner"));
+        originals.restore(&mut mock).unwrap();
+        originals.apply_plan(&mut mock, &wanted, true).unwrap();
+        assert!(text().contains(ALICE));
     }
 
     #[test]
@@ -532,6 +697,8 @@ mod tests {
             "# nothing here\n",
             "version = 2\n",
             "version = 3\n",
+            "version = 3\nowner = \"S-1-5-21-1\"\nabsent = []\n[registry]\ntap_enabled = 1\n[live]\n[unknown]\n",
+            "version = 4\nowner = \"me\"\nabsent = []\n[registry]\ntap_enabled = 1\n[live]\n[unknown]\n",
             "version = 2\nabsent = []\n[values]\n",
             "version = 2\nabsent = []\n[valuse]\ntap_enabled = 1\n",
             "version = 2\nabsent = [\"tap_enabled\"]\n[values]\ntap_enabled = 1\n",
@@ -557,10 +724,11 @@ mod tests {
 
     #[test]
     fn older_files_and_absent_only_files_round_trip() {
-        let v2 = parse("version = 2\nabsent = [\"tap_enabled\"]\n[values]\n").unwrap();
+        let journal = |text: &str| parse(text).unwrap().originals;
+        let v2 = journal("version = 2\nabsent = [\"tap_enabled\"]\n[values]\n");
         assert_eq!(v2, Journal::from([(K::TapEnabled, Original::Absent)]));
-        assert_eq!(parse(&serialize(&v2).unwrap()).unwrap(), v2);
-        let v1 = parse("cursor_speed = 0\n").unwrap();
+        assert_eq!(journal(&serialize(&v2, None).unwrap()), v2);
+        let v1 = journal("cursor_speed = 0\n");
         assert_eq!(v1, Journal::from([(K::CursorSpeed, Original::Unknown(0))]));
         let mixed = Journal::from([
             (K::TapEnabled, Original::Live(1)),
@@ -568,7 +736,7 @@ mod tests {
             (K::ZoomEnabled, Original::Unknown(1)),
             (K::FeedbackEnabled, Original::Absent),
         ]);
-        assert_eq!(parse(&serialize(&mixed).unwrap()).unwrap(), mixed);
+        assert_eq!(journal(&serialize(&mixed, None).unwrap()), mixed);
     }
 
     /// MP-03: a registry value MacPadify created is deleted from the registry, although the
@@ -732,7 +900,7 @@ mod tests {
             )
             .unwrap();
         let text = std::fs::read_to_string(paths.windows_originals()).unwrap();
-        assert!(text.contains("version = 3"), "{text}");
+        assert!(text.contains("version = 4"), "{text}");
 
         originals.restore(&mut mock).unwrap();
         assert_eq!(

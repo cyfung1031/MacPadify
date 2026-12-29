@@ -93,11 +93,14 @@ Two mechanisms:
 `SystemPlan` (computed in `mp-config::system_plan`) = desired value per key. Agent stores
 originals in `%APPDATA%\MacPadify\windows-originals.toml` the first time it changes a key,
 and restores from there. An original is either the key's value or "absent" (the key had no
-value, so restore deletes it), together with where it was read. The file is version 3:
-`version = 3`, `absent = [...]` (registry), `[registry]`, `[live]` (SPI) and `[unknown]`. Every field is
-always written. Version 2 (`absent`, `[values]`) and files without `version` (values only) still load;
+value, so restore deletes it), together with where it was read. The file is version 4:
+`version = 4`, `owner` (the SID of the account), `absent = [...]` (registry), `[registry]`, `[live]` (SPI)
+and `[unknown]`. Every field but `owner` is always written. Version 3 (no `owner`), version 2 (`absent`, `[values]`) and files without `version` (values only) still load;
 their values go to `[unknown]` and are restored to wherever the key lives then.
 
+- Accounts can share a portable data folder, so a file is used and changed only by the account in `owner`.
+  For another one no Windows touchpad setting is changed, and the window says why. A file without `owner`
+  keeps none until a restore deletes it, because nobody can tell whose it is.
 - A key is written and restored where its original was read, also when SPI comes or goes in between:
   a registry value MacPadify created is deleted from the registry even if SPI works by then. While
   that place is unavailable the operation fails, the original stays in the file, and it is retried.
@@ -114,7 +117,9 @@ their values go to `[unknown]` and are restored to wherever the key lives then.
   desktop session (`check_session_user` in `mp-agent/src/elevate.rs`; `WTSQuerySessionInformationW`), as
   "Run as administrator" with another account's password does. They would work on that account's registry
   and entry at sign-in, and with a portable data folder, which both accounts share, delete the user's saved
-  originals. They exit 1 and change nothing. When either account cannot be told (SSH, a service), they go on.
+  originals. They exit 1 and change nothing. When either account cannot be told (SSH, a service, a failed
+  query), the originals file decides (`check_owner` in `mp-agent/src/system.rs`): its `owner` must be this
+  account, and a file without one in a portable data folder is refused too.
 - A damaged or unreadable file is never overwritten and no Windows setting changes (fail
   closed). A damaged file is moved to `windows-originals.corrupt.toml`, so it is not kept for a
   retry: `--restore-windows` then fails and its message names that file. The user checks the
@@ -207,8 +212,8 @@ The engine recognizes a tap or custom swipe exactly when the plan takes it
   After a failure it logs the reason, sends `err-elevation` and puts the switch back. The helper ends only
   when its message is closed, and Windows may not allow the wait, so the switch goes back after 20 s in any
   case (`ADMIN_SWITCH_WAIT`). **VERIFY** on hardware that the wait works across the elevation.
-- Turning the mode **off** needs no helper when it is not in effect: the agent is not elevated and there is
-  no logon task. The agent then only saves the setting, so a user whose prompts are always refused can still
+- Turning the mode **off** needs no helper when it is not in effect: the agent is not elevated and this
+  installation has no logon task, also none from before it was moved (`startup::owns_task`). The agent then only saves the setting, so a user whose prompts are always refused can still
   turn it off. A task that exists, or cannot be read, still needs the helper.
 - With **Launch at login** off there is no task: the mode holds for the agent started by the switch. An
   agent that is started later without the rights says so under the setting.

@@ -288,6 +288,9 @@ pub trait Autostart: Send {
     /// An entry that launches a different executable path reports `Off`, so the agent
     /// re-registers it with the current path (a portable exe that was moved keeps working).
     fn mode(&self) -> Result<AutostartMode>;
+    /// Whether a logon task of this installation is there, also one from before it was moved
+    /// ([`startup::owns_task`]). Removing it needs elevation.
+    fn owns_task(&self, ownership: &startup::Ownership) -> Result<bool>;
     /// Makes `mode` the only entry and verifies it; changes nothing when it already is, and no
     /// entry that is not this installation's by `ownership`. An error means an entry may be left
     /// behind.

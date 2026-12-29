@@ -224,7 +224,9 @@ mod tests {
     fn the_session_user_is_this_user() {
         match session_user_sid() {
             Ok(sid) => assert_eq!(sid, user_sid().unwrap()),
-            Err(e) => println!("no session user: {e}"),
+            // Only a session that has no user; a lookup that breaks must show.
+            Err(Error::Unsupported(why)) => println!("no session user: {why}"),
+            Err(e) => panic!("{e}"),
         }
     }
 

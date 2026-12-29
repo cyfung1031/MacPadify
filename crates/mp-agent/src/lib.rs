@@ -184,10 +184,19 @@ fn restore_failure_message(e: &mp_platform::Error, hint: Option<&str>) -> String
 pub use elevate::EXIT_REFUSED as EXIT_ELEVATION_REFUSED;
 
 /// Whether `--restore-windows` or `--uninstall` may go on: not when it runs as another user than
-/// the one at the desktop. Call this before the log is opened, as for [`check_elevation_user`]. The
-/// error is for the user.
-pub fn check_maintenance_user() -> Result<(), String> {
-    elevate::check_session_user(mp_platform::user_sid(), mp_platform::session_user_sid())
+/// the one at the desktop, and not when the saved Windows originals in `paths` are, or may be,
+/// another account's. It only reads. Call this before the log is opened, as for
+/// [`check_elevation_user`]. The error is for the user.
+pub fn check_maintenance_user(paths: Option<&Paths>) -> Result<(), String> {
+    let (own, session) = (mp_platform::user_sid(), mp_platform::session_user_sid());
+    let me = own.as_ref().ok().cloned();
+    let at_desktop = me.is_some() && me.as_ref() == session.as_ref().ok();
+    elevate::check_session_user(own, session)?;
+    match paths {
+        // Without Windows there are no accounts to mix up.
+        Some(paths) if !ALWAYS_MOCK => system::check_owner(paths, me.as_ref(), at_desktop),
+        _ => Ok(()),
+    }
 }
 
 /// Whether `--apply-elevation` may go on: it must run as `user`, the user of the agent that started
