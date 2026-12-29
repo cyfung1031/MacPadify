@@ -170,8 +170,8 @@ Jumps that are not motion (`tracker.rs` `accept`, `XBurst`; reference issues #1,
   landing, it simply starts at the new place, and the touch is no tap. Only a sudden step waits, for
   one report. The price: a motion that starts and stops within a report or two (a few millimetres,
   at slow report rates) looks like a relocation and is lost.
-- **Repeated position**: a pad that reports faster than it scans sends a position twice. One repeat
-  from a moving contact is ignored and its time added to the next report's gap.
+- **Repeated position**: a pad that reports faster than it scans sends a position several times.
+  Repeats from a moving contact are ignored for 30 ms and their time added to the next report's gap.
 - **Horizontal motion × 8**: some pads multiply every finger's X motion by exactly 8 for a few
   reports. Recognized in device units when at least two fingers move, every X step is a multiple
   of 8, the longest is at least 1 mm and over 4 × the previous one, and the pad has reported finer

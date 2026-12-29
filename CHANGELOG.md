@@ -54,7 +54,7 @@ Windows input, output, the settings window and system integration are not implem
   side of the pad.
 - Touchpads that send one contact per report and repeat the contact count.
 - Fingers were lifted when the engine thread woke late, although their reports were queued.
-- Touchpads that send every position twice keep all of their motion.
+- Touchpads that send a position more than once keep all of their motion.
 - Engineering audit of 27 Dec 2026 (MP-01 to MP-30):
   - recovery: mock runs cannot touch the saved Windows originals, empty or unknown files count as damaged,
     each original is restored where it was read, and a half-failed change is always reconciled;

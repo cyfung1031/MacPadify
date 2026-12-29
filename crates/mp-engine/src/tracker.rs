@@ -64,6 +64,9 @@ const HELD_CONTINUES: f32 = 1.0 / 3.0;
 /// Shortest report gap used for the step speeds above, ms, so two reports delivered back to back
 /// do not read as an enormous speed.
 const STEP_MIN_DT_MS: f32 = 4.0;
+/// A moving contact that repeats its position for less than this, ms, has not stopped: the pad
+/// reports faster than it scans.
+const REPEAT_MAX_MS: f32 = 30.0;
 /// Some touchpads report the horizontal motion of every finger multiplied by exactly this for a
 /// few reports (ThreeFingerDragOnWindows issues #68, #77, #108).
 const X_BURST_FACTOR: i64 = 8;
@@ -230,7 +233,7 @@ struct Slot {
     step_speed: f32,
     /// A sudden step waiting for the next report to show whether it was motion.
     held: Option<HeldStep>,
-    /// Report gap of the last report when it only repeated the position before it, ms; else 0.
+    /// Time covered by the latest reports that only repeated the position before them, ms.
     repeat_ms: f32,
 }
 
@@ -281,6 +284,10 @@ impl XBurst {
                 multiples = false;
                 self.fine = true;
             }
+        }
+        if moving == 0 && self.last.is_some() {
+            // A repeated report, or a rest: the last real step stays the one to compare with.
+            return false;
         }
         let burst = multiples
             && self.fine
@@ -584,15 +591,16 @@ fn is_finger(c: &TrackedContact) -> bool {
 ///
 /// A motion that starts and stops within a report or two looks like a relocation and is lost.
 ///
-/// A pad that reports faster than it scans sends a position twice. One such repeat (`repeated`)
-/// from a moving contact says nothing: its time is added to the next report's gap instead.
+/// A pad that reports faster than it scans sends a position several times. Such a repeat
+/// (`repeated`) from a moving contact says nothing for `REPEAT_MAX_MS`: its time is added to the
+/// next report's gap instead.
 ///
 /// A lift never confirms a held step.
 fn accept(s: &mut Slot, dt_ms: f32, lifting: bool, repeated: bool) -> Vec2 {
     let here = s.c.pos;
     let moving = s.held.is_some() || s.step_speed > 0.0;
-    if repeated && moving && !lifting && s.repeat_ms == 0.0 {
-        s.repeat_ms = dt_ms.max(f32::MIN_POSITIVE);
+    if repeated && moving && !lifting && s.repeat_ms + dt_ms < REPEAT_MAX_MS {
+        s.repeat_ms += dt_ms;
         return here;
     }
     let dt = (dt_ms + s.repeat_ms).max(STEP_MIN_DT_MS);
@@ -2753,13 +2761,32 @@ mod tests {
     }
 
     #[test]
-    fn a_pad_that_sends_every_position_twice_loses_no_motion() {
-        // 1 to 6 mm per sensor scan of 16 ms, reported every 8 ms.
-        for step in [1.0, 2.4, 2.6, 4.0, 6.0] {
-            let path: Vec<_> = (0..24).map(|i| all(step * (i / 2 + 1) as f32)).collect();
-            let (sum, _) = drag_path(&path);
-            assert!((sum.x - 12.0 * step).abs() < 0.01, "{step}: {sum:?}");
+    fn a_pad_that_repeats_every_position_loses_no_motion() {
+        // 1 to 6 mm per sensor scan, each reported two or three times, 8 ms apart.
+        for times in [2, 3] {
+            for step in [1.0, 2.4, 2.6, 4.0, 6.0] {
+                let path: Vec<_> = (0..8 * times)
+                    .map(|i| all(step * (i / times + 1) as f32))
+                    .collect();
+                let (sum, _) = drag_path(&path);
+                let whole = 8.0 * step;
+                assert!((sum.x - whole).abs() < 0.01, "{times} x {step}: {sum:?}");
+            }
         }
+    }
+
+    #[test]
+    fn a_repeat_does_not_make_the_next_step_look_multiplied() {
+        // Mock pad: 0.1 mm per unit. The 16 follows a 13, not the repeated position's 0.
+        let mut x = 0.0;
+        let path: Vec<_> = [3, 7, 11, 13, 16, 13, 11, 7, 3]
+            .iter()
+            .flat_map(|u| {
+                x += 0.1 * *u as f32;
+                [all(x); 2]
+            })
+            .collect();
+        approx_v(drag_path(&path).0, Vec2::new(8.4, 0.0));
     }
 
     #[test]
