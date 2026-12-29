@@ -47,6 +47,8 @@ Use a mouse if needed, then in PowerShell in the MacPadify folder:
 .\macpadify.exe --uninstall         # the same, and remove launch at login
 ```
 
+Run them as the user who uses MacPadify, not with another account's password.
+
 - A mouse button that seems stuck: press and release that button on the touchpad or the mouse.
   Then please report it, with the log.
 - Pause gestures from the tray menu, or with **Ctrl+Alt+Shift+T**.
@@ -95,7 +97,15 @@ started and after some use.
 - [ ] **Work with administrator apps** on: MacPadify restarts after one prompt, and dragging works in
       Task Manager. Off again: it does not. Cancel the prompt: the switch goes back.
 - [ ] As a standard user, turn **Work with administrator apps** on and enter an administrator's password:
-      a message says that another account approved it, one MacPadify keeps running, and the switch goes back.
+      a message says that another account approved it, one MacPadify keeps running, and the switch goes back
+      when the message is closed, or after 20 s. The log gives the reason.
+- [ ] As an administrator with Windows' **Administrator protection** on, do the same: the same message, and one
+      MacPadify keeps running.
+- [ ] As a standard user, quit MacPadify, set `work_with_admin_apps = true` in `settings.toml` and start it:
+      the switch is on and says that it is not in effect. Turn it off: there is no prompt, and it stays off.
+- [ ] As a standard user, start PowerShell with **Run as administrator** and an administrator's password, and
+      run `macpadify.exe --restore-windows` there: a message says that nothing was changed. From a normal
+      PowerShell it works.
 - [ ] With two touchpads: click with the second one during a drag on the first; the drag holds. Again, but
       switch the primary mouse button in Windows' settings during the drag: after the drag no button is stuck.
 - [ ] Move the MacPadify folder and start it there: **Launch at login** still works, from the new place.

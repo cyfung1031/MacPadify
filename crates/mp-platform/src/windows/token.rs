@@ -1,7 +1,7 @@
-//! The current user's identity: SID string, session id and token elevation, plus the
+//! The current user's identity: SID string, the user of the desktop session, session id and token elevation, plus the
 //! conversion from `windows::core::Error` to [`crate::Error`] shared by the other modules.
 //! `OpenProcessToken` + `GetTokenInformation(TokenUser | TokenElevation)`,
-//! `ConvertSidToStringSidW`, `ProcessIdToSessionId`.
+//! `ConvertSidToStringSidW`, `ProcessIdToSessionId`, `WTSQuerySessionInformationW`.
 
 use std::ffi::c_void;
 use std::sync::OnceLock;
@@ -13,7 +13,10 @@ use windows::Win32::Security::{
     GetTokenInformation, LookupAccountNameW, TokenElevation, TokenUser, PSID, SID_NAME_USE,
     TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER,
 };
-use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+use windows::Win32::System::RemoteDesktop::{
+    ProcessIdToSessionId, WTSDomainName, WTSFreeMemory, WTSQuerySessionInformationW, WTSUserName,
+    WTS_CURRENT_SESSION, WTS_INFO_CLASS,
+};
 use windows::Win32::System::Threading::{GetCurrentProcess, GetCurrentProcessId, OpenProcessToken};
 
 use crate::{Error, Result};
@@ -81,6 +84,38 @@ fn query_user_sid() -> Result<String> {
     let user = unsafe { &*buf.as_ptr().cast::<TOKEN_USER>() };
     // SAFETY: the SID is valid (see above).
     unsafe { sid_text(user.User.Sid) }
+}
+
+/// The SID of the user signed in to this process's desktop session, as a string.
+pub fn session_user_sid() -> Result<String> {
+    let user = session_text(WTSUserName)?;
+    if user.is_empty() {
+        // Session 0: services, and commands over SSH.
+        return Err(Error::Unsupported("a session without a signed-in user"));
+    }
+    let domain = session_text(WTSDomainName)?;
+    account_sid(&if domain.is_empty() {
+        user
+    } else {
+        format!("{domain}\\{user}")
+    })
+}
+
+/// A text property of this process's session.
+fn session_text(class: WTS_INFO_CLASS) -> Result<String> {
+    let mut text = PWSTR::null();
+    let mut bytes = 0u32;
+    // SAFETY: both out pointers are valid for the duration of the call; no server means this one.
+    unsafe { WTSQuerySessionInformationW(None, WTS_CURRENT_SESSION, class, &mut text, &mut bytes) }
+        .map_err(|e| os_error("WTSQuerySessionInformationW", &e))?;
+    // SAFETY: on success, for a name class, `text` is a NUL-terminated UTF-16 string.
+    let value = unsafe { text.to_string() };
+    // SAFETY: frees the buffer from WTSQuerySessionInformationW, once.
+    unsafe { WTSFreeMemory(text.0.cast()) };
+    value.map_err(|e| Error::Os {
+        api: "WTSQuerySessionInformationW",
+        detail: e.to_string(),
+    })
 }
 
 /// The SID of the account `name` (`user` or `DOMAIN\user`) as a string.
@@ -182,6 +217,15 @@ mod tests {
         assert!(sid.starts_with("S-1-"), "{sid}");
         assert_eq!(crate::user_sid().unwrap().to_string(), sid);
         assert!(std::ptr::eq(sid, user_sid().unwrap()));
+    }
+
+    /// The tests are started normally, so the session is this user's, unless it has none (a service).
+    #[test]
+    fn the_session_user_is_this_user() {
+        match session_user_sid() {
+            Ok(sid) => assert_eq!(sid, user_sid().unwrap()),
+            Err(e) => println!("no session user: {e}"),
+        }
     }
 
     #[test]

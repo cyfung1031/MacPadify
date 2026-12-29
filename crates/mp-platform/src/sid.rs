@@ -21,6 +21,12 @@ impl UserSid {
             && numbers.iter().all(|n| is_canonical_u32(n));
         valid.then(|| UserSid(text.to_owned()))
     }
+
+    /// Whether this names a Microsoft account online (`S-1-11-…`). A lookup by name can return it;
+    /// the local account that signs in with it has another SID.
+    pub fn is_microsoft_account_alias(&self) -> bool {
+        self.0.starts_with("S-1-11-")
+    }
 }
 
 fn is_canonical_u32(text: &str) -> bool {

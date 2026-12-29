@@ -1,14 +1,20 @@
 //! `OpenProcessToken` + `GetTokenInformation(TokenElevation)`;
-//! relaunch: `ShellExecuteExW(lpVerb = "runas")`, ERROR_CANCELLED ⇒ `Error::ElevationCancelled`.
+//! relaunch: `ShellExecuteExW(lpVerb = "runas")`, ERROR_CANCELLED ⇒ `Error::ElevationCancelled`;
+//! its end: `WaitForSingleObject` + `GetExitCodeProcess`.
+
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 
 use windows::core::{w, HSTRING, PCWSTR};
-use windows::Win32::Foundation::ERROR_CANCELLED;
-use windows::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW};
+use windows::Win32::Foundation::{ERROR_CANCELLED, HANDLE, WAIT_OBJECT_0};
+use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject, INFINITE};
+use windows::Win32::UI::Shell::{
+    ShellExecuteExW, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
+};
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 use super::token::{is_elevated, os_error};
 use crate::sid::UserSid;
-use crate::{Elevation, Error, Result};
+use crate::{Elevation, Error, HelperExit, Result};
 
 /// Reports whether the agent runs elevated, and starts an elevated copy of it (UIPI limits).
 pub struct WindowsElevation;
@@ -48,6 +54,23 @@ pub fn command_line(args: &[&str]) -> String {
     out
 }
 
+/// Waits for `process` to end and returns its exit code.
+fn exit_code(process: &OwnedHandle) -> Result<u32> {
+    let handle = HANDLE(process.as_raw_handle());
+    // SAFETY: `process` keeps the handle open for the duration of the call.
+    if unsafe { WaitForSingleObject(handle, INFINITE) } != WAIT_OBJECT_0 {
+        return Err(os_error(
+            "WaitForSingleObject",
+            &windows::core::Error::from_thread(),
+        ));
+    }
+    let mut code = 0u32;
+    // SAFETY: as above, and `code` is a valid out pointer.
+    unsafe { GetExitCodeProcess(handle, &mut code) }
+        .map_err(|e| os_error("GetExitCodeProcess", &e))?;
+    Ok(code)
+}
+
 impl Elevation for WindowsElevation {
     fn is_elevated(&self) -> bool {
         is_elevated()
@@ -57,7 +80,7 @@ impl Elevation for WindowsElevation {
         crate::user_sid()
     }
 
-    fn relaunch_elevated(&self, args: &[&str]) -> Result<()> {
+    fn relaunch_elevated(&self, args: &[&str]) -> Result<HelperExit> {
         let exe = std::env::current_exe().map_err(|e| Error::Os {
             api: "current_exe",
             detail: e.to_string(),
@@ -67,7 +90,8 @@ impl Elevation for WindowsElevation {
         let mut info = SHELLEXECUTEINFOW {
             cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
             // The agent exits soon after; NOASYNC finishes the launch before returning.
-            fMask: SEE_MASK_NOASYNC,
+            // NOCLOSEPROCESS returns the process handle, to learn how the helper ended.
+            fMask: SEE_MASK_NOASYNC | SEE_MASK_NOCLOSEPROCESS,
             lpVerb: w!("runas"),
             lpFile: PCWSTR(file.as_ptr()),
             lpParameters: PCWSTR(params.as_ptr()),
@@ -77,7 +101,17 @@ impl Elevation for WindowsElevation {
         // SAFETY: `info` is a SHELLEXECUTEINFOW with cbSize set, and its strings are owned
         // locals that outlive the call.
         match unsafe { ShellExecuteExW(&mut info) } {
-            Ok(()) => Ok(()),
+            Ok(()) => {
+                // Copied out: the struct is packed on 32-bit Windows.
+                let process = info.hProcess;
+                if process.is_invalid() {
+                    return Ok(Box::new(|| Err(Error::Unsupported("watching the helper"))));
+                }
+                // SAFETY: with NOCLOSEPROCESS a non-null handle here is a process handle this
+                // process owns; nothing else closes it.
+                let process = unsafe { OwnedHandle::from_raw_handle(process.0) };
+                Ok(Box::new(move || exit_code(&process)))
+            }
             Err(e) if e.code() == ERROR_CANCELLED.to_hresult() => Err(Error::ElevationCancelled),
             Err(e) => Err(os_error("ShellExecuteExW", &e)),
         }
@@ -87,6 +121,15 @@ impl Elevation for WindowsElevation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_exit_code_of_a_process_is_read_after_it_ended() {
+        let child = std::process::Command::new("cmd.exe")
+            .args(["/C", "exit 3"])
+            .spawn()
+            .unwrap();
+        assert_eq!(exit_code(&OwnedHandle::from(child)).unwrap(), 3);
+    }
 
     #[test]
     fn arguments_are_quoted_only_when_needed() {

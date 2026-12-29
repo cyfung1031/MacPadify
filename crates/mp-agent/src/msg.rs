@@ -1,6 +1,7 @@
 //! Cross-thread messages inside the agent (ARCHITECTURE.md §5). Channels only, no shared locks.
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use crossbeam_channel::Sender;
 use mp_config::Settings;
@@ -38,6 +39,12 @@ pub enum AgentMsg {
     Frame(Frame),
     Gesture(GestureLogEntry),
     EnginePanicked(String),
+    /// The helper that changes the administrator mode ended, with this exit code. `switch` is the
+    /// `App::admin_switch_until` it was started for.
+    HelperEnded {
+        switch: Instant,
+        code: u32,
+    },
 }
 
 /// Main thread → engine thread.

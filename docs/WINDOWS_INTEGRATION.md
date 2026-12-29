@@ -110,6 +110,11 @@ their values go to `[unknown]` and are restored to wherever the key lives then.
 - Restore returns an error on failure. `--restore-windows` and `--uninstall` then exit 1 with
   a message; a failed read or write keeps the file for a retry (a damaged file is handled
   below). `--uninstall` still removes autostart first.
+- Both commands refuse, before they open a log, to run as another account than the one signed in to the
+  desktop session (`check_session_user` in `mp-agent/src/elevate.rs`; `WTSQuerySessionInformationW`), as
+  "Run as administrator" with another account's password does. They would work on that account's registry
+  and entry at sign-in, and with a portable data folder, which both accounts share, delete the user's saved
+  originals. They exit 1 and change nothing. When either account cannot be told (SSH, a service), they go on.
 - A damaged or unreadable file is never overwritten and no Windows setting changes (fail
   closed). A damaged file is moved to `windows-originals.corrupt.toml`, so it is not kept for a
   retry: `--restore-windows` then fails and its message names that file. The user checks the
@@ -191,14 +196,20 @@ The engine recognizes a tap or custom swipe exactly when the plan takes it
   task's user are all different ones. It would never stop the user's agent, and would start a second one for
   the same touchpad. So the agent passes the SID of its user in `--for-user`, and the helper compares it with
   its own before anything else, even before it opens its log (`check_user` in `elevate.rs`). For another
-  account, or when its own SID cannot be read, it shows a message, exits 1 and changes nothing; the agent
-  keeps running and its switch goes back after 20 s (`ADMIN_SWITCH_WAIT`). `--for-user` is required and must
-  be a SID in the form Windows writes (`mp_platform::sid`). An agent that cannot read its SID opens no prompt.
-  The mode therefore needs a user who is an administrator, with Windows 11 "Administrator protection"
-  off. **VERIFY**: that protection elevates into a separate, system-managed account, so the helper should
-  refuse there too.
-- Turning the mode off opens no prompt when it is not in effect: the agent is not elevated and there is no
-  logon task. The agent then saves the setting itself, so a user whose prompt would be refused can turn it off.
+  account, or when its own SID cannot be read, it shows a message, exits 3 and changes nothing; the agent
+  keeps running. `--for-user` is required and must be a SID in the form Windows writes
+  (`mp_platform::sid`). An agent that cannot read its SID opens no prompt. A helper command line that does
+  not parse exits 2 and is not logged either.
+  The mode therefore needs a user whose own account Windows elevates: an administrator, with
+  "Administrator protection" off. **VERIFY**: that Windows 11 feature elevates into a separate,
+  system-managed account, so the helper should refuse there too.
+- The agent waits for the helper to end (`SEE_MASK_NOCLOSEPROCESS`, on a thread) and reads its exit code.
+  After a failure it logs the reason, sends `err-elevation` and puts the switch back. The helper ends only
+  when its message is closed, and Windows may not allow the wait, so the switch goes back after 20 s in any
+  case (`ADMIN_SWITCH_WAIT`). **VERIFY** on hardware that the wait works across the elevation.
+- Turning the mode **off** needs no helper when it is not in effect: the agent is not elevated and there is
+  no logon task. The agent then only saves the setting, so a user whose prompts are always refused can still
+  turn it off. A task that exists, or cannot be read, still needs the helper.
 - With **Launch at login** off there is no task: the mode holds for the agent started by the switch. An
   agent that is started later without the rights says so under the setting.
 - Status: the task is created from task XML with `schtasks.exe /Create /XML` (and started with

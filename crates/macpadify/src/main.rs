@@ -40,7 +40,12 @@ fn main() {
             // Logging has not started, so the failure goes to the CLI error log and to the user.
             let message = format!("{e}\n\nRun `macpadify --help` for the options.");
             let dialog = cli::error_shows_dialog(&args);
-            notify::fatal(Paths::resolve().map(|p| p.logs()), &message, dialog);
+            let logs = if cli::error_is_logged(&args) {
+                Paths::resolve().map(|p| p.logs())
+            } else {
+                None
+            };
+            notify::fatal(logs, &message, dialog);
             std::process::exit(2);
         }
     };
@@ -59,11 +64,18 @@ fn main() {
     };
 
     // Before the log is opened: for another user even that would be in the wrong data folder.
-    if let Mode::ApplyElevation { user, .. } = &run.mode {
-        if let Err(message) = mp_agent::check_elevation_user(user) {
-            notify::fatal(None, &message, dialog);
-            std::process::exit(1);
-        }
+    let refused = match &run.mode {
+        Mode::ApplyElevation { user, .. } => mp_agent::check_elevation_user(user)
+            .err()
+            .map(|message| (message, mp_agent::EXIT_ELEVATION_REFUSED)),
+        Mode::RestoreWindows | Mode::Uninstall => mp_agent::check_maintenance_user()
+            .err()
+            .map(|message| (message, 1)),
+        Mode::Agent | Mode::Settings => None,
+    };
+    if let Some((message, code)) = refused {
+        notify::fatal(None, &message, dialog);
+        std::process::exit(code);
     }
 
     let paths = Paths::resolve();

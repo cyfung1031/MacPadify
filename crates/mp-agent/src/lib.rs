@@ -180,6 +180,16 @@ fn restore_failure_message(e: &mp_platform::Error, hint: Option<&str>) -> String
     }
 }
 
+/// Exit code of `--apply-elevation` when [`check_elevation_user`] refused it.
+pub use elevate::EXIT_REFUSED as EXIT_ELEVATION_REFUSED;
+
+/// Whether `--restore-windows` or `--uninstall` may go on: not when it runs as another user than
+/// the one at the desktop. Call this before the log is opened, as for [`check_elevation_user`]. The
+/// error is for the user.
+pub fn check_maintenance_user() -> Result<(), String> {
+    elevate::check_session_user(mp_platform::user_sid(), mp_platform::session_user_sid())
+}
+
 /// Whether `--apply-elevation` may go on: it must run as `user`, the user of the agent that started
 /// it. Call this before anything else, also before the log is opened: for another user the data
 /// folder is the wrong one. The error is for the user.

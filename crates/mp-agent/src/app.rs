@@ -16,7 +16,7 @@ use mp_ipc::{
 };
 use mp_platform::startup::Conflict;
 use mp_platform::{
-    Autostart, AutostartMode, Elevation, Hotkeys, OutputSink, Platform, SingleInstance,
+    Autostart, AutostartMode, Elevation, HelperExit, Hotkeys, OutputSink, Platform, SingleInstance,
     SuppressPolicy, Suppressor, SystemTouchpad, Tray, TrayCommand, TrayState,
 };
 
@@ -33,7 +33,8 @@ const SAVE_DEBOUNCE: Duration = Duration::from_millis(500);
 const BACKOFF_FIRST: Duration = Duration::from_secs(1);
 const BACKOFF_MAX: Duration = Duration::from_secs(60);
 /// How long the helper that restarts the agent in the other administrator mode may take to stop
-/// this one. After that the change has failed and the settings window shows the old mode again.
+/// this one. After that the change has failed and the settings window shows the old mode again. A
+/// helper that ends earlier says so at once (`AgentMsg::HelperEnded`); this is the fallback.
 const ADMIN_SWITCH_WAIT: Duration = Duration::from_secs(20);
 /// Reported to each settings window that connects while the originals file is damaged.
 const ORIGINALS_ERROR: &str = "err-windows-originals";
@@ -194,6 +195,8 @@ pub struct App {
     activate: crate::activate::ActivateWait,
     /// Starts a settings window process (`launch_settings_ui`). A field so tests can count.
     launch_settings: fn(),
+    /// This agent's own inbox, for threads that wait for something on its behalf.
+    inbox: Sender<AgentMsg>,
     engine: Sender<EngineCtl>,
     /// Engine first, then output: joined in that order so the final release-all is sent.
     threads: Vec<JoinHandle<()>>,
@@ -326,6 +329,7 @@ impl App {
         crate::ipc_server::spawn(agent_tx.clone()).map_err(|e| format!("ipc: {e}"))?;
         let (tray_tx, tray_rx) = unbounded::<TrayCommand>();
         let tray = tray_factory(tray_tx).map_err(|e| e.to_string())?;
+        let inbox = agent_tx.clone();
         let fwd = agent_tx;
         std::thread::spawn(move || {
             for c in tray_rx {
@@ -376,6 +380,7 @@ impl App {
             settings_launch_until: None,
             activate: Default::default(),
             launch_settings: crate::launch_settings_ui,
+            inbox,
             engine: ctl_tx,
             threads: vec![engine_thread, output_thread],
             applied: Applied::default(),
@@ -488,6 +493,7 @@ impl App {
                     detail: detail.clone(),
                 })
             }),
+            AgentMsg::HelperEnded { switch, code } => self.on_helper_ended(switch, code),
         }
         true
     }
@@ -879,13 +885,18 @@ impl App {
                     let started = self
                         .elevation
                         .relaunch_elevated(&[mode, &format!("--for-user={user}")]);
-                    started.map_err(|e| e.to_string())
+                    let exit = started.map_err(|e| e.to_string())?;
+                    let switch = Instant::now() + ADMIN_SWITCH_WAIT;
+                    self.admin_switch_until = Some(switch);
+                    self.watch_helper(switch, exit);
+                    Ok(())
                 })
                 .err()
         };
         match refused {
-            None => self.admin_switch_until = Some(Instant::now() + ADMIN_SWITCH_WAIT),
+            None => {}
             Some(detail) => {
+                log::warn!("the administrator mode was not changed: {detail}");
                 self.send(
                     client,
                     AgentToUi::Error {
@@ -897,6 +908,46 @@ impl App {
                 self.broadcast_settings(None);
             }
         }
+    }
+
+    /// Reports the end of the helper to this agent's inbox. Without an answer the switch goes back
+    /// after `ADMIN_SWITCH_WAIT`.
+    fn watch_helper(&self, switch: Instant, exit: HelperExit) {
+        let inbox = self.inbox.clone();
+        let spawned = std::thread::Builder::new()
+            .name("helper-exit".into())
+            .spawn(move || match exit() {
+                Ok(code) => {
+                    let _ = inbox.send(AgentMsg::HelperEnded { switch, code });
+                }
+                Err(e) => log::warn!("cannot tell how the administrator mode helper ends: {e}"),
+            });
+        if let Err(e) = spawned {
+            log::warn!("cannot watch the administrator mode helper: {e}");
+        }
+    }
+
+    /// The helper ended and this agent still runs. After a failure the switch goes back now. A
+    /// helper that succeeded has stopped this agent, so its `Quit` is on the way.
+    fn on_helper_ended(&mut self, switch: Instant, code: u32) {
+        let Some(detail) = crate::elevate::helper_failure(code) else {
+            return;
+        };
+        // The only trace of a refusal: the helper must not write a log as another user.
+        log::warn!("the administrator mode was not changed: {detail}");
+        if self.admin_switch_until != Some(switch) {
+            // Too late (its message stayed open): the switch went back, or is being tried again.
+            return;
+        }
+        self.admin_switch_until = None;
+        self.broadcast(|_| {
+            Some(AgentToUi::Error {
+                message_id: "err-elevation".into(),
+                detail: detail.clone(),
+            })
+        });
+        // Puts the switch in the windows back.
+        self.broadcast_settings(None);
     }
 
     /// Save the settings if they are pending. A failed save stays pending and is retried after
@@ -1492,6 +1543,7 @@ mod tests {
             settings_launch_until: None,
             activate: Default::default(),
             launch_settings: count_launch,
+            inbox: unbounded().0,
             engine,
             threads: Vec::new(),
             applied: Applied::default(),
@@ -1927,6 +1979,8 @@ mod tests {
     struct FakeElevation {
         cancel: bool,
         no_sid: bool,
+        /// How the helper ends; `None`: this cannot be told.
+        exit: Option<u32>,
         calls: Arc<Mutex<Vec<String>>>,
     }
 
@@ -1940,13 +1994,15 @@ mod tests {
             }
             Ok(UserSid::parse("S-1-5-21-1").unwrap())
         }
-        fn relaunch_elevated(&self, args: &[&str]) -> mp_platform::Result<()> {
+        fn relaunch_elevated(&self, args: &[&str]) -> mp_platform::Result<HelperExit> {
             self.calls.lock().unwrap().push(args.join(" "));
             if self.cancel {
-                Err(mp_platform::Error::ElevationCancelled)
-            } else {
-                Ok(())
+                return Err(mp_platform::Error::ElevationCancelled);
             }
+            let exit = self.exit;
+            Ok(Box::new(move || {
+                exit.ok_or(mp_platform::Error::Unsupported("watching the helper"))
+            }))
         }
     }
 
@@ -1994,6 +2050,44 @@ mod tests {
             [AgentToUi::SettingsApplied { settings, .. }]
                 if !settings.general.work_with_admin_apps
         ));
+    }
+
+    /// A refused helper is reported when it ends, not after `ADMIN_SWITCH_WAIT`.
+    #[test]
+    fn a_refused_helper_puts_the_switch_back_at_once() {
+        let mut app = ui_test_app("admin-refused");
+        app.elevation = Box::new(FakeElevation {
+            exit: Some(crate::elevate::EXIT_REFUSED as u32),
+            ..FakeElevation::default()
+        });
+        let (tx, inbox) = unbounded();
+        app.inbox = tx;
+        let rx = connect(&mut app, 1);
+        hello(&mut app, 1, true);
+        drain(&rx);
+        app.on_msg(AgentMsg::Ui {
+            client: 1,
+            msg: UiToAgent::SetWorkWithAdminApps { enabled: true },
+        });
+        let switch = app.admin_switch_until.expect("the prompt was approved");
+        app.on_msg(inbox.recv_timeout(Duration::from_secs(10)).unwrap());
+        assert!(app.admin_switch_until.is_none());
+        assert!(matches!(
+            drain(&rx).as_slice(),
+            [AgentToUi::Error { message_id, detail }, AgentToUi::SettingsApplied { settings, .. }]
+                if message_id == "err-elevation"
+                    && detail.contains("your own Windows account")
+                    && !settings.general.work_with_admin_apps
+        ));
+
+        // The end of an earlier helper does not end a newer change, and success changes nothing.
+        let newer = switch + Duration::from_secs(1);
+        app.admin_switch_until = Some(newer);
+        for (switch, code) in [(switch, 1), (newer, 0)] {
+            app.on_msg(AgentMsg::HelperEnded { switch, code });
+            assert_eq!(app.admin_switch_until, Some(newer));
+        }
+        assert!(drain(&rx).is_empty());
     }
 
     #[test]

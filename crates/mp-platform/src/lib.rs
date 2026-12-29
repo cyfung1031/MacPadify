@@ -103,6 +103,22 @@ pub fn user_sid() -> Result<sid::UserSid> {
     Err(Error::Unsupported("user SID"))
 }
 
+/// The user signed in to the desktop session this process runs in. That is another one than
+/// [`user_sid`] when the process was started with another account's credentials. An error when the
+/// session has no user, or the account cannot be looked up; unsupported off Windows.
+pub fn session_user_sid() -> Result<sid::UserSid> {
+    #[cfg(windows)]
+    {
+        let text = windows::token::session_user_sid()?;
+        sid::UserSid::parse(&text).ok_or_else(|| Error::Os {
+            api: "ConvertSidToStringSidW",
+            detail: format!("unexpected session user SID {text}"),
+        })
+    }
+    #[cfg(not(windows))]
+    Err(Error::Unsupported("session user SID"))
+}
+
 /// Lets any process take the foreground once: called just before asking the settings window
 /// to show itself, or starting one. Windows lets a background process (the settings window)
 /// bring itself to the front only when the process the user is working with (the agent, after
@@ -278,6 +294,10 @@ pub trait Autostart: Send {
     fn set_mode(&mut self, mode: AutostartMode, ownership: &startup::Ownership) -> Result<()>;
 }
 
+/// Waits for a started helper to end and returns its exit code. It blocks, so call it on a thread
+/// of its own. An error when Windows does not let this process watch the helper.
+pub type HelperExit = Box<dyn FnOnce() -> Result<u32> + Send>;
+
 /// Administrator rights, for working with elevated apps.
 pub trait Elevation: Send {
     /// This process runs elevated.
@@ -285,8 +305,9 @@ pub trait Elevation: Send {
     /// The user the agent runs as, for the elevated helper to compare itself with.
     fn user_sid(&self) -> Result<sid::UserSid>;
     /// Start `macpadify.exe --apply-elevation=<on|off> --for-user=<SID>` elevated (UAC) and
-    /// return. The prompt may be answered with another account; the helper then runs as that one.
-    fn relaunch_elevated(&self, args: &[&str]) -> Result<()>;
+    /// return once it runs. The prompt may be answered with another account; the helper then runs as
+    /// that one.
+    fn relaunch_elevated(&self, args: &[&str]) -> Result<HelperExit>;
 }
 
 /// The app in front, for per-app rules.

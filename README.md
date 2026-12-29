@@ -78,6 +78,9 @@ macpadify --version               show the version
 macpadify --mock [--script f.mprec] [--loop]    mock platform, see docs/TESTING.md
 ```
 
+Run `--restore-windows` and `--uninstall` from your own account. Started with another account's password, they
+change nothing and say so.
+
 At most one of `--settings`, `--restore-windows`, `--uninstall`, `--help` and `--version` may be
 given, and none of them takes `--background`, `--mock`, `--script` or `--loop`. `--script` needs
 `--mock`, and `--loop` needs `--script`. Each option may be given once. A wrong command line exits

@@ -348,7 +348,7 @@ impl Elevation for MockElevation {
     fn user_sid(&self) -> Result<UserSid> {
         Err(Error::Unsupported("elevation on mock platform"))
     }
-    fn relaunch_elevated(&self, _args: &[&str]) -> Result<()> {
+    fn relaunch_elevated(&self, _args: &[&str]) -> Result<crate::HelperExit> {
         Err(Error::Unsupported("elevation on mock platform"))
     }
 }

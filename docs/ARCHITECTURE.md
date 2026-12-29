@@ -96,7 +96,7 @@ Why one executable (decision record):
   The command line is parsed by `crates/macpadify/src/cli.rs` (a pure function, so every rule is
   unit-tested): an invalid line is rejected before logging starts. The error is appended to
   `logs/cli-errors.log` when a logs folder can be resolved, so a second process never rotates the
-  agent's `agent.log`. It is then shown to the user: on the console, or in a message box in the
+  agent's `agent.log`; not for the elevated helper, which may run as another user. It is then shown to the user: on the console, or in a message box in the
   Windows release build (which has no console), except for a `--background` run, which only logs,
   since no one is watching an autostart. The process then exits with code 2. The same rule decides
   the dialog for a missing data folder.

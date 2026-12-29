@@ -317,6 +317,18 @@ pub fn error_shows_dialog(args: &[String]) -> bool {
         .any(|arg| arg.split('=').next() == Some("--background"))
 }
 
+/// Whether a command line that did not parse is written to the error log. Not one for the elevated
+/// helper: it may run as another user, whose data folder is the wrong place, and without a valid
+/// `--for-user` nobody can tell.
+pub fn error_is_logged(args: &[String]) -> bool {
+    !args.iter().any(|arg| {
+        matches!(
+            arg.split('=').next(),
+            Some("--apply-elevation" | "--for-user")
+        )
+    })
+}
+
 /// The canonical name of an option, or `None` if it is not one.
 fn canonical(name: &str) -> Option<&'static str> {
     Some(match name {
@@ -805,6 +817,15 @@ mod tests {
             "--restarts=q",
             "--background"
         ])));
+    }
+
+    #[test]
+    fn a_failed_helper_command_line_is_not_logged() {
+        let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<String>>();
+        assert!(!error_is_logged(&args(&["--apply-elevation=on"])));
+        assert!(!error_is_logged(&args(&["--apply-elevation", "on"])));
+        assert!(!error_is_logged(&args(&["--x", "--for-user=me"])));
+        assert!(error_is_logged(&args(&["--uninstall", "--x"])));
     }
 
     #[test]
