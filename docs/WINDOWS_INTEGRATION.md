@@ -209,7 +209,10 @@ does and goes by that, key by key (`mp-agent/src/handover.rs`):
   they come twice until then. After quitting MacPadify nobody can keep them up.
 - What a registry value was before its first change since sign-in is kept in the volatile key
   `HKCU\Software\MacPadify-until-sign-out`. It survives a restart or crash of MacPadify, and Windows discards it
-  with the user's registry at sign-out, which is when the new values count.
+  with the user's registry at sign-out, which is when the new values count. A value is not changed until this is
+  recorded; the change is retried, and until then the gesture stays where it is. Only the restore on quitting,
+  `--restore-windows` and `--uninstall` goes ahead without it, or the user's settings would stay changed. While
+  the key cannot be read, every value counts as waiting.
 - Each value is read on its own. For one that cannot be read, what was known last holds. If nothing is known,
   a key MacPadify recorded before is taken to be as planned, and any other to be on; scrolling is MacPadify's
   again, with the hook. A key without a recorded original is never written.

@@ -1362,7 +1362,14 @@ impl App {
 
     /// Returns false when it has to be tried again.
     fn apply_windows_plan(&mut self, plan: SystemPlan, restore_removed: bool) -> bool {
-        self.originals.recall(self.system_touchpad.as_ref());
+        if let Err(e) = self.originals.recall(self.system_touchpad.as_ref()) {
+            log::warn!("what waits for a sign-out cannot be read: {e}");
+            if self.originals.blocked().is_none() {
+                self.effect_warnings
+                    .insert("general.manage_windows_gestures", "warn-windows-pending");
+                return false;
+            }
+        }
         // With an originals file that is damaged or another account's, no Windows setting may change.
         // That is not a transient failure, so it is not retried; a settings window is told when it
         // connects, and below when it is found out later.
@@ -2558,6 +2565,60 @@ mod tests {
             assert_eq!(app.applied.mode == Some(RunMode::Off), signed_out);
         }
         assert!(app.effect_warnings.is_empty());
+    }
+
+    /// Nothing is given back while it cannot be recorded that Windows may follow only after a
+    /// sign-out: a restarted agent would not know it, and nobody would scroll.
+    #[test]
+    fn without_a_record_for_the_next_run_scrolling_stays_with_macpadify() {
+        let (mut app, policy, state, paths) = app_after_sign_in("no-record", 0);
+        state.lock().unwrap().no_records = true;
+        let mut off = macpadify_scrolls();
+        off.general.enabled = false;
+        app.set_settings(off, None);
+        let pan = || state.lock().unwrap().values[&K::PanEnabled];
+        let scrolls = |app: &App| {
+            let (s, _) = app.applied.engine.as_ref().unwrap();
+            mp_config::runs_macpadify_scroll(s)
+                && app.applied.mode == Some(RunMode::Basics)
+                && policy.lock().unwrap().wheel
+        };
+        let restart = |app: &mut App| {
+            app.originals = Originals::load(&paths);
+            app.applied = Applied::default();
+            app.handover = Handover::default();
+            app.apply_side_effects();
+        };
+        assert_eq!(pan(), 0, "not changed");
+        assert!(scrolls(&app) && pending(&app));
+        restart(&mut app);
+        assert_eq!(pan(), 0);
+        assert!(scrolls(&app) && pending(&app));
+
+        state.lock().unwrap().no_records = false;
+        app.tick(app.retry_due.unwrap());
+        assert_eq!(pan(), 1);
+        assert!(scrolls(&app) && !pending(&app), "until the sign-out");
+        restart(&mut app);
+        assert!(scrolls(&app));
+        // The record is there but cannot be read for a while.
+        state.lock().unwrap().no_records = true;
+        restart(&mut app);
+        assert!(scrolls(&app) && pending(&app));
+        state.lock().unwrap().no_records = false;
+        state.lock().unwrap().at_sign_in.clear();
+        app.tick(app.retry_due.unwrap());
+        assert!(!scrolls(&app) && !pending(&app), "signed out since");
+    }
+
+    /// Quitting restores Windows' settings even without that record: nobody would do it later.
+    #[test]
+    fn quitting_restores_without_a_record() {
+        let (app, _, state, paths) = app_after_sign_in("quit-no-record", 0);
+        state.lock().unwrap().no_records = true;
+        app.shutdown(false);
+        assert_eq!(state.lock().unwrap().values[&K::PanEnabled], 1);
+        assert!(!paths.windows_originals().exists());
     }
 
     /// One key is put back and leaves the record while another one fails: that Windows was to

@@ -225,6 +225,8 @@ pub struct WindowsSystemTouchpad {
     key: &'static str,
     /// Volatile key with the value of each registry setting before its first change since sign-in.
     before: &'static str,
+    /// See [`SystemTouchpad::change_unrecorded`].
+    unrecorded: bool,
 }
 
 /// See [`WindowsSystemTouchpad::before`]. Right under `Software`, so that no parent has to be made.
@@ -267,6 +269,7 @@ impl WindowsSystemTouchpad {
         WindowsSystemTouchpad {
             key: PRECISION_TOUCHPAD_KEY,
             before: BEFORE_KEY,
+            unrecorded: false,
         }
     }
 
@@ -363,24 +366,27 @@ impl SystemTouchpad for WindowsSystemTouchpad {
         self.set_registry(keys.iter().map(|k| (*k, None)), changed)
     }
 
-    fn at_sign_in(&self) -> BTreeMap<SystemTouchpadKey, Option<u32>> {
+    fn at_sign_in(&self) -> Result<BTreeMap<SystemTouchpadKey, Option<u32>>> {
         let mut found = BTreeMap::new();
         for key in ALL_KEYS {
-            match registry::read_string(self.before, Self::registry_value(key)) {
-                Ok(None) => {}
-                Ok(Some(text)) if text == NO_VALUE => {
-                    found.insert(key, None);
-                }
-                Ok(Some(text)) => match text.parse() {
-                    Ok(value) => {
-                        found.insert(key, Some(value));
-                    }
-                    Err(_) => log::warn!("{key:?}: no value at sign-in in {text:?}"),
-                },
-                Err(e) => log::warn!("the value of {key:?} at sign-in cannot be read: {e}"),
-            }
+            let name = Self::registry_value(key);
+            let Some(text) = registry::read_string(self.before, name)? else {
+                continue;
+            };
+            let value = match text.as_str() {
+                NO_VALUE => None,
+                _ => Some(text.parse().map_err(|_| Error::Os {
+                    api: "values at sign-in",
+                    detail: format!("{name} is {text:?}"),
+                })?),
+            };
+            found.insert(key, value);
         }
-        found
+        Ok(found)
+    }
+
+    fn change_unrecorded(&mut self) {
+        self.unrecorded = true;
     }
 }
 
@@ -406,8 +412,12 @@ impl WindowsSystemTouchpad {
             wanted,
             |key| registry::read_dword(self.key, Self::registry_value(key)),
             |key, before, value| {
-                // First, so that it is known even if this process ends right after the change.
+                // First, and no change without it: after a restart nobody would know that Windows
+                // may still go by the old value.
                 if let Err(e) = self.remember(key, before) {
+                    if !self.unrecorded {
+                        return Err(e);
+                    }
                     log::warn!("the value of {key:?} at sign-in cannot be recorded: {e}");
                 }
                 match value {
@@ -526,6 +536,7 @@ mod tests {
         let mut t = WindowsSystemTouchpad {
             key: r"Software\MacPadify-test-touchpad",
             before: r"Software\MacPadify-test-until-sign-out",
+            unrecorded: false,
         };
         for key in ALL_KEYS {
             registry::delete_value(t.before, WindowsSystemTouchpad::registry_value(key)).unwrap();
@@ -561,13 +572,14 @@ mod tests {
         let later = WindowsSystemTouchpad {
             key: t.key,
             before: t.before,
+            unrecorded: false,
         };
-        assert_eq!(later.at_sign_in(), keys.map(|k| (k, None)).into());
+        assert_eq!(later.at_sign_in().unwrap(), keys.map(|k| (k, None)).into());
         registry::delete_value(t.before, WindowsSystemTouchpad::registry_value(keys[1])).unwrap();
         registry::write_dword(t.key, WindowsSystemTouchpad::registry_value(keys[1]), 7).unwrap();
         t.apply(TouchpadBackend::Registry, &plan, &mut Changes::new())
             .unwrap();
-        assert_eq!(later.at_sign_in()[&keys[1]], Some(7));
+        assert_eq!(later.at_sign_in().unwrap()[&keys[1]], Some(7));
         t.remove(&keys, &mut Changes::new()).unwrap();
         // A value of another type cannot be read as a number. It does not hide the other one.
         let name = WindowsSystemTouchpad::registry_value(keys[0]);
@@ -577,6 +589,35 @@ mod tests {
         registry::delete_value(t.key, name).unwrap();
         // Reading never fails on this machine, SPI or not.
         t.capabilities().unwrap();
+    }
+
+    /// Without a record of what it was, a value stays, unless this is the last restore.
+    #[test]
+    fn nothing_is_changed_without_a_record_of_the_value_at_sign_in() {
+        let mut t = WindowsSystemTouchpad {
+            key: r"Software\MacPadify-test-unrecorded",
+            // Longer than the name of a key can be, so it cannot be created.
+            before: Box::leak(format!(r"Software\{}", "x".repeat(300)).into_boxed_str()),
+            unrecorded: false,
+        };
+        let name = WindowsSystemTouchpad::registry_value(K::PanEnabled);
+        registry::write_dword(t.key, name, 1).unwrap();
+        let mut plan = SystemPlan::default();
+        plan.0.insert(K::PanEnabled, 0);
+        let mut changed = Changes::new();
+        assert!(t
+            .apply(TouchpadBackend::Registry, &plan, &mut changed)
+            .is_err());
+        assert!(t.remove(&[K::PanEnabled], &mut changed).is_err());
+        assert_eq!(registry::read_dword(t.key, name).unwrap(), Some(1));
+        assert!(changed.is_empty());
+
+        t.change_unrecorded();
+        t.apply(TouchpadBackend::Registry, &plan, &mut changed)
+            .unwrap();
+        assert_eq!(registry::read_dword(t.key, name).unwrap(), Some(0));
+        assert_eq!(changed, [(K::PanEnabled, Some(1))]);
+        registry::delete_value(t.key, name).unwrap();
     }
 
     /// One value that cannot be written hides neither the ones before it nor the ones after.

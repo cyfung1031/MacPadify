@@ -117,8 +117,9 @@ pub struct Originals {
     /// What the registry held when a key was first changed since the user signed in: what Windows may
     /// still go by until the user signs out.
     in_effect: BTreeMap<SystemTouchpadKey, Option<u32>>,
-    /// What earlier runs since sign-in changed was added to `in_effect`.
-    recalled: bool,
+    /// Whether what earlier runs changed since sign-in was added to `in_effect`; an error while it
+    /// cannot be read.
+    recalled: Option<Result<(), ()>>,
     /// Waiting for the lock ends here even if [`LOCK_WAIT`] is longer.
     lock_until: Option<Instant>,
     /// Keys whose registry value differs from `in_effect`.
@@ -194,22 +195,25 @@ impl Originals {
             owner,
             blocked,
             in_effect: BTreeMap::new(),
-            recalled: false,
+            recalled: None,
             lock_until: None,
             after_signout: BTreeSet::new(),
             windows_does: BTreeMap::new(),
         }
     }
 
-    /// Takes over what an earlier run changed since the user signed in. Only the first call does.
-    pub fn recall(&mut self, touchpad: &dyn SystemTouchpad) {
-        if std::mem::replace(&mut self.recalled, true) {
-            return;
+    /// Takes over what an earlier run changed since the user signed in, unless that is done. After
+    /// an error every registry value may be one that waits for the sign-out.
+    pub fn recall(&mut self, touchpad: &dyn SystemTouchpad) -> mp_platform::Result<()> {
+        if self.recalled == Some(Ok(())) {
+            return Ok(());
         }
-        let earlier = touchpad.at_sign_in();
+        self.recalled = Some(Err(()));
+        let earlier = touchpad.at_sign_in()?;
+        self.recalled = Some(Ok(()));
         let keys: Vec<SystemTouchpadKey> = earlier.keys().copied().collect();
         if keys.is_empty() {
-            return;
+            return Ok(());
         }
         for (key, before) in earlier {
             self.in_effect.entry(key).or_insert(before);
@@ -217,6 +221,12 @@ impl Originals {
         }
         // This settles the ones that are back at their value.
         self.does_windows(touchpad, &keys);
+        Ok(())
+    }
+
+    /// Whether Windows may still go by another value of `key`, for all that is known.
+    fn may_wait(&self, key: &SystemTouchpadKey) -> bool {
+        self.after_signout.contains(key) || self.recalled == Some(Err(()))
     }
 
     /// What is known about Windows doing the gesture of each key. A value of 0 means that it does
@@ -248,9 +258,13 @@ impl Originals {
             None => Does::Unknown {
                 recorded: self.originals.contains_key(key),
             },
-            Some(set) if self.after_signout.contains(key) => Does::Unsettled {
+            Some(set) if self.may_wait(key) => Does::Unsettled {
                 set: *set,
-                before: self.in_effect.get(key) != Some(&Some(0)),
+                before: match self.in_effect.get(key) {
+                    Some(value) => *value != Some(0),
+                    // Not known: as if it had been the other way.
+                    None => !*set,
+                },
             },
             Some(set) => Does::Known(*set),
         };
@@ -266,7 +280,7 @@ impl Originals {
             Some(Original::Registry(v) | Original::Live(v) | Original::Unknown(v)) => {
                 restoring && *v != 0
             }
-            None => self.after_signout.contains(&key) && self.windows_does.get(&key) == Some(&true),
+            None => self.may_wait(&key) && self.windows_does.get(&key) == Some(&true),
         }
     }
 
@@ -444,6 +458,8 @@ impl Originals {
             return Ok(());
         }
         let _lock = self.lock()?;
+        // MacPadify quits or is removed: the values matter more than knowing what waits.
+        touchpad.change_unrecorded();
         let keys: Vec<SystemTouchpadKey> = self.originals.keys().copied().collect();
         self.restore_keys(touchpad, &keys)
     }
@@ -893,8 +909,11 @@ mod tests {
             self.snapshot();
             self.inner.remove(keys, changed)
         }
-        fn at_sign_in(&self) -> BTreeMap<K, Option<u32>> {
+        fn at_sign_in(&self) -> mp_platform::Result<BTreeMap<K, Option<u32>>> {
             self.inner.at_sign_in()
+        }
+        fn change_unrecorded(&mut self) {
+            self.inner.change_unrecorded();
         }
     }
 
@@ -1485,7 +1504,7 @@ mod tests {
         // The user undoes one in Windows' own settings.
         state.lock().unwrap().values.insert(K::ZoomEnabled, 1);
         let mut second = Originals::load(&paths);
-        second.recall(&mock);
+        second.recall(&mock).unwrap();
         assert!(second.needs_signout());
         let does = second.does_windows(&mock, &keys);
         let waiting = Does::Unsettled {
@@ -1497,7 +1516,7 @@ mod tests {
 
         state.lock().unwrap().at_sign_in.clear();
         let mut third = Originals::load(&paths);
-        third.recall(&mock);
+        third.recall(&mock).unwrap();
         assert!(!third.needs_signout());
         assert_eq!(
             third.does_windows(&mock, &keys)[&K::PanEnabled],

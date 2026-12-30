@@ -287,7 +287,12 @@ pub trait SystemTouchpad: Send {
     fn remove(&mut self, keys: &[SystemTouchpadKey], changed: &mut Changes) -> Result<()>;
     /// What each registry value was when it was first changed since the user signed in, by this
     /// process or an earlier one: what Windows may still go by.
-    fn at_sign_in(&self) -> BTreeMap<SystemTouchpadKey, Option<u32>>;
+    /// Such a value is not changed when this cannot be recorded, see
+    /// [`SystemTouchpad::change_unrecorded`].
+    fn at_sign_in(&self) -> Result<BTreeMap<SystemTouchpadKey, Option<u32>>>;
+    /// From now on values are changed even if [`SystemTouchpad::at_sign_in`] cannot be recorded. For
+    /// the restore before MacPadify quits or is removed: what is not restored then stays changed.
+    fn change_unrecorded(&mut self);
 }
 
 // ───────────────────────────── lifecycle ─────────────────────────────

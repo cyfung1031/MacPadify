@@ -226,12 +226,41 @@ pub struct TouchpadState {
     /// a sign-out.
     #[cfg(feature = "test-support")]
     pub at_sign_in: BTreeMap<SystemTouchpadKey, Option<u32>>,
+    /// `at_sign_in` cannot be read or added to.
+    #[cfg(feature = "test-support")]
+    pub no_records: bool,
+    /// `SystemTouchpad::change_unrecorded` was called.
+    #[cfg(feature = "test-support")]
+    pub change_unrecorded: bool,
     /// What the touchpad supports besides the basics: haptic feedback, click force.
     #[cfg(feature = "test-support")]
     pub haptics: bool,
     /// See `haptics`.
     #[cfg(feature = "test-support")]
     pub click_force: bool,
+}
+
+#[cfg(feature = "test-support")]
+impl TouchpadState {
+    /// Records a change of `key` to `value` that waits for a sign-out. `false`: it must not be made.
+    fn record(
+        &mut self,
+        key: SystemTouchpadKey,
+        value: Option<u32>,
+        changed: &mut Changes,
+    ) -> bool {
+        let before = self.values.get(&key).copied();
+        if !self.registry_needs_signout || before == value {
+            return true;
+        }
+        if !self.no_records {
+            self.at_sign_in.entry(key).or_insert(before);
+        } else if !self.at_sign_in.contains_key(&key) && !self.change_unrecorded {
+            return false;
+        }
+        changed.push((key, before));
+        true
+    }
 }
 
 /// One call on the touchpad mock, for tests that check the order of writes.
@@ -337,19 +366,19 @@ impl SystemTouchpad for MemorySystemTouchpad {
             }
         }
         #[cfg(feature = "test-support")]
-        let (count, fails) = match s.fail_after_keys.take() {
+        let (count, mut fails) = match s.fail_after_keys.take() {
             Some(n) => (n, true),
             None => (usize::MAX, false),
         };
         #[cfg(not(feature = "test-support"))]
         let (count, fails) = (usize::MAX, false);
         for (k, v) in plan.0.iter().take(count) {
-            let before = s.values.insert(*k, *v);
             #[cfg(feature = "test-support")]
-            if s.registry_needs_signout && before != Some(*v) {
-                s.at_sign_in.entry(*k).or_insert(before);
-                changed.push((*k, before));
+            if !s.record(*k, Some(*v), changed) {
+                fails = true;
+                continue;
             }
+            s.values.insert(*k, *v);
         }
         if fails {
             return Err(Error::Os {
@@ -367,26 +396,36 @@ impl SystemTouchpad for MemorySystemTouchpad {
             s.calls.push(TouchpadCall::Remove(keys.to_vec()));
             take_failure(&mut s.fail_removes, "remove touchpad")?;
         }
+        let mut result = Ok(());
         for key in keys {
-            let before = s.values.remove(key);
             #[cfg(feature = "test-support")]
-            if s.registry_needs_signout && before.is_some() {
-                s.at_sign_in.entry(*key).or_insert(before);
-                changed.push((*key, before));
+            if !s.record(*key, None, changed) {
+                result = Err(Error::Unsupported("records"));
+                continue;
             }
+            s.values.remove(key);
         }
-        Ok(())
-    }
-    fn at_sign_in(&self) -> BTreeMap<SystemTouchpadKey, Option<u32>> {
-        #[cfg(feature = "test-support")]
-        return self
-            .0
-            .lock()
-            .expect("touchpad mock lock")
-            .at_sign_in
-            .clone();
         #[cfg(not(feature = "test-support"))]
-        BTreeMap::new()
+        let _ = &mut result;
+        result
+    }
+    fn at_sign_in(&self) -> Result<BTreeMap<SystemTouchpadKey, Option<u32>>> {
+        #[cfg(feature = "test-support")]
+        {
+            let s = self.0.lock().expect("touchpad mock lock");
+            if s.no_records {
+                return Err(Error::Unsupported("records"));
+            }
+            Ok(s.at_sign_in.clone())
+        }
+        #[cfg(not(feature = "test-support"))]
+        Ok(BTreeMap::new())
+    }
+    fn change_unrecorded(&mut self) {
+        #[cfg(feature = "test-support")]
+        {
+            self.0.lock().expect("touchpad mock lock").change_unrecorded = true;
+        }
     }
 }
 
