@@ -12,10 +12,12 @@
 #include <servprov.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <functional>
 #include <string>
+#include <thread>
 #include <vector>
 #pragma comment(lib, "user32")
 #pragma comment(lib, "gdi32")
@@ -211,6 +213,18 @@ static void lift() {
   report(true);
   down.clear();
 }
+// `blueFrom` while the fingers rest: a touchpad that says nothing has none on it.
+static int blueNow(const char* name) {
+  int x = 0;
+  std::atomic<bool> done{false};
+  std::thread look([&] {
+    x = blueFrom(name);
+    done = true;
+  });
+  while (!done) report();
+  look.join();
+  return x;
+}
 static void hand(int n) {
   std::vector<P> at{{32, 32}, {44, 30}, {56, 30}, {68, 33}};
   land({at.begin(), at.begin() + n});
@@ -229,14 +243,14 @@ static void gestures() {
   hand(4);
   move(-10, 0, 250);
   rest(120);
-  int near_ = blueFrom("left-10mm");
+  int close = blueNow("left-10mm");
   move(-12, 0, 300);
   rest(120);
-  int far_ = blueFrom("left-22mm");
+  int further = blueNow("left-22mm");
   bool still = desktop() == 1;
   char text[200];
-  sprintf_s(text, "the next desktop comes in with the fingers: from %d%%, then %d%% of the width", near_, far_);
-  check(still && near_ < 100 && far_ < near_ - 10, text);
+  sprintf_s(text, "the next desktop comes in with the fingers: from %d%%, then %d%% of the width", close, further);
+  check(still && close < 100 && further < close - 10, text);
   lift();
   desktopIs(2, "four fingers left");
   hand(4);
@@ -250,6 +264,11 @@ static void gestures() {
   rest(100);
   lift();
   desktopIs(1, "left and back again");
+  hand(4);
+  move(-7, 0, 300);
+  rest(100);
+  lift();
+  desktopIs(1, "a little to the left, slowly");
 
   hand(4);
   move(-9, 0, 48);

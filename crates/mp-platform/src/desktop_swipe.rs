@@ -137,6 +137,9 @@ fn one_swipe(
             }
         }
     };
+    log::debug!(
+        "desktops {before:?}, next {forward}: {mm:.1} mm, moved {shift:.2}, commit {commit}"
+    );
     if follows {
         finish(stage, shift, commit);
     }
