@@ -25,6 +25,8 @@ jobs:
           cl /nologo /std:c++17 /EHsc probe.cpp || exit /b 1
           ver
           reg query HKCU\Software\Microsoft\Windows\CurrentVersion\PrecisionTouchPad
+          taskkill /f /im WWAHost.exe /im UserOOBEBroker.exe /im CloudExperienceHostBroker.exe /im SystemSettings.exe /im oobe.exe
+          tasklist /v /fi "sessionname eq console" | findstr /i "oobe wwa explorer Cloud Shell"
           probe.exe
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
