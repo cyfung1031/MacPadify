@@ -59,6 +59,8 @@ hardware yet. See `docs/ROADMAP.md` for the phases.
 - While Windows' touchpad settings cannot all be changed or restored, each gesture is done by the one side that
   has it: nothing is done twice, and MacPadify keeps up scrolling, pinch zoom and the secondary click until
   Windows has them back. Before, scrolling could stop when the saved original settings were damaged.
+- Switching MacPadify off no longer stops scrolling, pinch zoom or right-clicks on Windows versions that take
+  them back only after a sign-out: MacPadify goes on with these until then, and says so.
 - One Windows setting that cannot be read no longer keeps the others from being changed.
 - With several touchpads, a gesture on one no longer swallows a click on another.
 - A mouse hook that hangs does not hold up quitting or restoring Windows' settings.

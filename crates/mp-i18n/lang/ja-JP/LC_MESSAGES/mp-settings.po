@@ -787,6 +787,9 @@ msgstr "デバイス名の代わりに表示します。空 = デバイス名"
 msgid "Sign out of Windows and in again if a gesture still does what Windows set: some touchpad changes only take effect then."
 msgstr "ジェスチャがまだ Windows の設定どおりに動く場合は、サインアウトしてからサインインし直してください。タッチパッドの変更には、そのとき初めて有効になるものがあります。"
 
+msgid "Sign out of Windows and in again to finish. Until then MacPadify goes on with scrolling, pinch zoom or right-clicks that Windows may not do yet, even while it is off."
+msgstr "完了するには、サインアウトしてからサインインし直してください。それまでは、Windows がまだ行わない可能性のあるスクロール、ピンチによるズーム、右クリックを、オフの間も MacPadify が続けます。"
+
 msgid "Slide two fingers to scroll"
 msgstr "2 本の指を滑らせてスクロール"
 

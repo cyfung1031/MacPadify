@@ -1,12 +1,13 @@
 //! Registry values, per user (`HKEY_CURRENT_USER`) unless noted: `RegGetValueW`, `RegSetKeyValueW`,
 //! `RegDeleteKeyValueW`. Used by autostart (the `Run` value) and the touchpad settings
-//! (`PrecisionTouchPad` DWORDs). A missing key or value reads as `None` and deletes as success.
+//! (`PrecisionTouchPad` DWORDs), with a volatile key for what lasts until sign-out. A missing key or value reads as `None` and deletes as success.
 
-use windows::core::HSTRING;
+use windows::core::{HSTRING, PCWSTR};
 use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, WIN32_ERROR};
 use windows::Win32::System::Registry::{
-    RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE,
-    REG_DWORD, REG_SZ, RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
+    RegCloseKey, RegCreateKeyExW, RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW, HKEY,
+    HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, REG_DWORD, REG_OPTION_VOLATILE, REG_SZ,
+    RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
 };
 
 use crate::{Error, Result};
@@ -126,6 +127,31 @@ pub fn write_string(subkey: &str, name: &str, value: &str) -> Result<()> {
         )
     };
     check("RegSetKeyValueW", status)
+}
+
+/// Creates `subkey` so that it lasts until the user signs out, when Windows unloads the user's
+/// registry. A key that is there already stays as it is. Its parent must exist, or that would be
+/// volatile too.
+pub fn create_volatile(subkey: &str) -> Result<()> {
+    let mut key = HKEY::default();
+    // SAFETY: an owned string and a valid out pointer; no class and default security.
+    let status = unsafe {
+        RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            &HSTRING::from(subkey),
+            None,
+            PCWSTR::null(),
+            REG_OPTION_VOLATILE,
+            KEY_QUERY_VALUE,
+            None,
+            &mut key,
+            None,
+        )
+    };
+    check("RegCreateKeyExW", status)?;
+    // SAFETY: the key opened above, closed once.
+    let _ = unsafe { RegCloseKey(key) };
+    Ok(())
 }
 
 /// Deletes a value; a missing key or value is success.

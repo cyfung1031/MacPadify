@@ -11,6 +11,7 @@
 //! - The caller names the backend of every write. A key read from one is never written to the
 //!   other because SPI came or went in between: that would leave a value nobody restores.
 
+use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::time::Duration;
 
@@ -222,7 +223,37 @@ fn broadcast_change(action: u32) {
 pub struct WindowsSystemTouchpad {
     /// Registry key of the DWORD values (a scratch key in tests).
     key: &'static str,
+    /// Volatile key with the value of each registry setting before its first change since sign-in.
+    before: &'static str,
 }
+
+/// See [`WindowsSystemTouchpad::before`]. Right under `Software`, so that no parent has to be made.
+const BEFORE_KEY: &str = r"Software\MacPadify-until-sign-out";
+/// The record of a setting that had no value.
+const NO_VALUE: &str = "none";
+
+/// Every setting that can be in the registry.
+const ALL_KEYS: [SystemTouchpadKey; 16] = {
+    use SystemTouchpadKey::*;
+    [
+        TapEnabled,
+        TapAndDragEnabled,
+        TwoFingerTapEnabled,
+        RightClickZoneEnabled,
+        PanEnabled,
+        ZoomEnabled,
+        ScrollDirectionReversed,
+        CursorSpeed,
+        AllowActiveWhenMousePresent,
+        FeedbackEnabled,
+        FeedbackIntensity,
+        ClickForceSensitivity,
+        ThreeFingerSlideEnabled,
+        ThreeFingerTapEnabled,
+        FourFingerSlideEnabled,
+        FourFingerTapEnabled,
+    ]
+};
 
 impl Default for WindowsSystemTouchpad {
     fn default() -> Self {
@@ -235,6 +266,7 @@ impl WindowsSystemTouchpad {
     pub fn new() -> Self {
         WindowsSystemTouchpad {
             key: PRECISION_TOUCHPAD_KEY,
+            before: BEFORE_KEY,
         }
     }
 
@@ -330,9 +362,40 @@ impl SystemTouchpad for WindowsSystemTouchpad {
     fn remove(&mut self, keys: &[SystemTouchpadKey], changed: &mut Changes) -> Result<()> {
         self.set_registry(keys.iter().map(|k| (*k, None)), changed)
     }
+
+    fn at_sign_in(&self) -> BTreeMap<SystemTouchpadKey, Option<u32>> {
+        let mut found = BTreeMap::new();
+        for key in ALL_KEYS {
+            match registry::read_string(self.before, Self::registry_value(key)) {
+                Ok(None) => {}
+                Ok(Some(text)) if text == NO_VALUE => {
+                    found.insert(key, None);
+                }
+                Ok(Some(text)) => match text.parse() {
+                    Ok(value) => {
+                        found.insert(key, Some(value));
+                    }
+                    Err(_) => log::warn!("{key:?}: no value at sign-in in {text:?}"),
+                },
+                Err(e) => log::warn!("the value of {key:?} at sign-in cannot be read: {e}"),
+            }
+        }
+        found
+    }
 }
 
 impl WindowsSystemTouchpad {
+    /// Records what `key` was, unless an earlier change since sign-in did.
+    fn remember(&self, key: SystemTouchpadKey, before: Option<u32>) -> Result<()> {
+        let name = Self::registry_value(key);
+        if registry::read_string(self.before, name)?.is_some() {
+            return Ok(());
+        }
+        registry::create_volatile(self.before)?;
+        let text = before.map_or_else(|| NO_VALUE.to_owned(), |v| v.to_string());
+        registry::write_string(self.before, name, &text)
+    }
+
     fn set_registry(
         &self,
         wanted: impl Iterator<Item = (SystemTouchpadKey, Option<u32>)>,
@@ -342,9 +405,15 @@ impl WindowsSystemTouchpad {
         let result = set_each(
             wanted,
             |key| registry::read_dword(self.key, Self::registry_value(key)),
-            |key, value| match value {
-                Some(v) => registry::write_dword(self.key, Self::registry_value(key), v),
-                None => registry::delete_value(self.key, Self::registry_value(key)),
+            |key, before, value| {
+                // First, so that it is known even if this process ends right after the change.
+                if let Err(e) = self.remember(key, before) {
+                    log::warn!("the value of {key:?} at sign-in cannot be recorded: {e}");
+                }
+                match value {
+                    Some(v) => registry::write_dword(self.key, Self::registry_value(key), v),
+                    None => registry::delete_value(self.key, Self::registry_value(key)),
+                }
             },
             changed,
         );
@@ -357,19 +426,19 @@ impl WindowsSystemTouchpad {
 }
 
 /// Gives every key its wanted value (`None`: no value) where it has another one, and adds those to
-/// `changed` with the value before. A key that fails does not keep the others from it; the first
+/// `changed` with the value before. `write` gets the key, that value and the wanted one. A key that fails does not keep the others from it; the first
 /// error is returned.
 fn set_each(
     wanted: impl Iterator<Item = (SystemTouchpadKey, Option<u32>)>,
     read: impl Fn(SystemTouchpadKey) -> Result<Option<u32>>,
-    write: impl Fn(SystemTouchpadKey, Option<u32>) -> Result<()>,
+    write: impl Fn(SystemTouchpadKey, Option<u32>, Option<u32>) -> Result<()>,
     changed: &mut Changes,
 ) -> Result<()> {
     let mut result = Ok(());
     for (key, value) in wanted {
         let one = read(key).and_then(|before| {
             if before != value {
-                write(key, value)?;
+                write(key, before, value)?;
                 changed.push((key, before));
             }
             Ok(())
@@ -456,7 +525,11 @@ mod tests {
     fn registry_keys_apply_read_and_remove_on_a_scratch_key() {
         let mut t = WindowsSystemTouchpad {
             key: r"Software\MacPadify-test-touchpad",
+            before: r"Software\MacPadify-test-until-sign-out",
         };
+        for key in ALL_KEYS {
+            registry::delete_value(t.before, WindowsSystemTouchpad::registry_value(key)).unwrap();
+        }
         let mut plan = SystemPlan::default();
         plan.0.insert(K::ThreeFingerSlideEnabled, 0);
         plan.0.insert(K::FourFingerTapEnabled, 1);
@@ -480,6 +553,22 @@ mod tests {
         t.remove(&keys, &mut removed).unwrap();
         assert_eq!(removed, [(keys[0], Some(0)), (keys[1], Some(1))]);
         assert_eq!(read(&t, keys[0]).unwrap(), registry(None));
+        // The first value since sign-in counts, for a later process too.
+        plan.0.insert(K::FourFingerTapEnabled, 0);
+        t.apply(TouchpadBackend::Registry, &plan, &mut Changes::new())
+            .unwrap();
+        t.remove(&keys, &mut Changes::new()).unwrap();
+        let later = WindowsSystemTouchpad {
+            key: t.key,
+            before: t.before,
+        };
+        assert_eq!(later.at_sign_in(), keys.map(|k| (k, None)).into());
+        registry::delete_value(t.before, WindowsSystemTouchpad::registry_value(keys[1])).unwrap();
+        registry::write_dword(t.key, WindowsSystemTouchpad::registry_value(keys[1]), 7).unwrap();
+        t.apply(TouchpadBackend::Registry, &plan, &mut Changes::new())
+            .unwrap();
+        assert_eq!(later.at_sign_in()[&keys[1]], Some(7));
+        t.remove(&keys, &mut Changes::new()).unwrap();
         // A value of another type cannot be read as a number. It does not hide the other one.
         let name = WindowsSystemTouchpad::registry_value(keys[0]);
         registry::write_string(t.key, name, "text").unwrap();
@@ -502,7 +591,7 @@ mod tests {
         let result = set_each(
             keys.into_iter().map(|k| (k, Some(0))),
             |_| Ok(Some(1)),
-            |key, _| match key {
+            |key, _, _| match key {
                 K::ZoomEnabled => Err(refused(key)),
                 _ => Ok(()),
             },

@@ -703,6 +703,9 @@ fn warning_id_text(message_id: &str) -> &'static str {
         "warn-hook-missing" => {
             "Not in effect: Windows did not let MacPadify watch the mouse, so Windows keeps doing this itself. MacPadify keeps trying."
         }
+        "warn-windows-signout-basics" => {
+            "Sign out of Windows and in again to finish. Until then MacPadify goes on with scrolling, pinch zoom or right-clicks that Windows may not do yet, even while it is off."
+        }
         "warn-windows-signout" => {
             "Sign out of Windows and in again if a gesture still does what Windows set: some touchpad changes only take effect then."
         }

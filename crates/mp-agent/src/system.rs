@@ -114,9 +114,11 @@ pub struct Originals {
     /// Why no Windows setting may change: the originals file is damaged, unreadable or not this
     /// account's.
     blocked: Option<String>,
-    /// What the registry held when this process first changed a key: what Windows may still go by
-    /// until the user signs out.
+    /// What the registry held when a key was first changed since the user signed in: what Windows may
+    /// still go by until the user signs out.
     in_effect: BTreeMap<SystemTouchpadKey, Option<u32>>,
+    /// What earlier runs since sign-in changed was added to `in_effect`.
+    recalled: bool,
     /// Waiting for the lock ends here even if [`LOCK_WAIT`] is longer.
     lock_until: Option<Instant>,
     /// Keys whose registry value differs from `in_effect`.
@@ -192,10 +194,29 @@ impl Originals {
             owner,
             blocked,
             in_effect: BTreeMap::new(),
+            recalled: false,
             lock_until: None,
             after_signout: BTreeSet::new(),
             windows_does: BTreeMap::new(),
         }
+    }
+
+    /// Takes over what an earlier run changed since the user signed in. Only the first call does.
+    pub fn recall(&mut self, touchpad: &dyn SystemTouchpad) {
+        if std::mem::replace(&mut self.recalled, true) {
+            return;
+        }
+        let earlier = touchpad.at_sign_in();
+        let keys: Vec<SystemTouchpadKey> = earlier.keys().copied().collect();
+        if keys.is_empty() {
+            return;
+        }
+        for (key, before) in earlier {
+            self.in_effect.entry(key).or_insert(before);
+            self.after_signout.insert(key);
+        }
+        // This settles the ones that are back at their value.
+        self.does_windows(touchpad, &keys);
     }
 
     /// What is known about Windows doing the gesture of each key. A value of 0 means that it does
@@ -217,6 +238,7 @@ impl Originals {
                     let place = self.originals.get(&key).and_then(place);
                     if place.is_none_or(|p| p == r.backend) {
                         self.windows_does.insert(key, r.value != Some(0));
+                        self.settle(key, r.value);
                     }
                 }
                 Err(e) => log::warn!("the Windows setting {key:?} cannot be read: {e}"),
@@ -235,12 +257,17 @@ impl Originals {
         keys.iter().map(|key| (*key, known(key))).collect()
     }
 
-    /// Whether `key` is recorded with an original that lets Windows do its gesture.
-    pub fn windows_did(&self, key: SystemTouchpadKey) -> bool {
-        self.originals.get(&key).is_some_and(|o| match o {
-            Original::Absent => true,
-            Original::Registry(v) | Original::Live(v) | Original::Unknown(v) => *v != 0,
-        })
+    /// Whether Windows is to do the gesture of `key`, which left the plan. `restoring`: such keys go
+    /// back to their originals. One that went back is no longer recorded, but Windows may do it only
+    /// after a sign-out.
+    pub fn returns(&self, key: SystemTouchpadKey, restoring: bool) -> bool {
+        match self.originals.get(&key) {
+            Some(Original::Absent) => restoring,
+            Some(Original::Registry(v) | Original::Live(v) | Original::Unknown(v)) => {
+                restoring && *v != 0
+            }
+            None => self.after_signout.contains(&key) && self.windows_does.get(&key) == Some(&true),
+        }
     }
 
     /// Why Windows settings are left alone: the originals file is damaged, or not this account's.
@@ -866,6 +893,9 @@ mod tests {
             self.snapshot();
             self.inner.remove(keys, changed)
         }
+        fn at_sign_in(&self) -> BTreeMap<K, Option<u32>> {
+            self.inner.at_sign_in()
+        }
     }
 
     fn sid(text: &str) -> Option<UserSid> {
@@ -1442,6 +1472,39 @@ mod tests {
         assert!(!originals.needs_signout());
     }
 
+    /// A new process knows what waits for the sign-out; after it, nothing does.
+    #[test]
+    fn what_waits_for_the_signout_survives_a_restart() {
+        let paths = scratch_paths("signout-restart");
+        let (mut mock, state) = touchpad(&[(K::PanEnabled, 1), (K::ZoomEnabled, 1)]);
+        state.lock().unwrap().registry_needs_signout = true;
+        let keys = [K::PanEnabled, K::ZoomEnabled];
+        let wanted = plan(&[(K::PanEnabled, 0), (K::ZoomEnabled, 0)]);
+        let mut first = Originals::load(&paths);
+        first.apply_plan(&mut mock, &wanted, true).unwrap();
+        // The user undoes one in Windows' own settings.
+        state.lock().unwrap().values.insert(K::ZoomEnabled, 1);
+        let mut second = Originals::load(&paths);
+        second.recall(&mock);
+        assert!(second.needs_signout());
+        let does = second.does_windows(&mock, &keys);
+        let waiting = Does::Unsettled {
+            set: false,
+            before: true,
+        };
+        assert_eq!(does[&K::PanEnabled], waiting);
+        assert_eq!(does[&K::ZoomEnabled], Does::Known(true));
+
+        state.lock().unwrap().at_sign_in.clear();
+        let mut third = Originals::load(&paths);
+        third.recall(&mock);
+        assert!(!third.needs_signout());
+        assert_eq!(
+            third.does_windows(&mock, &keys)[&K::PanEnabled],
+            Does::Known(false)
+        );
+    }
+
     /// What Windows does is read where the key belongs; elsewhere, or when nothing can be read, the
     /// last thing known holds.
     #[test]
@@ -1462,7 +1525,8 @@ mod tests {
         assert_eq!(does(&mut originals, &mock), [true, true]);
         let wanted = plan(&[(K::PanEnabled, 0), (K::ThreeFingerSlideEnabled, 0)]);
         originals.apply_plan(&mut mock, &wanted, true).unwrap();
-        assert!(keys.iter().all(|k| originals.windows_did(*k)));
+        assert!(keys.iter().all(|k| originals.returns(*k, true)));
+        assert!(!originals.returns(K::PanEnabled, false));
         state.lock().unwrap().live = None;
         assert_eq!(does(&mut originals, &mock), [false, false], "SPI is away");
         state.lock().unwrap().live = pan(1);

@@ -787,6 +787,9 @@ msgstr "取代裝置名稱顯示。留空 = 裝置名稱"
 msgid "Sign out of Windows and in again if a gesture still does what Windows set: some touchpad changes only take effect then."
 msgstr "如果某個手勢仍依 Windows 的設定運作，請登出後重新登入：部分觸控板變更要到那時才會生效。"
 
+msgid "Sign out of Windows and in again to finish. Until then MacPadify goes on with scrolling, pinch zoom or right-clicks that Windows may not do yet, even while it is off."
+msgstr "請登出後重新登入以完成變更。在此之前，對於 Windows 可能尚未恢復的捲動、捏合縮放或按右鍵，即使 MacPadify 已關閉，也會繼續由它執行。"
+
 msgid "Slide two fingers to scroll"
 msgstr "滑動兩根手指以捲動"
 

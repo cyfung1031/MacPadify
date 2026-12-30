@@ -191,8 +191,8 @@ The engine recognizes a tap or custom swipe exactly when the plan takes it
 (`mp_config::binding_in_use`). Nothing in this table is taken before a touchpad could be read, while the input
 source does not run, or while every connected touchpad is switched off in Settings.
 
-**While the plan is not in place** (a change failed and waits for its retry, or the originals file is damaged or
-another account's, so none is made), the settings do not say who does what. MacPadify then reads what Windows
+**While Windows is not as planned** (a change failed and waits for its retry, or the originals file is damaged or
+another account's, so none is made; or a restored value waits for a sign-out), the settings do not say who does what. MacPadify then reads what Windows
 does and goes by that, key by key (`mp-agent/src/handover.rs`):
 
 - What Windows still does although MacPadify was to is left to Windows, so nothing is done twice. A key that
@@ -203,6 +203,13 @@ does and goes by that, key by key (`mp-agent/src/handover.rs`):
   user has off (`Fallback`).
 - A registry value that waits for a sign-out may or may not count already. The gesture is then left to whoever
   did it before the change. Scrolling is MacPadify's in that case, because the hook can hold back Windows'.
+- Once everything is written, MacPadify does its gestures at once and the row asks for the sign-out. The other
+  way round it waits: scrolling, pinch zoom and the secondary click go on until the user signs out, also while
+  MacPadify is switched off (`warn-windows-signout-basics`). If Windows does pinch zoom or the click already,
+  they come twice until then. After quitting MacPadify nobody can keep them up.
+- What a registry value was before its first change since sign-in is kept in the volatile key
+  `HKCU\Software\MacPadify-until-sign-out`. It survives a restart or crash of MacPadify, and Windows discards it
+  with the user's registry at sign-out, which is when the new values count.
 - Each value is read on its own. For one that cannot be read, what was known last holds. If nothing is known,
   a key MacPadify recorded before is taken to be as planned, and any other to be on; scrolling is MacPadify's
   again, with the hook. A key without a recorded original is never written.

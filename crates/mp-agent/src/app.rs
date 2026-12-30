@@ -1190,6 +1190,7 @@ impl App {
                 policy = crate::suppress_policy(&self.settings);
             }
         }
+        policy.wheel |= self.handover.scrolls();
         let mut failed = !self.apply_policy(policy);
         let mut effective = crate::effective_settings(&self.settings, self.hook_failed);
         let g = &self.settings.general;
@@ -1232,10 +1233,12 @@ impl App {
                     .insert("general.work_with_admin_apps", "warn-admin-still-running");
             }
             failed |= !self.apply_windows_plan(want.plan.clone(), restore_removed);
-            if self.applied.plan.is_none() {
-                // Not in place: who does what goes by Windows as it is.
+            let placed = self.applied.plan.is_some();
+            if !placed || self.originals.needs_signout() {
+                // Who does what goes by Windows as it is.
                 self.handover = Handover::find(
                     &want.plan,
+                    placed,
                     restore_removed,
                     !self.hook_failed,
                     &mut self.originals,
@@ -1243,9 +1246,14 @@ impl App {
                 );
             }
             if self.originals.needs_signout() {
+                let note = if self.handover.needs_basics() {
+                    "warn-windows-signout-basics"
+                } else {
+                    "warn-windows-signout"
+                };
                 self.effect_warnings
                     .entry("general.manage_windows_gestures")
-                    .or_insert("warn-windows-signout");
+                    .or_insert(note);
             }
             failed |= !self.apply_autostart(want.autostart);
             failed |= !self.apply_hotkey(want.hotkey);
@@ -1269,9 +1277,14 @@ impl App {
             }
             effective = self.handover.keep_up(effective);
         }
-        if (owned || needs_basics) && !self.hook_failed {
+        if !self.hook_failed {
             // The hook holds back what the engine does, and nothing that is left to Windows.
-            failed |= !self.apply_policy(crate::suppress_policy(&effective));
+            let policy = if owned || needs_basics {
+                crate::suppress_policy(&effective)
+            } else {
+                SuppressPolicy::default()
+            };
+            failed |= !self.apply_policy(policy);
         }
         let told = self.applied.engine.as_ref();
         if told.is_none_or(|(s, f)| **s != effective || *f != fallback) {
@@ -1349,6 +1362,7 @@ impl App {
 
     /// Returns false when it has to be tried again.
     fn apply_windows_plan(&mut self, plan: SystemPlan, restore_removed: bool) -> bool {
+        self.originals.recall(self.system_touchpad.as_ref());
         // With an originals file that is damaged or another account's, no Windows setting may change.
         // That is not a transient failure, so it is not retried; a settings window is told when it
         // connects, and below when it is found out later.
@@ -2479,6 +2493,108 @@ mod tests {
         let used = told(&engine).1.unwrap();
         assert!(mp_config::runs_macpadify_scroll(&used));
         assert!(policy.lock().unwrap().wheel, "so Windows' cannot double it");
+    }
+
+    /// What Windows was scrolling with at sign-in is `pan`; the originals say that it did before.
+    fn app_after_sign_in(
+        name: &str,
+        pan: u32,
+    ) -> (
+        App,
+        Arc<Mutex<SuppressPolicy>>,
+        Arc<Mutex<mp_platform::mock::TouchpadState>>,
+        Paths,
+    ) {
+        let touchpad = MemorySystemTouchpad::default();
+        let state = touchpad.shared();
+        let (mut app, policy) = app_with_hook(name, touchpad);
+        let paths = scratch_paths(&format!("{name}-new"));
+        app.originals = Originals::load(&paths);
+        app.applied = Applied::default();
+        state.lock().unwrap().values = [(K::PanEnabled, 1)].into();
+        app.set_settings(macpadify_scrolls(), None);
+        {
+            let mut s = state.lock().unwrap();
+            s.registry_needs_signout = true;
+            s.values.insert(K::PanEnabled, pan);
+        }
+        (app, policy, state, paths)
+    }
+
+    /// The restore succeeded, but Windows may scroll again only after a sign-out: MacPadify goes on
+    /// until then, off or not, also after a restart, and stops at the next sign-in.
+    #[test]
+    fn scrolling_goes_on_until_the_signout_after_a_restore() {
+        let (mut app, policy, state, paths) = app_after_sign_in("restore-signout", 0);
+        let engine = engine_probe(&mut app);
+        let mut off = macpadify_scrolls();
+        off.general.enabled = false;
+        app.set_settings(off.clone(), None);
+        assert_eq!(state.lock().unwrap().values[&K::PanEnabled], 1, "restored");
+        let scrolls = |app: &App| {
+            let (s, _) = app.applied.engine.as_ref().unwrap();
+            s.general.enabled && mp_config::runs_macpadify_scroll(s)
+        };
+        assert!(scrolls(&app));
+        assert_eq!(told(&engine).0, Some(RunMode::Basics));
+        assert!(policy.lock().unwrap().wheel, "Windows' would double it");
+        let note = "warn-windows-signout-basics";
+        assert_eq!(app.effect_warnings["general.manage_windows_gestures"], note);
+        assert!(app.retry_due.is_none(), "there is nothing to retry");
+        app.apply_side_effects();
+        assert!(scrolls(&app) && policy.lock().unwrap().wheel);
+
+        // The agent is started again: once in the same session, once in the next.
+        for signed_out in [false, true] {
+            if signed_out {
+                state.lock().unwrap().at_sign_in.clear();
+            }
+            app.originals = Originals::load(&paths);
+            app.applied = Applied::default();
+            app.handover = Handover::default();
+            app.apply_side_effects();
+            assert_eq!(scrolls(&app), !signed_out);
+            assert_eq!(policy.lock().unwrap().wheel, !signed_out);
+            assert_eq!(app.applied.mode == Some(RunMode::Off), signed_out);
+        }
+        assert!(app.effect_warnings.is_empty());
+    }
+
+    /// One key is put back and leaves the record while another one fails: that Windows was to
+    /// scroll again is not forgotten.
+    #[test]
+    fn a_half_done_restore_still_knows_what_was_to_come_back() {
+        let (mut app, policy, state, _) = app_after_sign_in("half-restore", 0);
+        state.lock().unwrap().fail_removes = 1;
+        let mut off = macpadify_scrolls();
+        off.general.enabled = false;
+        app.set_settings(off, None);
+        assert_eq!(state.lock().unwrap().values[&K::PanEnabled], 1);
+        assert!(pending(&app), "the values that were not there are left");
+        let runs =
+            |app: &App| mp_config::runs_macpadify_scroll(&app.applied.engine.as_ref().unwrap().0);
+        assert!(runs(&app) && policy.lock().unwrap().wheel);
+        app.tick(app.retry_due.unwrap());
+        assert!(!pending(&app));
+        assert!(
+            runs(&app) && policy.lock().unwrap().wheel,
+            "until the sign-out"
+        );
+    }
+
+    /// Taking gestures does not wait for the sign-out, and going back to how things were at sign-in
+    /// leaves nothing to keep up.
+    #[test]
+    fn what_was_so_at_sign_in_needs_no_keeping_up() {
+        let (mut app, policy, _, _) = app_after_sign_in("same-session", 1);
+        app.applied = Applied::default();
+        app.apply_side_effects();
+        assert_eq!(app.handover, Handover::default(), "taken at once");
+        let mut off = macpadify_scrolls();
+        off.general.enabled = false;
+        app.set_settings(off, None);
+        assert!(!app.handover.scrolls());
+        assert!(!policy.lock().unwrap().wheel);
     }
 
     /// Half a plan is in the registry, and Windows may go by the old values until the sign-out: a

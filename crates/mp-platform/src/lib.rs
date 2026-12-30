@@ -285,6 +285,9 @@ pub trait SystemTouchpad: Send {
     /// no value before MacPadify first wrote them. It must not write a default instead. Errors and
     /// `changed` are as for [`SystemTouchpad::apply`].
     fn remove(&mut self, keys: &[SystemTouchpadKey], changed: &mut Changes) -> Result<()>;
+    /// What each registry value was when it was first changed since the user signed in, by this
+    /// process or an earlier one: what Windows may still go by.
+    fn at_sign_in(&self) -> BTreeMap<SystemTouchpadKey, Option<u32>>;
 }
 
 // ───────────────────────────── lifecycle ─────────────────────────────

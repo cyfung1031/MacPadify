@@ -1,5 +1,6 @@
 //! Who does a gesture while Windows' touchpad settings are not all as planned: a change failed and
-//! waits for its retry, or none may be made (`Originals::blocked`). The settings are then no guide,
+//! waits for its retry, none may be made (`Originals::blocked`), or Windows may follow only after a
+//! sign-out. The settings are then no guide,
 //! so this goes by what Windows does. A gesture Windows still does is left to it, or both would do
 //! it. Scrolling, pinch zoom and the secondary click are kept up by MacPadify until Windows has them
 //! back, or nobody would do them. docs/WINDOWS_INTEGRATION.md §5.
@@ -27,7 +28,7 @@ const KEYS: [K; 8] = [
     K::FourFingerTapEnabled,
 ];
 
-/// Where Windows is not as planned. Empty once the plan is in place.
+/// Where Windows is not as planned. Empty once the plan is in place and nothing waits for a sign-out.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Handover {
     /// Windows still does these, though MacPadify was to.
@@ -69,10 +70,13 @@ fn does(key: K, known: Does, wanted: bool, hook: bool) -> bool {
 }
 
 impl Handover {
-    /// Compares Windows with `plan`. `restoring`: a key that left the plan was to go back as well.
-    /// `hook`: the mouse hook can be used.
+    /// Compares Windows with `plan`. `placed`: everything is written, but some of it may wait for a
+    /// sign-out. MacPadify then does its gestures at once, and only keeps up what Windows may not do
+    /// yet. `restoring`: a key that left the plan goes back as well. `hook`: the mouse hook can be
+    /// used.
     pub fn find(
         plan: &SystemPlan,
+        placed: bool,
         restoring: bool,
         hook: bool,
         originals: &mut Originals,
@@ -82,11 +86,11 @@ impl Handover {
         for (key, known) in originals.does_windows(touchpad, &KEYS) {
             let wanted = match plan.0.get(&key) {
                 Some(value) => *value != 0,
-                None if restoring && originals.windows_did(key) => true,
+                None if originals.returns(key, restoring) => true,
                 None => continue,
             };
             match (wanted, does(key, known, wanted, hook)) {
-                (false, true) => h.kept.insert(key),
+                (false, true) if !placed => h.kept.insert(key),
                 (true, false) => h.missing.insert(key),
                 _ => continue,
             };
@@ -99,6 +103,11 @@ impl Handover {
         [K::PanEnabled, K::ZoomEnabled, K::TwoFingerTapEnabled]
             .iter()
             .any(|key| self.missing.contains(key))
+    }
+
+    /// Whether MacPadify scrolls in Windows' place.
+    pub fn scrolls(&self) -> bool {
+        self.missing.contains(&K::PanEnabled)
     }
 
     /// `s` without what Windows still does.
@@ -129,7 +138,7 @@ impl Handover {
 
     /// `s` with the scrolling that Windows does not do yet. Pinch zoom is in [`Self::fallback`].
     pub fn keep_up(&self, mut s: Settings) -> Settings {
-        if self.missing.contains(&K::PanEnabled) {
+        if self.scrolls() {
             s.scroll_zoom.enabled = true;
             s.scroll_zoom.scroll_engine = Engine::Macpadify;
             s.scroll_zoom.zoom_in_out = false;

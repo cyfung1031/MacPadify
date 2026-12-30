@@ -787,6 +787,9 @@ msgstr "Affiché à la place du nom de l’appareil. Vide = nom de l’appareil"
 msgid "Sign out of Windows and in again if a gesture still does what Windows set: some touchpad changes only take effect then."
 msgstr "Fermez puis rouvrez la session Windows si un geste fait encore ce que Windows avait défini : certains changements du pavé tactile ne prennent effet qu’à ce moment-là."
 
+msgid "Sign out of Windows and in again to finish. Until then MacPadify goes on with scrolling, pinch zoom or right-clicks that Windows may not do yet, even while it is off."
+msgstr "Fermez puis rouvrez la session Windows pour terminer. D’ici là, MacPadify continue d’assurer le défilement, le zoom par pincement ou les clics droits que Windows n’effectue peut-être pas encore, même s’il est désactivé."
+
 msgid "Slide two fingers to scroll"
 msgstr "Faites glisser deux doigts pour défiler"
 

@@ -222,6 +222,10 @@ pub struct TouchpadState {
     /// Applying a registry value that differs reports it as needing a sign-out.
     #[cfg(feature = "test-support")]
     pub registry_needs_signout: bool,
+    /// What such a value was before its first change (`SystemTouchpad::at_sign_in`). Clearing it is
+    /// a sign-out.
+    #[cfg(feature = "test-support")]
+    pub at_sign_in: BTreeMap<SystemTouchpadKey, Option<u32>>,
     /// What the touchpad supports besides the basics: haptic feedback, click force.
     #[cfg(feature = "test-support")]
     pub haptics: bool,
@@ -333,23 +337,27 @@ impl SystemTouchpad for MemorySystemTouchpad {
             }
         }
         #[cfg(feature = "test-support")]
-        let stop_after = s.fail_after_keys.take();
+        let (count, fails) = match s.fail_after_keys.take() {
+            Some(n) => (n, true),
+            None => (usize::MAX, false),
+        };
         #[cfg(not(feature = "test-support"))]
-        let stop_after: Option<usize> = None;
-        for (k, v) in plan.0.iter().take(stop_after.unwrap_or(usize::MAX)) {
+        let (count, fails) = (usize::MAX, false);
+        for (k, v) in plan.0.iter().take(count) {
             let before = s.values.insert(*k, *v);
             #[cfg(feature = "test-support")]
             if s.registry_needs_signout && before != Some(*v) {
+                s.at_sign_in.entry(*k).or_insert(before);
                 changed.push((*k, before));
             }
         }
-        match stop_after {
-            None => Ok(()),
-            Some(_) => Err(Error::Os {
+        if fails {
+            return Err(Error::Os {
                 api: "apply touchpad",
                 detail: "injected failure".into(),
-            }),
+            });
         }
+        Ok(())
     }
     #[cfg_attr(not(feature = "test-support"), allow(unused_variables))]
     fn remove(&mut self, keys: &[SystemTouchpadKey], changed: &mut Changes) -> Result<()> {
@@ -363,10 +371,22 @@ impl SystemTouchpad for MemorySystemTouchpad {
             let before = s.values.remove(key);
             #[cfg(feature = "test-support")]
             if s.registry_needs_signout && before.is_some() {
+                s.at_sign_in.entry(*key).or_insert(before);
                 changed.push((*key, before));
             }
         }
         Ok(())
+    }
+    fn at_sign_in(&self) -> BTreeMap<SystemTouchpadKey, Option<u32>> {
+        #[cfg(feature = "test-support")]
+        return self
+            .0
+            .lock()
+            .expect("touchpad mock lock")
+            .at_sign_in
+            .clone();
+        #[cfg(not(feature = "test-support"))]
+        BTreeMap::new()
     }
 }
 
