@@ -72,8 +72,8 @@ pub fn step(step: DesktopSwipe) -> Result<()> {
     Ok(())
 }
 
-/// Ends the last swipe, before the process does: touches that vanish half-way leave it to Windows
-/// where the desktop ends up.
+/// Ends the swipe in progress, and waits for the desktop to come to rest. Before the process ends too:
+/// touches that vanish half-way leave it to Windows where the desktop ends up.
 pub fn finish() {
     let worker = WORKER.lock().unwrap_or_else(PoisonError::into_inner).take();
     let Some((steps, thread)) = worker else {

@@ -228,7 +228,10 @@ jobs:
       - name: Keep the desktop free
         shell: pwsh
         run: |
-          $close = 'while ($true) { Get-Process wsl, WWAHost, UserOOBEBroker, CloudExperienceHostBroker -ErrorAction Ignore | Stop-Process -Force; Start-Sleep -Milliseconds 500 }'
+          # New consoles open in the old host, not in Windows Terminal, which cannot start hidden.
+          $console = New-Item 'HKCU:\Console\%%Startup' -Force
+          foreach ($name in 'DelegationConsole', 'DelegationTerminal') { $console | Set-ItemProperty -Name $name -Value '{B23D10C0-E52E-411E-9D5B-C09FDF709C7D}' }
+          $close = 'while ($true) { Get-Process wsl, WindowsTerminal, WWAHost, UserOOBEBroker, CloudExperienceHostBroker -ErrorAction Ignore | Stop-Process -Force; Start-Sleep -Milliseconds 500 }'
           Start-Process pwsh -WindowStyle Hidden -ArgumentList '-NoProfile', '-Command', $close
           Start-Sleep 5
       - name: Swipe, drag and pinch
