@@ -452,25 +452,7 @@ int wmain(int argc, wchar_t** argv) {
     bool told = until(20000, [] { return shellSetting(0x11) == 0 && shellSetting(0x12) == 0; });
     check(told, "Windows goes by the changed settings at once");
     wait(3000);
-    if (round == 0) {
-      for (int k = 0; k < 4; k++) {
-        home();
-        hand(4);
-        move(-28, 0, 350);
-        rest(300);
-        land({{80, 36}});
-        rest(500);
-        desktopIs(1, "PROBE a fifth finger");
-        lift();
-        home();
-        hand(4);
-        move(-28, 0, 350);
-        rest(500);
-        move(7, 0, 48);
-        lift();
-        desktopIs(1, "PROBE long rest, flung");
-      }
-    }
+    if (round == 0) gestures();
     check(WaitForSingleObject(app.hProcess, 0) == WAIT_TIMEOUT, "the program still runs");
 
     // Ending it in the middle of a swipe leaves the desktop as it is.
@@ -478,15 +460,7 @@ int wmain(int argc, wchar_t** argv) {
     hand(4);
     move(-28, 0, 350);
     auto end = start(exe, L"--uninstall");
-    int d = 1;
-    for (DWORD t0 = GetTickCount(); GetTickCount() - t0 < 20000 && WaitForSingleObject(end.hProcess, 0) == WAIT_TIMEOUT;) {
-      report();
-      FILETIME ft;
-      GetSystemTimeAsFileTime(&ft);
-      ULONGLONG u = ((ULONGLONG)ft.dwHighDateTime << 32 | ft.dwLowDateTime) / 10000 - 11644473600000ULL;
-      if (desktop() != d) printf("  PROBE desktop %d -> %d at %llu\n", d, desktop(), u % 100000);
-      d = desktop();
-    }
+    for (DWORD t0 = GetTickCount(); GetTickCount() - t0 < 20000 && WaitForSingleObject(end.hProcess, 0) == WAIT_TIMEOUT;) report();
     check(WaitForSingleObject(end.hProcess, 0) == WAIT_OBJECT_0, "the program ends");
     desktopIs(1, "ended in the middle of a swipe");
     lift();

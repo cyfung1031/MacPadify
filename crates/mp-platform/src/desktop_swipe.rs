@@ -164,15 +164,12 @@ fn finish(stage: &mut impl Stage, shift: f32, commit: bool) {
     let rest = if commit { 0 } else { REST_FRAMES };
     for i in 1..=LAST_FRAMES + rest {
         let part = f32::from(i.min(LAST_FRAMES)) / f32::from(LAST_FRAMES);
-        let r = stage.place(shift + (end - shift) * part);
-        log::debug!("PROBE frame {i} at {:?}: {r:?} {:?}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() % 100_000), stage.desktops());
-        if r.is_err() {
+        if stage.place(shift + (end - shift) * part).is_err() {
             break;
         }
         stage.wait(FRAME);
     }
     stage.lift();
-    log::debug!("PROBE lifted {:?} {:?}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() % 100_000), stage.desktops());
 }
 
 /// Waits until another desktop than `before` is in front, or a new swipe begins, whose first step is

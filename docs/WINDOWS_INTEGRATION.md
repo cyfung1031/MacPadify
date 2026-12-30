@@ -87,8 +87,8 @@ that Windows also has.
   8 ms. A thread of its own does this. No program sees the touches, and the pointer stays where it is.
 - MacPadify decides at the end. To go, the touches move on by 0.15 of the screen's width in 4 frames; to stay, they
   go back to the start and rest for 3 frames. Windows then does the same at any speed of the fingers.
-- A swipe in progress is ended before any touchpad setting is changed (§4), and before MacPadify ends: Windows
-  would complete it.
+- A swipe in progress is ended before any touchpad setting is changed (§4), and before MacPadify ends.
+  The change waits 0.5 s for the desktops to come to rest: Windows would stop at the wrong one.
 - `VirtualDesktops\CurrentVirtualDesktop` says whether it worked. If not after 0.4 s, and there is a desktop to go
   to, the shortcut is sent. If Windows does not say, it is not: a swipe must never count twice.
 - The shortcut alone is used on Windows 10, with Task View open, and when the touches cannot be made. It is sent

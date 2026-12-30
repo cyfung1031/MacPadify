@@ -415,7 +415,7 @@ impl WindowsSystemTouchpad {
         changed: &mut Changes,
     ) -> Result<()> {
         let wanted: Vec<_> = wanted.collect();
-        // On hearing of new settings Windows completes the swipe it is in, wherever that was to end.
+        // On hearing of new settings while the desktops still glide, Windows may stop at the wrong one.
         desktop_swipe::finish();
         let already = changed.len();
         let result = set_each(
