@@ -303,6 +303,17 @@ static void gestures() {
   rest(100);
   lift();
   desktopIs(1, "left and back again");
+  // Lifted on the way back, from ever farther out.
+  for (int far_ : {14, 20, 26, 32, 32}) {
+    hand(4);
+    move(-far_, 0, 300);
+    rest(60);
+    move(7, 0, 48);
+    lift();
+    sprintf_s(text, "%d mm left, then flung back", far_);
+    desktopIs(1, text);
+    home();
+  }
   hand(4);
   move(-7, 0, 300);
   rest(100);
