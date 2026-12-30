@@ -447,7 +447,7 @@ int wmain(int argc, wchar_t** argv) {
   printf("Windows' own swipes at the start: %d and %d\n", before[0], before[1]);
 
   // What ends in the middle of a swipe depends on timing, so that is done four times.
-  for (int round = 0; round < 4; round++) {
+  for (int round = 0; round < 5; round++) {
     auto app = start(exe, L"--background");
     bool told = until(20000, [] { return shellSetting(0x11) == 0 && shellSetting(0x12) == 0; });
     check(told, "Windows goes by the changed settings at once");
@@ -458,9 +458,27 @@ int wmain(int argc, wchar_t** argv) {
     // Ending it in the middle of a swipe leaves the desktop as it is.
     home();
     hand(4);
-    move(-28, 0, 350);
+    if (round < 2) {  // PROBE: no swipe of ours at the time
+      move(-28, 0, 350);
+      land({{80, 36}});
+      report(true, 4);
+      down.pop_back();
+      rest(1500);
+      printf("  PROBE round %d: swipe over long ago, desktop %d\n", round, desktop());
+    } else if (round == 2) {  // PROBE: fingers rest, never moved
+      rest(1500);
+      printf("  PROBE round %d: never moved, desktop %d\n", round, desktop());
+    } else
+      move(-28, 0, 350);
     auto end = start(exe, L"--uninstall");
-    for (DWORD t0 = GetTickCount(); GetTickCount() - t0 < 20000 && WaitForSingleObject(end.hProcess, 0) == WAIT_TIMEOUT;) report();
+    int d = 1;
+    for (DWORD t0 = GetTickCount(); GetTickCount() - t0 < 20000 && WaitForSingleObject(end.hProcess, 0) == WAIT_TIMEOUT;) {
+      report();
+      if (desktop() != d) printf("  PROBE desktop %d -> %d at %lu ms\n", d, desktop(), GetTickCount() - t0);
+      d = desktop();
+    }
+    rest(300);
+    printf("  PROBE ended, desktop %d\n", desktop());
     check(WaitForSingleObject(end.hProcess, 0) == WAIT_OBJECT_0, "the program ends");
     desktopIs(1, "ended in the middle of a swipe");
     lift();
