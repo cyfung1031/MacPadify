@@ -373,6 +373,7 @@ mod tests {
             UiToAgent::ResetSettings,
             UiToAgent::ChooseSetup {
                 preset: mp_config::Preset::DragOnly,
+                mac_feel: true,
             },
             UiToAgent::OpenLogsFolder,
             UiToAgent::OpenSettings,

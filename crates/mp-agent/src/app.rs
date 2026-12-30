@@ -741,11 +741,11 @@ impl App {
                     }
                 }
             }
-            UiToAgent::ChooseSetup { preset } => {
+            UiToAgent::ChooseSetup { preset, mac_feel } => {
                 if self.health == LoadHealth::FirstRun {
-                    log::info!("first start: the user chose {preset:?}");
+                    log::info!("first start: the user chose {preset:?}, Mac feel {mac_feel}");
                     let mut settings = (*self.settings).clone();
-                    preset.apply(&mut settings);
+                    preset.choose(mac_feel, &mut settings);
                     self.save_due = Some(Instant::now());
                     self.adopt(Loaded {
                         settings,
@@ -3025,7 +3025,10 @@ mod tests {
         assert!(!paths.settings().exists());
         drain(&rx);
 
-        let choose = |preset| UiToAgent::ChooseSetup { preset };
+        let choose = |preset| UiToAgent::ChooseSetup {
+            preset,
+            mac_feel: true,
+        };
         send(&mut app, choose(Preset::DragOnly));
         assert!(drain(&rx)
             .iter()
@@ -3041,6 +3044,36 @@ mod tests {
         let saved = app.store.load_checked();
         assert_eq!(saved.health, LoadHealth::Good);
         assert_eq!(Preset::of(&saved.settings), Some(Preset::DragOnly));
+    }
+
+    /// The full set feels like a Mac at once if the user wants that, and pinch zoom stays smooth.
+    #[test]
+    fn the_first_start_sets_the_feel() {
+        for mac_feel in [true, false] {
+            let paths = scratch_paths("first-feel");
+            let touchpad = MemorySystemTouchpad::default();
+            let state = touchpad.shared();
+            let mut app = test_app(&paths, Box::new(touchpad), FlakyHotkeys::default());
+            let loaded = app.store.load_checked();
+            app.adopt(loaded);
+            let _rx = connect(&mut app, 1);
+            hello(&mut app, 1, true);
+            app.on_msg(AgentMsg::Ui {
+                client: 1,
+                msg: UiToAgent::ChooseSetup {
+                    preset: Preset::Full,
+                    mac_feel,
+                },
+            });
+            assert_eq!(mp_config::runs_macpadify_scroll(&app.settings), mac_feel);
+            assert_eq!(mp_config::runs_macpadify_pointer(&app.settings), mac_feel);
+            assert_eq!(Preset::of(&app.settings), Some(Preset::Full));
+            let s = state.lock().unwrap();
+            assert_eq!(s.values[&K::PanEnabled], u32::from(!mac_feel));
+            for key in [K::ZoomEnabled, K::TapEnabled] {
+                assert_eq!(s.values[&key], 1, "{key:?}");
+            }
+        }
     }
 
     /// Elevation helper that records its calls, is cancelled, or does not know its user.

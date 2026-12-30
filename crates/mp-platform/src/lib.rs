@@ -92,6 +92,17 @@ pub fn launch_agent(elevated: bool) -> Result<()> {
     }
 }
 
+/// Waits until the process `pid` has ended and returns its exit code. Unsupported off Windows.
+pub fn wait_for_process(pid: u32) -> Result<u32> {
+    #[cfg(windows)]
+    return windows::elevation::wait_for_process(pid);
+    #[cfg(not(windows))]
+    {
+        let _ = pid;
+        Err(Error::Unsupported("waiting for a process"))
+    }
+}
+
 /// The user this process runs as. Unsupported off Windows.
 pub fn user_sid() -> Result<sid::UserSid> {
     #[cfg(windows)]

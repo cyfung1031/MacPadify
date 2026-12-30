@@ -760,7 +760,7 @@ pub fn error_template(message_id: &str) -> Option<&'static str> {
         "err-settings-save" => "Couldn't save settings: {}",
         "err-windows-originals" => "The saved Windows touchpad originals need attention: {}",
         "err-engine-recovered" => {
-            "The gesture engine hit a problem and restarted. Gestures in progress were cancelled."
+            "MacPadify hit a problem and started its gestures again. Gestures in progress were cancelled."
         }
         "err-protocol-mismatch" => {
             "The settings window and MacPadify are different versions. Restart MacPadify."

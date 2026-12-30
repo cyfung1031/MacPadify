@@ -229,7 +229,7 @@ export component GeneralPane inherits ScrollView {
                 title: @tr("Record a gesture");
                 subtitle: Bridge.recording
                     ? @tr("Recording {}. Do the gesture, then stop (at most 5 minutes)", Bridge.recording-device)
-                    : @tr("Saves a .mprec file of raw input from the touchpad picked at the top, for bug reports");
+                    : @tr("Saves what the touchpad picked at the top sends to a file, for bug reports");
                 Button {
                     text: Bridge.recording ? @tr("Stop and save") : @tr("Record");
                     enabled: Bridge.loaded;

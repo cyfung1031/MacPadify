@@ -136,7 +136,7 @@ msgstr "1 本指で続ける"
 msgid "Continue with two fingers"
 msgstr "2 本指で続ける"
 
-msgid "Cooldown between gestures (ms)"
+msgid "Pause between gestures (ms)"
 msgstr "ジェスチャ間の待ち時間 (ミリ秒)"
 
 msgid "Copy"
@@ -715,8 +715,8 @@ msgstr "ほかと同じ"
 msgid "Save"
 msgstr "保存"
 
-msgid "Saves a .mprec file of raw input from the touchpad picked at the top, for bug reports"
-msgstr "上で選んだタッチパッドの生の入力を、不具合報告用の .mprec ファイルに保存します"
+msgid "Saves what the touchpad picked at the top sends to a file, for bug reports"
+msgstr "上で選んだタッチパッドの動きを、不具合報告用のファイルに保存します"
 
 msgid "Scroll & Zoom"
 msgstr "スクロールとズーム"
@@ -727,8 +727,8 @@ msgstr "スクロールの感触"
 msgid "Scroll left or right with two fingers"
 msgstr "2 本指で左右にスクロール"
 
-msgid "Scroll with two fingers. With the MacPadify scroll engine the text glides on after a flick, and stops as soon as you touch the pad."
-msgstr "2 本指でスクロールします。MacPadify のスクロールエンジンでは、はじくとテキストが滑り続け、パッドに触れるとすぐに止まります。"
+msgid "Scroll with two fingers. With Mac-style scrolling the text glides on after a flick, and stops as soon as you touch the pad."
+msgstr "2 本指でスクロールします。Mac 風のスクロールでは、はじくとテキストが滑り続け、パッドに触れるとすぐに止まります。"
 
 msgid "Scrolling speed"
 msgstr "スクロールの速さ"
@@ -795,6 +795,9 @@ msgstr "ピンチの感触"
 
 msgid "Mac-style"
 msgstr "Mac 風"
+
+msgid "Mac-style pointer and gliding scroll"
+msgstr "Mac 風のポインタと滑らかに続くスクロール"
 
 msgid "Slide two fingers to scroll"
 msgstr "2 本の指を滑らせてスクロール"
@@ -958,8 +961,8 @@ msgstr "Windows のタッチパッド設定は元に戻されませんでした:
 msgid "The entry that starts MacPadify at sign-in could not be fully changed. MacPadify keeps trying; an entry made with administrator rights can only be removed with them."
 msgstr "サインイン時に MacPadify を起動する項目を完全には変更できませんでした。MacPadify は再試行を続けます。管理者権限で作られた項目は、管理者権限でしか削除できません。"
 
-msgid "The gesture engine hit a problem and restarted. Gestures in progress were cancelled."
-msgstr "ジェスチャエンジンに問題が発生し、再起動しました。進行中のジェスチャは取り消されました。"
+msgid "MacPadify hit a problem and started its gestures again. Gestures in progress were cancelled."
+msgstr "MacPadify に問題が発生し、ジェスチャを開始し直しました。進行中のジェスチャは取り消されました。"
 
 msgid "The list below shows each gesture as MacPadify sees it, and what it does."
 msgstr "下の一覧には、MacPadify が認識した各ジェスチャとその動作が表示されます。"
@@ -1177,14 +1180,14 @@ msgstr "Windows の確認画面がご自分の Windows アカウントで承認�
 msgid "the helper failed (exit code {})"
 msgstr "ヘルパーが失敗しました (終了コード {})"
 
-msgid "the new agent does not answer: {}"
-msgstr "新しいエージェントが応答しません: {}"
+msgid "the new MacPadify does not answer: {}"
+msgstr "新しい MacPadify が応答しません: {}"
 
 msgid "the running MacPadify could not be stopped; quit it and try again"
 msgstr "実行中の MacPadify を停止できませんでした。終了してからもう一度お試しください"
 
-msgid "the running agent did not stop in time. If MacPadify is not running, start it again yourself"
-msgstr "実行中のエージェントが時間内に停止しませんでした。MacPadify が実行されていない場合は、ご自分で起動し直してください"
+msgid "the running MacPadify did not stop in time. If MacPadify is not running, start it again yourself"
+msgstr "実行中の MacPadify が時間内に停止しませんでした。MacPadify が実行されていない場合は、ご自分で起動し直してください"
 
 msgid "the settings file could not be read"
 msgstr "設定ファイルを読み取れませんでした"

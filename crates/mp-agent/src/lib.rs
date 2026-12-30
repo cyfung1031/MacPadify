@@ -72,7 +72,11 @@ pub fn run(opts: AgentOptions, paths: Paths) -> i32 {
             return 1;
         }
     }
-    let recovery = recovery_paths(&paths, opts.mock.force_mock || ALWAYS_MOCK);
+    let mock = opts.mock.force_mock || ALWAYS_MOCK;
+    if !mock {
+        start_guard();
+    }
+    let recovery = recovery_paths(&paths, mock);
     match app::App::start(platform, paths, &recovery) {
         Ok((mut app, rx)) => {
             if opts.open_settings {
@@ -86,6 +90,64 @@ pub fn run(opts: AgentOptions, paths: Paths) -> i32 {
             1
         }
     }
+}
+
+/// Starts the process that steps in when this one is killed ([`guard`]).
+fn start_guard() {
+    let started = std::env::current_exe().and_then(|exe| {
+        std::process::Command::new(exe)
+            .arg(format!("--guard={}", std::process::id()))
+            .spawn()
+    });
+    if let Err(e) = started {
+        log::error!(
+            "no guard: if MacPadify is killed, Windows' touchpad settings stay changed: {e}"
+        );
+    }
+}
+
+/// How long an agent that crashed has to come back before its guard steps in.
+const GUARD_WAIT: Duration = Duration::from_secs(2);
+
+/// `macpadify --guard`: waits for the agent `pid`. One that was killed, or crashed for good, leaves
+/// scrolling or clicks that nobody does, so Windows gets its touchpad settings back. The next start
+/// takes them over again.
+pub fn guard(pid: u32, paths: &Paths) -> Result<(), String> {
+    let mut platform = mp_platform::current(&MockOptions::default());
+    guard_with(
+        || mp_platform::wait_for_process(pid),
+        platform.instance.as_mut(),
+        platform.system_touchpad.as_mut(),
+        paths,
+        GUARD_WAIT,
+    )
+}
+
+fn guard_with(
+    ended: impl FnOnce() -> mp_platform::Result<u32>,
+    instance: &mut dyn mp_platform::SingleInstance,
+    touchpad: &mut dyn SystemTouchpad,
+    paths: &Paths,
+    wait: Duration,
+) -> Result<(), String> {
+    match ended() {
+        Ok(0) => return Ok(()),
+        Ok(code) => log::warn!("MacPadify ended with exit code {code:#x}"),
+        // Gone already, or not to be watched: whether an agent runs decides.
+        Err(e) => log::warn!("cannot watch MacPadify: {e}"),
+    }
+    std::thread::sleep(wait);
+    match instance.claim() {
+        Ok(InstanceRole::Primary) => {}
+        Ok(InstanceRole::Secondary) => return Ok(()),
+        Err(e) => return Err(e.to_string()),
+    }
+    check_originals_owner(paths)?;
+    let mut originals = system::Originals::load(&recovery_paths(paths, ALWAYS_MOCK));
+    let restored = originals.restore(touchpad);
+    restored.map_err(|e| restore_failure_message(&e, originals.restore_retry_hint()))?;
+    log::info!("Windows' touchpad settings are back");
+    Ok(())
 }
 
 /// Without Windows there is only the mock platform, with or without `--mock`.
@@ -494,6 +556,52 @@ mod tests {
         assert_eq!(plan[&K::PanEnabled], 1);
         assert_eq!(plan[&K::ZoomEnabled], 1);
         assert_eq!(plan[&K::TapAndDragEnabled], 1);
+    }
+
+    struct Role(InstanceRole);
+    impl mp_platform::SingleInstance for Role {
+        fn claim(&mut self) -> mp_platform::Result<InstanceRole> {
+            Ok(match self.0 {
+                InstanceRole::Primary => InstanceRole::Primary,
+                InstanceRole::Secondary => InstanceRole::Secondary,
+            })
+        }
+    }
+
+    /// Killed, MacPadify leaves nobody without scrolling. An orderly end or a restart is left alone.
+    #[test]
+    fn the_guard_steps_in_only_when_the_agent_is_gone_for_good() {
+        let gone = || Err(mp_platform::Error::Unsupported("gone"));
+        for (ended, role, restores) in [
+            (Ok(1), InstanceRole::Primary, true),
+            (gone(), InstanceRole::Primary, true),
+            (Ok(0), InstanceRole::Primary, false),
+            (Ok(70), InstanceRole::Secondary, false),
+        ] {
+            let paths = system::scratch_paths("guard");
+            let mut touchpad = MemorySystemTouchpad::default();
+            let state = touchpad.shared();
+            state.lock().unwrap().values.insert(K::PanEnabled, 1);
+            let mut s = Settings::default();
+            s.scroll_zoom.scroll_engine = mp_config::Engine::Macpadify;
+            let mut originals = system::Originals::load(&recovery_paths(&paths, ALWAYS_MOCK));
+            originals
+                .apply_plan(&mut touchpad, &SystemPlan::from_settings(&s), true)
+                .unwrap();
+            drop(originals);
+            assert_eq!(state.lock().unwrap().values[&K::PanEnabled], 0);
+            let case = format!("{ended:?}");
+            guard_with(
+                || ended,
+                &mut Role(role),
+                &mut touchpad,
+                &paths,
+                Duration::ZERO,
+            )
+            .unwrap();
+            let pan = state.lock().unwrap().values[&K::PanEnabled];
+            assert_eq!(pan, u32::from(restores), "{case}");
+        }
     }
 
     /// MP-01: a whole mock run on a data folder with a real recovery file leaves the file alone.

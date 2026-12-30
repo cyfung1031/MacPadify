@@ -279,7 +279,7 @@ impl Host for RealHost {
         match self.platform {
             Some(_) => Ok(()),
             None => Err(t(
-                "the running agent did not stop in time. If MacPadify is not running, start it \
+                "the running MacPadify did not stop in time. If MacPadify is not running, start it \
                    again yourself",
             )
             .into()),
@@ -316,7 +316,7 @@ impl Host for RealHost {
             match ask_agent() {
                 Ok(elevated) => return Ok(elevated),
                 Err(e) if Instant::now() >= deadline => {
-                    return Err(tf("the new agent does not answer: {}", &[&e]))
+                    return Err(tf("the new MacPadify does not answer: {}", &[&e]))
                 }
                 Err(_) => std::thread::sleep(Duration::from_millis(250)),
             }

@@ -136,7 +136,7 @@ msgstr "Continuer avec un doigt"
 msgid "Continue with two fingers"
 msgstr "Continuer avec deux doigts"
 
-msgid "Cooldown between gestures (ms)"
+msgid "Pause between gestures (ms)"
 msgstr "Pause entre les gestes (ms)"
 
 msgid "Copy"
@@ -715,8 +715,8 @@ msgstr "Comme partout"
 msgid "Save"
 msgstr "Enregistrer"
 
-msgid "Saves a .mprec file of raw input from the touchpad picked at the top, for bug reports"
-msgstr "Crée un fichier .mprec avec les données brutes du pavé tactile choisi en haut, pour les rapports de bogues"
+msgid "Saves what the touchpad picked at the top sends to a file, for bug reports"
+msgstr "Enregistre dans un fichier ce qu’envoie le pavé tactile choisi en haut, pour les rapports de bogues"
 
 msgid "Scroll & Zoom"
 msgstr "Défiler et zoomer"
@@ -727,8 +727,8 @@ msgstr "Sensation du défilement"
 msgid "Scroll left or right with two fingers"
 msgstr "Défiler à gauche ou à droite avec deux doigts"
 
-msgid "Scroll with two fingers. With the MacPadify scroll engine the text glides on after a flick, and stops as soon as you touch the pad."
-msgstr "Faites défiler avec deux doigts. Avec le moteur de défilement MacPadify, le texte continue sur sa lancée et s’arrête dès que vous touchez le pavé."
+msgid "Scroll with two fingers. With Mac-style scrolling the text glides on after a flick, and stops as soon as you touch the pad."
+msgstr "Faites défiler avec deux doigts. Avec le défilement façon Mac, le texte continue sur sa lancée et s’arrête dès que vous touchez le pavé."
 
 msgid "Scrolling speed"
 msgstr "Vitesse de défilement"
@@ -795,6 +795,9 @@ msgstr "Sensation du pincement"
 
 msgid "Mac-style"
 msgstr "Style Mac"
+
+msgid "Mac-style pointer and gliding scroll"
+msgstr "Pointeur et défilement façon Mac"
 
 msgid "Slide two fingers to scroll"
 msgstr "Faites glisser deux doigts pour défiler"
@@ -958,8 +961,8 @@ msgstr "Les réglages Windows du pavé tactile n’ont pas été rétablis : {}.
 msgid "The entry that starts MacPadify at sign-in could not be fully changed. MacPadify keeps trying; an entry made with administrator rights can only be removed with them."
 msgstr "L’entrée qui lance MacPadify à l’ouverture de session n’a pas pu être entièrement modifiée. MacPadify réessaie ; une entrée créée avec les droits d’administrateur ne peut être supprimée qu’avec ces droits."
 
-msgid "The gesture engine hit a problem and restarted. Gestures in progress were cancelled."
-msgstr "Le moteur de gestes a rencontré un problème et a redémarré. Les gestes en cours ont été annulés."
+msgid "MacPadify hit a problem and started its gestures again. Gestures in progress were cancelled."
+msgstr "MacPadify a rencontré un problème et a relancé ses gestes. Les gestes en cours ont été annulés."
 
 msgid "The list below shows each gesture as MacPadify sees it, and what it does."
 msgstr "La liste ci-dessous montre chaque geste tel que MacPadify le perçoit, et ce qu’il fait."
@@ -1177,14 +1180,14 @@ msgstr "l’invite Windows n’a pas été validée avec votre propre compte Win
 msgid "the helper failed (exit code {})"
 msgstr "l’assistant a échoué (code de sortie {})"
 
-msgid "the new agent does not answer: {}"
-msgstr "le nouvel agent ne répond pas : {}"
+msgid "the new MacPadify does not answer: {}"
+msgstr "le nouveau MacPadify ne répond pas : {}"
 
 msgid "the running MacPadify could not be stopped; quit it and try again"
 msgstr "impossible d’arrêter le MacPadify en cours ; quittez-le et réessayez"
 
-msgid "the running agent did not stop in time. If MacPadify is not running, start it again yourself"
-msgstr "l’agent en cours ne s’est pas arrêté à temps. Si MacPadify n’est pas lancé, relancez-le vous-même"
+msgid "the running MacPadify did not stop in time. If MacPadify is not running, start it again yourself"
+msgstr "le MacPadify en cours ne s’est pas arrêté à temps. Si MacPadify n’est pas lancé, relancez-le vous-même"
 
 msgid "the settings file could not be read"
 msgstr "le fichier de réglages n’a pas pu être lu"

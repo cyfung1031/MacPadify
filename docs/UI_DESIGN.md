@@ -66,7 +66,8 @@ document wins; update the mockup in the same change.
 
 Until the user has chosen what MacPadify should do (SETTINGS_SPEC.md §1.2), one question takes the place of the
 header, the tabs and the status bar: "Three-finger drag only" or "Full Mac-style trackpad", each a card with what
-it does and a button. Neither is preselected. The page says that nothing in Windows has changed, that General can
+it does and a button. Neither is preselected. The second has a checkbox for the
+Mac-style pointer and gliding scroll, on at first. The page says that nothing in Windows has changed, that General can
 change the choice, that MacPadify will start at sign-in, and what closing the window means.
 
 ## 3. Tabs and rows (bind 1:1 to `SETTINGS_SPEC.md` keys)

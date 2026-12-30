@@ -86,6 +86,9 @@ pub enum UiToAgent {
     ChooseSetup {
         /// What MacPadify is to do from now on.
         preset: mp_config::Preset,
+        /// Whether pointer and scrolling feel as on a Mac rather than as Windows has them.
+        #[serde(default)]
+        mac_feel: bool,
     },
     /// One UAC prompt; agent relaunches through the elevated task (WINDOWS_INTEGRATION.md §6).
     /// This is the only way to change `general.work_with_admin_apps`: the agent ignores the value

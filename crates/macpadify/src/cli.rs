@@ -8,7 +8,7 @@ use std::path::PathBuf;
 
 use mp_platform::sid::UserSid;
 
-/// Usage text for `--help`. Internal options (`--apply-elevation`, `--for-user`,
+/// Usage text for `--help`. Internal options (`--apply-elevation`, `--guard`, `--for-user`,
 /// `--restarts`) are left out.
 pub const USAGE: &str = "\
 usage: macpadify [option]
@@ -44,6 +44,9 @@ pub enum Mode {
         /// The user of that agent, from `--for-user`. The helper refuses to run as anyone else.
         user: UserSid,
     },
+    /// Internal: started by the agent. Gives Windows its touchpad settings back if the agent of this
+    /// process id is killed.
+    Guard(u32),
 }
 
 /// A parsed command line.
@@ -218,6 +221,14 @@ pub fn parse<S: AsRef<str>>(args: impl IntoIterator<Item = S>) -> Result<Command
                     expected: "a user SID",
                 })?);
             }
+            "--guard" => {
+                let value = take_value(flag, "--guard=<process id>", inline, &mut rest)?;
+                run.mode = Mode::Guard(value.parse().map_err(|_| ArgError::BadValue {
+                    flag,
+                    value: value.to_owned(),
+                    expected: "a process id",
+                })?);
+            }
             "--restarts" => {
                 let value = take_value(flag, "--restarts=<number>", inline, &mut rest)?;
                 run.restarts = value.parse().map_err(|_| ArgError::BadValue {
@@ -305,6 +316,9 @@ pub fn should_show_dialog(command: &Command) -> bool {
             mode: Mode::Agent,
             open_settings: false,
             ..
+        }) | Command::Run(Run {
+            mode: Mode::Guard(_),
+            ..
         })
     )
 }
@@ -314,7 +328,7 @@ pub fn should_show_dialog(command: &Command) -> bool {
 pub fn error_shows_dialog(args: &[String]) -> bool {
     !args
         .iter()
-        .any(|arg| arg.split('=').next() == Some("--background"))
+        .any(|arg| matches!(arg.split('=').next(), Some("--background" | "--guard")))
 }
 
 /// Whether a command line that did not parse is written to the error log. Not one for the elevated
@@ -340,6 +354,7 @@ fn canonical(name: &str) -> Option<&'static str> {
         "--uninstall" => "--uninstall",
         "--apply-elevation" => "--apply-elevation",
         "--for-user" => "--for-user",
+        "--guard" => "--guard",
         "--restarts" => "--restarts",
         "--mock" => "--mock",
         "--script" => "--script",
@@ -358,6 +373,7 @@ fn is_mode(flag: &str) -> bool {
             | "--restore-windows"
             | "--uninstall"
             | "--apply-elevation"
+            | "--guard"
     )
 }
 
@@ -445,6 +461,14 @@ mod tests {
         assert_eq!(run(&["--settings"]).mode, Mode::Settings);
         assert_eq!(run(&["--restore-windows"]).mode, Mode::RestoreWindows);
         assert_eq!(run(&["--uninstall"]).mode, Mode::Uninstall);
+    }
+
+    #[test]
+    fn the_guard_takes_a_process_id_and_stays_silent() {
+        assert_eq!(run(&["--guard=1234"]).mode, Mode::Guard(1234));
+        assert!(parse(&["--guard=x".to_string()]).is_err());
+        assert!(!dialog(&["--guard=1234"]));
+        assert!(!error_shows_dialog(&["--guard=x".to_string()]));
     }
 
     #[test]

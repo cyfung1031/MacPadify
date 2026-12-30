@@ -1,6 +1,6 @@
 // First start: what should MacPadify do? — UI_DESIGN.md §2.1.
 import { Bridge } from "../bridge.slint";
-import { Button, Palette, VerticalBox } from "std-widgets.slint";
+import { Button, CheckBox, Palette, VerticalBox } from "std-widgets.slint";
 
 component Option inherits Rectangle {
     in property <string> title;
@@ -25,6 +25,7 @@ component Option inherits Rectangle {
             wrap: word-wrap;
             vertical-stretch: 1;
         }
+        @children
         Button {
             text: @tr("Start with this");
             accessible-label: root.title;
@@ -35,6 +36,7 @@ component Option inherits Rectangle {
 }
 
 export component Setup inherits VerticalBox {
+    property <bool> mac-feel: true;
     alignment: center;
     padding: 40px;
     spacing: 20px;
@@ -55,13 +57,17 @@ export component Setup inherits VerticalBox {
             preferred-width: 0px;
             title: @tr("Three-finger drag only");
             description: @tr("Move windows and select text by dragging with three fingers. Windows does everything else, as before.");
-            chosen => { Bridge.choose-setup(0); }
+            chosen => { Bridge.choose-setup(0, root.mac-feel); }
         }
         Option {
             preferred-width: 0px;
             title: @tr("Full Mac-style trackpad");
             description: @tr("Also Mac-style clicks, scrolling, zoom and swipes. Windows gestures that conflict are turned off while MacPadify runs.");
-            chosen => { Bridge.choose-setup(2); }
+            chosen => { Bridge.choose-setup(2, root.mac-feel); }
+            CheckBox {
+                text: @tr("Mac-style pointer and gliding scroll");
+                checked <=> root.mac-feel;
+            }
         }
     }
     Text {

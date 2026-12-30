@@ -70,6 +70,10 @@ one that fits, or "Custom".
   off, and nothing is written: no settings file, no Windows setting, no entry at sign-in. The window asks for the
   three-finger drag only or the full set (`UI_DESIGN.md` §2.1). Closing it without choosing means the
   three-finger drag only. If the window or MacPadify is killed instead, the question comes again.
+- The answer also sets the feel: `pointer_engine` and `scroll_engine` are `"macpadify"` unless the user clears
+  the checkbox (or closes the window, which leaves it on). With the drag alone they wait until their group is
+  switched on. `pinch_engine` stays `"windows"`, the smoother one. The defaults for a key missing in a file remain
+  Windows'.
 - "Start over" for a file that cannot be used asks again as well. A damaged file is replaced without anybody to
   ask, so the three-finger drag only is what MacPadify goes on with.
 - A key that is missing from an existing file has its default, so a file without `enabled` keys has every group

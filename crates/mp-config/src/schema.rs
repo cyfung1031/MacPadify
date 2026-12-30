@@ -150,6 +150,19 @@ impl Preset {
         }
     }
 
+    /// The answer to the first start: `apply`, and the feel of pointer and scrolling. Pinch zoom stays
+    /// Windows', which is the smoother one. With the drag alone the feel waits for its groups.
+    pub fn choose(self, mac_feel: bool, s: &mut Settings) {
+        self.apply(s);
+        let engine = if mac_feel {
+            Engine::Macpadify
+        } else {
+            Engine::Windows
+        };
+        s.point_click.pointer_engine = engine;
+        s.scroll_zoom.scroll_engine = engine;
+    }
+
     /// The preset that `s` stands at. `None`: the user made a choice of their own.
     pub fn of(s: &Settings) -> Option<Preset> {
         Preset::ALL.into_iter().find(|preset| {

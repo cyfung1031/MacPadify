@@ -212,7 +212,7 @@ export global Bridge {
     callback approve-startup-change();
     callback retry-settings();
     callback reset-settings();
-    callback choose-setup(int);                 // index into preset-options
+    callback choose-setup(int, bool);           // index into preset-options, Mac-style feel
     callback pick-preset(int);                  // the same, as an edit
     callback set-binding(string, int);          // key, action index
     callback edit-action(bool, string);         // of the picked app?, key: opens the editor

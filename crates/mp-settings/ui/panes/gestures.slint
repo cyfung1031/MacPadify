@@ -108,9 +108,9 @@ export component GesturesPane inherits ScrollView {
                     TickSlider { label: @tr("Thumb zone (mm)"); low: "0"; high: "40"; minimum: 0; maximum: 40; value <=> Bridge.thumb-zone-mm; }
                 }
                 Row {
-                    title: @tr("Cooldown between gestures (ms)");
+                    title: @tr("Pause between gestures (ms)");
                     key: "advanced.gesture_cooldown_ms";
-                    Number { accessible-label: @tr("Cooldown between gestures (ms)"); minimum: 0; maximum: 2000; value <=> Bridge.gesture-cooldown-ms; }
+                    Number { accessible-label: @tr("Pause between gestures (ms)"); minimum: 0; maximum: 2000; value <=> Bridge.gesture-cooldown-ms; }
                 }
             }
         }

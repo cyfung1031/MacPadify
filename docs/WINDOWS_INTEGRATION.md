@@ -312,6 +312,12 @@ settings window (`AgentToUi::Activate`) or starts `macpadify.exe --settings`. A 
 the running agent to `Quit` (IPC) and waits up to 15 s for the mutex; `--apply-elevation`,
 `--uninstall` and `--restore-windows` use it. A crash restart (`--restarts=n`) waits up to 5 s.
 
+**The guard.** The agent starts `macpadify --guard=<its process id>`, which only waits for it to end. After exit
+code 0 it ends too. Otherwise (killed in Task Manager, or crashed) it gives a crash restart 2 s to claim the agent
+role; if nobody has it, it restores Windows' touchpad settings as `--restore-windows` does. So scrolling and the
+two-finger click never stay away because MacPadify is gone. If both processes are killed at once, the next start
+or `--restore-windows` does it.
+
 Focus: Windows lets the settings window, a background process, come to the front only when the
 process the user is working with hands its right over. The agent (after a tray click) and a
 second launch (just started by the user) call `AllowSetForegroundWindow(ASFW_ANY)` before

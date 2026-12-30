@@ -136,7 +136,7 @@ msgstr "用单指继续"
 msgid "Continue with two fingers"
 msgstr "用双指继续"
 
-msgid "Cooldown between gestures (ms)"
+msgid "Pause between gestures (ms)"
 msgstr "手势间隔 (毫秒)"
 
 msgid "Copy"
@@ -715,8 +715,8 @@ msgstr "与全局相同"
 msgid "Save"
 msgstr "保存"
 
-msgid "Saves a .mprec file of raw input from the touchpad picked at the top, for bug reports"
-msgstr "将顶部所选触摸板的原始输入保存为 .mprec 文件，用于错误报告"
+msgid "Saves what the touchpad picked at the top sends to a file, for bug reports"
+msgstr "将顶部所选触摸板的操作数据保存到文件，用于错误报告"
 
 msgid "Scroll & Zoom"
 msgstr "滚动与缩放"
@@ -727,8 +727,8 @@ msgstr "滚动手感"
 msgid "Scroll left or right with two fingers"
 msgstr "双指左右滚动"
 
-msgid "Scroll with two fingers. With the MacPadify scroll engine the text glides on after a flick, and stops as soon as you touch the pad."
-msgstr "用双指滚动。使用 MacPadify 滚动引擎时，轻拂后文字会继续滑行，一接触触摸板即停止。"
+msgid "Scroll with two fingers. With Mac-style scrolling the text glides on after a flick, and stops as soon as you touch the pad."
+msgstr "用双指滚动。使用 Mac 风格滚动时，轻拂后文字会继续滑行，一接触触摸板即停止。"
 
 msgid "Scrolling speed"
 msgstr "滚动速度"
@@ -795,6 +795,9 @@ msgstr "捏合手感"
 
 msgid "Mac-style"
 msgstr "Mac 风格"
+
+msgid "Mac-style pointer and gliding scroll"
+msgstr "Mac 风格的指针与滑行滚动"
 
 msgid "Slide two fingers to scroll"
 msgstr "滑动两根手指以滚动"
@@ -958,8 +961,8 @@ msgstr "未还原 Windows 触摸板设置：{}。"
 msgid "The entry that starts MacPadify at sign-in could not be fully changed. MacPadify keeps trying; an entry made with administrator rights can only be removed with them."
 msgstr "无法完全更改 MacPadify 的登录启动项。MacPadify 会继续重试；以管理员权限创建的项只能以该权限删除。"
 
-msgid "The gesture engine hit a problem and restarted. Gestures in progress were cancelled."
-msgstr "手势引擎遇到问题并已重启。正在进行的手势已取消。"
+msgid "MacPadify hit a problem and started its gestures again. Gestures in progress were cancelled."
+msgstr "MacPadify 遇到问题，并已重新启用手势。正在进行的手势已取消。"
 
 msgid "The list below shows each gesture as MacPadify sees it, and what it does."
 msgstr "下面的列表显示 MacPadify 识别到的每个手势及其作用。"
@@ -1177,14 +1180,14 @@ msgstr "Windows 提示不是用您自己的 Windows 帐户批准的，或 Window
 msgid "the helper failed (exit code {})"
 msgstr "辅助程序失败 (退出代码 {})"
 
-msgid "the new agent does not answer: {}"
-msgstr "新的代理没有响应：{}"
+msgid "the new MacPadify does not answer: {}"
+msgstr "新的 MacPadify 没有响应：{}"
 
 msgid "the running MacPadify could not be stopped; quit it and try again"
 msgstr "无法停止正在运行的 MacPadify；请退出后重试"
 
-msgid "the running agent did not stop in time. If MacPadify is not running, start it again yourself"
-msgstr "正在运行的代理未及时停止。如果 MacPadify 未运行，请自行重新启动"
+msgid "the running MacPadify did not stop in time. If MacPadify is not running, start it again yourself"
+msgstr "正在运行的 MacPadify 未及时停止。如果 MacPadify 未运行，请自行重新启动"
 
 msgid "the settings file could not be read"
 msgstr "无法读取设置文件"

@@ -242,9 +242,9 @@ fn run_window() -> Result<(), slint::PlatformError> {
             }
         });
     });
-    bridge.on_choose_setup(|index| {
+    bridge.on_choose_setup(|index, mac_feel| {
         if let Some(preset) = vm::value_at(vm::PRESET, index, None) {
-            send(UiToAgent::ChooseSetup { preset });
+            send(UiToAgent::ChooseSetup { preset, mac_feel });
         }
     });
     {
@@ -269,6 +269,7 @@ fn run_window() -> Result<(), slint::PlatformError> {
             st.closing = true;
             st.send(UiToAgent::ChooseSetup {
                 preset: mp_config::Preset::DragOnly,
+                mac_feel: true,
             });
             slint::Timer::single_shot(CLOSE_WAIT, || {
                 let _ = slint::quit_event_loop();
@@ -1235,7 +1236,7 @@ mod tests {
         let source = include_str!("../ui/panes/setup.slint");
         for (index, preset) in [(0, Preset::DragOnly), (2, Preset::Full)] {
             assert_eq!(vm::value_at(vm::PRESET, index, None), Some(preset));
-            assert!(source.contains(&format!("choose-setup({index})")));
+            assert!(source.contains(&format!("choose-setup({index}, root.mac-feel)")));
         }
     }
 

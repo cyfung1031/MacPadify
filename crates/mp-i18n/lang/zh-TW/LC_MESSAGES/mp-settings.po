@@ -136,7 +136,7 @@ msgstr "用單指繼續"
 msgid "Continue with two fingers"
 msgstr "用雙指繼續"
 
-msgid "Cooldown between gestures (ms)"
+msgid "Pause between gestures (ms)"
 msgstr "手勢間隔 (毫秒)"
 
 msgid "Copy"
@@ -715,8 +715,8 @@ msgstr "與其他地方相同"
 msgid "Save"
 msgstr "儲存"
 
-msgid "Saves a .mprec file of raw input from the touchpad picked at the top, for bug reports"
-msgstr "將頂端所選觸控板的原始輸入儲存為 .mprec 檔案，供錯誤回報使用"
+msgid "Saves what the touchpad picked at the top sends to a file, for bug reports"
+msgstr "將頂端所選觸控板的操作資料儲存到檔案，供錯誤回報使用"
 
 msgid "Scroll & Zoom"
 msgstr "捲動與縮放"
@@ -727,8 +727,8 @@ msgstr "捲動手感"
 msgid "Scroll left or right with two fingers"
 msgstr "雙指左右捲動"
 
-msgid "Scroll with two fingers. With the MacPadify scroll engine the text glides on after a flick, and stops as soon as you touch the pad."
-msgstr "用雙指捲動。使用 MacPadify 捲動引擎時，輕掃後文字會繼續滑行，一碰到觸控板即停止。"
+msgid "Scroll with two fingers. With Mac-style scrolling the text glides on after a flick, and stops as soon as you touch the pad."
+msgstr "用雙指捲動。使用 Mac 風格捲動時，輕掃後文字會繼續滑行，一碰到觸控板即停止。"
 
 msgid "Scrolling speed"
 msgstr "捲動速度"
@@ -795,6 +795,9 @@ msgstr "捏合手感"
 
 msgid "Mac-style"
 msgstr "Mac 風格"
+
+msgid "Mac-style pointer and gliding scroll"
+msgstr "Mac 風格的指標與滑行捲動"
 
 msgid "Slide two fingers to scroll"
 msgstr "滑動兩根手指以捲動"
@@ -958,8 +961,8 @@ msgstr "未還原 Windows 觸控板設定：{}。"
 msgid "The entry that starts MacPadify at sign-in could not be fully changed. MacPadify keeps trying; an entry made with administrator rights can only be removed with them."
 msgstr "無法完全變更 MacPadify 的登入啟動項目。MacPadify 會繼續重試；以系統管理員權限建立的項目只能以該權限移除。"
 
-msgid "The gesture engine hit a problem and restarted. Gestures in progress were cancelled."
-msgstr "手勢引擎發生問題並已重新啟動。進行中的手勢已取消。"
+msgid "MacPadify hit a problem and started its gestures again. Gestures in progress were cancelled."
+msgstr "MacPadify 發生問題，並已重新啟用手勢。進行中的手勢已取消。"
 
 msgid "The list below shows each gesture as MacPadify sees it, and what it does."
 msgstr "下方清單顯示 MacPadify 辨識到的每個手勢及其作用。"
@@ -1177,14 +1180,14 @@ msgstr "Windows 提示並非以您自己的 Windows 帳戶核准，或 Windows �
 msgid "the helper failed (exit code {})"
 msgstr "輔助程式失敗 (結束代碼 {})"
 
-msgid "the new agent does not answer: {}"
-msgstr "新的代理程式沒有回應：{}"
+msgid "the new MacPadify does not answer: {}"
+msgstr "新的 MacPadify 沒有回應：{}"
 
 msgid "the running MacPadify could not be stopped; quit it and try again"
 msgstr "無法停止執行中的 MacPadify；請結束後再試一次"
 
-msgid "the running agent did not stop in time. If MacPadify is not running, start it again yourself"
-msgstr "執行中的代理程式未及時停止。如果 MacPadify 未執行，請自行重新啟動"
+msgid "the running MacPadify did not stop in time. If MacPadify is not running, start it again yourself"
+msgstr "執行中的 MacPadify 未及時停止。如果 MacPadify 未執行，請自行重新啟動"
 
 msgid "the settings file could not be read"
 msgstr "無法讀取設定檔"

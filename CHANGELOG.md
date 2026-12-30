@@ -59,6 +59,8 @@ hardware yet. See `docs/ROADMAP.md` for the phases.
 - While Windows' touchpad settings cannot all be changed or restored, each gesture is done by the one side that
   has it: nothing is done twice, and MacPadify keeps up scrolling, pinch zoom and the secondary click until
   Windows has them back. Before, scrolling could stop when the saved original settings were damaged.
+- The first start offers the Mac-style pointer and gliding scroll with the full set, on unless you turn it off.
+- If MacPadify is killed, Windows gets its scrolling, clicks and gestures back within seconds.
 - Pointer, scrolling and pinch zoom are three separate choices at the top of their panes, each Windows' or
   MacPadify's. Mac-style scrolling no longer takes the pinch zoom along.
 - Switching MacPadify off no longer stops scrolling, pinch zoom or right-clicks on Windows versions that take

@@ -160,6 +160,17 @@ try {
     $again = Start-App '--background'
     if (-not $again.WaitForExit(15000)) { throw 'a second agent keeps running' }
     Assert-Running $agent 'the agent, after a second start,'
+    # Killed, it must not leave Windows without the gestures it had taken.
+    $originals = Join-Path $data 'windows-originals.toml'
+    if (-not (Test-Path $originals)) { Write-Host 'No Windows setting was changed (no touchpad), so the guard has nothing to undo.' }
+    Stop-Process $agent; $agent.WaitForExit()
+    $guards = { @(Get-CimInstance Win32_Process -Filter "Name = 'macpadify.exe'" | Where-Object CommandLine -like "*--guard=*") }
+    for ($i = 0; $i -lt 40 -and (& $guards).Count; $i++) { Start-Sleep -Milliseconds 500 }
+    if ((& $guards).Count) { throw 'the guard keeps running after its agent was killed' }
+    if (Test-Path $originals) { throw 'the guard did not put the Windows settings back' }
+    $agent = Start-App '--background'
+    Start-Sleep 5
+    Assert-Running $agent 'the agent, after one was killed,'
     Invoke-App '--uninstall'
     if (-not $agent.WaitForExit(15000)) { throw '--uninstall left the agent running' }
     if ($agent.ExitCode -ne 0) { throw "the agent ended with exit code $($agent.ExitCode)" }
