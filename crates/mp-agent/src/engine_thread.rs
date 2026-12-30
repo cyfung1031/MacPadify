@@ -825,7 +825,9 @@ mod tests {
         s
     }
 
+    /// Every engine of a test starts with these, so this is where its clock is stopped.
     fn mock_sensors() -> Sensors {
+        FIXED.set(Some(Micros(0)));
         Sensors {
             foreground: Box::new(MockForeground),
             displays: Box::new(MockDisplays),
@@ -845,7 +847,6 @@ mod tests {
     }
 
     fn thread(settings: Settings) -> (EngineThread, Receiver<CommandBatch>) {
-        FIXED.set(Some(Micros(0)));
         let (out_tx, out_rx) = unbounded();
         let (agent_tx, _agent_rx) = unbounded();
         let t = EngineThread::new(
