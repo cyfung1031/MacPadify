@@ -10,7 +10,7 @@
 //! - One `SendInput` call per command batch (atomic with respect to other input). The INPUT
 //!   buffer is reused, so a batch does not allocate.
 
-use mp_core::KeyStroke;
+use mp_core::{DesktopSwipe, KeyStroke};
 use windows::core::{w, HSTRING};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
@@ -146,6 +146,22 @@ fn input_for(event: RawEvent) -> INPUT {
     }
 }
 
+/// Sends a mouse event that moves nothing: Windows lets the process that sent the last input bring a
+/// window to the front.
+pub(super) fn nudge() {
+    if let Err(e) = send_inputs(&[mouse_input(MOUSEEVENTF_MOVE, 0, 0, 0)]) {
+        log::info!("{e}");
+    }
+}
+
+/// Presses the shortcut of `action`.
+pub(super) fn shortcut(action: mp_config::SystemAction) -> Result<()> {
+    let chord = action.chord().unwrap_or_default();
+    let strokes = mp_config::chord::parse_chord(chord).unwrap_or_default();
+    let inputs: Vec<INPUT> = strokes.into_iter().map(key_input).collect();
+    send_inputs(&inputs)
+}
+
 /// See `crate::emergency_release`.
 pub fn emergency_release() {
     HELD.emergency_release(|events| {
@@ -161,6 +177,12 @@ pub fn emergency_release() {
 /// `SendInput`, with a reused INPUT buffer.
 struct SendInputRaw(Vec<INPUT>);
 
+impl Drop for SendInputRaw {
+    fn drop(&mut self) {
+        super::desktop_swipe::finish();
+    }
+}
+
 impl RawInject for SendInputRaw {
     fn inject(&mut self, events: &[RawEvent]) -> Result<()> {
         self.0.clear();
@@ -175,6 +197,22 @@ impl RawInject for SendInputRaw {
     fn launch(&mut self, path: &str, args: &[String]) -> Result<()> {
         launch(path, args)
     }
+
+    fn look_up(&mut self) -> Result<()> {
+        super::lookup::look_up()
+    }
+
+    fn app_windows(&mut self) -> Result<()> {
+        super::app_windows::toggle()
+    }
+
+    fn desktop_swipe(&mut self, step: DesktopSwipe) -> Result<()> {
+        super::desktop_swipe::step(step)
+    }
+
+    fn close_task_view(&mut self) -> Result<()> {
+        super::app_windows::close_task_view()
+    }
 }
 
 /// The output sink that injects keyboard and mouse events with `SendInput`.
@@ -184,7 +222,7 @@ pub fn sink() -> impl OutputSink {
 
 /// Starts `path` with `args` through the shell, so documents, URLs and `ms-settings:` links
 /// work as well as programs.
-fn launch(path: &str, args: &[String]) -> Result<()> {
+pub(super) fn launch(path: &str, args: &[String]) -> Result<()> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let file = HSTRING::from(path);
     let params = HSTRING::from(command_line(&args));

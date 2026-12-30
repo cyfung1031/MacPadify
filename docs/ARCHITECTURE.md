@@ -162,6 +162,7 @@ macpadify/
 │  │                Autostart, Elevation, ForegroundApp, Tray, SingleInstance), IPC byte
 │  │                transport, perf knobs; `windows` and `mock` implementations
 │  ├─ mp-agent      lib: wires platform + engine + actions + ipc; lifecycle
+│  ├─ mp-i18n       lib: translations (.po files) and the language in use
 │  ├─ mp-settings   lib: Slint UI; talks to the agent over mp-ipc
 │  ├─ macpadify     bin `macpadify.exe`: CLI modes, file logger, panic hook, manifest
 │  └─ mp-replay     bin (dev tool, not shipped): record/replay/inspect frame logs
@@ -176,7 +177,7 @@ mp-agent ──► mp-platform ──► mp-core
    │  └────► mp-actions ───► mp-engine ──► mp-core
    │  └────► mp-ipc ───────► mp-config ──► mp-core
    └──────► mp-config
-mp-settings ─► mp-ipc, mp-config, mp-core, mp-platform (IPC transport only)
+mp-settings ─► mp-ipc, mp-config, mp-core, mp-i18n, mp-platform (IPC transport, language, animations)
 mp-replay ──► mp-engine, mp-actions, mp-config, mp-core
 ```
 
@@ -332,13 +333,14 @@ rotate it; no line is lost.
 | `logs/cli-errors.log` | Command-line errors (rejected before logging starts). Same cap and rotation as above, at most 2 MiB. |
 | `recordings/*.mprec` | Only when the user records a gesture. |
 
-If the folder is read-only, the settings are used in memory and a warning is shown
-(`warn-settings-unwritable`). If a settings file exists but cannot be read, or a newer version wrote
-it, the user's intent is unknown (`LoadHealth`): the agent starts with gestures off, changes no Windows
-setting and no autostart entry, refuses edits, and the settings window shows a banner with "Try again"
-and "Start over" (which keeps the old file as a backup). A missing file is a first run, and a corrupt
-one is moved aside and replaced by defaults. If it cannot be moved, or no new file can be written after
-that, the settings are held in the same way.
+If the folder is read-only, the settings are used in memory and a warning (`warn-settings-unwritable`) or an
+error (`err-settings-save`) is shown. A first run there asks at every start. If a settings file exists but
+cannot be read, or a newer version wrote it, the user's intent is unknown (`LoadHealth`): the agent starts
+with gestures off, changes no Windows setting and no autostart entry, refuses edits, and the settings window
+shows a banner with "Try again" and "Start over" (which keeps the old file as a backup). A missing file is a
+first run: the agent holds back in the same way until the user has chosen what MacPadify should do
+(`ChooseSetup`, SETTINGS_SPEC.md §1.2). A corrupt file is moved aside and replaced by the three-finger drag
+alone. If it cannot be moved, or no new file can be written after that, the settings are held in the same way.
 
 ---
 
@@ -362,9 +364,17 @@ that, the settings are held in the same way.
   `SendInput`, relaunches itself (`--background --restarts=n`, at most 3, keeping `--mock` and its
   options) and exits. The new instance waits for the old mutex to be released. An engine panic does
   not use it: its release goes through the output thread, in order with everything already queued.
+- Input source: when it ends by itself, the agent releases what is held, gives Windows its gestures back
+  and starts it again with a growing delay. The engine keeps its thread and gets the new channel
+  (`EngineCtl::Input`).
+- Run modes of the engine (`RunMode`): `Full`; `Basics` while paused, which goes on with what Windows
+  left to MacPadify (pointer, scrolling, pinch, secondary click), and while Windows could not be given
+  scrolling or the secondary click back yet; `Off` when Windows has its gestures back.
 - Orderly shutdown: flush the pending save, drop the input source, stop the engine and join it
   (it sends a final release-all), join the output thread (its own `release_all`), then restore
-  Windows settings, remove the hook and the tray icon.
+  Windows settings, remove the hook and the tray icon. All of it shares one deadline of 4 s, because Windows
+  waits 5 s at sign-out: a step that hangs is left behind so that Windows' settings are still restored. The
+  hook is removed on a thread of its own, because that waits for the hook's thread.
 - Session and power: lock screen, sleep and resume reset the engine (all fingers lifted,
   buttons released). On sign-out or shutdown, `WM_ENDSESSION` waits for the orderly shutdown,
   so Windows settings are restored before the session ends.
@@ -487,8 +497,8 @@ Windows build measures them.
 
 | Budget | Target | How it is met |
 |---|---|---|
-| Download | one `macpadify.exe`, ≤ 8 MB (≤ 4 MB zipped), x64 and ARM64 | single binary; `opt-level="s"`, fat LTO, `codegen-units=1`, `strip`; Slint with the software renderer only (no OpenGL, Skia or femtovg); one TOML stack; no regex or env_logger |
-| Install | none: no installer, no VC++ redistributable, no .NET/WinUI/WebView runtime | static CRT (`.cargo/config.toml`), manifest embedded by `embed-manifest` (no `rc.exe`) |
+| Download | one `macpadify.exe`, ≤ 20 MB (about 8 MB zipped), x64 and ARM64; CI enforces it for every build. The first target was 8 MB; measured: 17.4 MB. Most of it is Slint's text layout, with the word-break data that Japanese and Chinese need, and its SVG and image code | single binary; `opt-level="s"`, fat LTO, `codegen-units=1`, `strip`; Slint with the software renderer only (no OpenGL, Skia or femtovg); one TOML stack; no regex or env_logger |
+| Install | none: no installer, no VC++ redistributable, no .NET/WinUI/WebView runtime | static CRT (`.cargo/config.toml`), manifest, icon and version info embedded by `build.rs` (no `rc.exe`) |
 | Agent memory | ≤ 10 MB private working set, flat over days | inline contact arrays; reused scratch buffers; bounded channels; size-capped logs; UI-only data lives in the settings process |
 | Settings window | ≤ 40 MB while open, 0 when closed | software renderer (no GPU driver in-process); models updated in place; process exits on close |
 | Idle CPU | 0 wakeups while no finger touches | engine blocks without a deadline; no polling (the keyboard is looked at every 10 ms only during a drag's release delay); 1 ms timers only while a deadline is near or a release delay runs |
@@ -502,7 +512,7 @@ also on timer ticks, and asks for the monitor's DPI only for motion. Its dispatc
 when an app rule exists, and then only at a gesture's `Begin`, for a one-shot gesture, and at
 most every 250 ms during one; `MapContext` borrows the name. The gesture tee (only while the
 Try-it log is open), the output channel, the logger and `SendInput` are not measured; neither are
-latency, channel depth or binary size (review PERF-02).
+latency or channel depth (review PERF-02).
 
 Hot crates (`mp-core`, `mp-engine`, `mp-actions`, Slint's software renderer) are built at
 `opt-level=3` inside the size-optimised profile; the settings window (`mp-settings`, mostly generated

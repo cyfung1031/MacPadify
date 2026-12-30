@@ -4,8 +4,9 @@ import { Palette } from "std-widgets.slint";
 
 export component GesturePreview inherits VerticalLayout {
     in property <PreviewSpec> spec;
-    // Loop: 0‥0.15 rest, 0.15‥0.75 motion, 0.75‥1 hold. Reduce-motion: TODO [P6] freeze at 0.
-    property <float> t: mod(animation-tick() / 2400ms, 1.0);
+    // Loop: 0‥0.15 rest, 0.15‥0.75 motion, 0.75‥1 hold. Stands still when Windows' animations are
+    // off, and when there is nothing to show: the window then has nothing to redraw.
+    property <float> t: Bridge.reduce-motion || root.spec.fingers == 0 ? 0 : mod(animation-tick() / 2400ms, 1.0);
     property <float> k: clamp((t - 0.15) / 0.6, 0, 1);
     property <float> ease: k * k * (3 - 2 * k);
     property <float> tap-alpha: root.spec.taps == 0 ? 1 : (mod(t * root.spec.taps * 2, 1.0) < 0.5 ? 1 : 0.35);
@@ -58,7 +59,7 @@ export component GesturePreview inherits VerticalLayout {
 // Live contacts from the agent (UI_DESIGN.md §4 TouchpadLive).
 export component TouchpadLive inherits Rectangle {
     accessible-role: image;
-    accessible-label: Bridge.touchpad-present ? "Touchpad, \{Bridge.live-contacts.length} contacts" : "No precision touchpad";
+    accessible-label: Bridge.touchpad-present ? @tr("Touchpad, {} contacts", Bridge.live-contacts.length) : @tr("No precision touchpad");
     border-radius: 12px;
     background: Palette.alternate-background;
     border-width: 1px;
@@ -74,7 +75,7 @@ export component TouchpadLive inherits Rectangle {
         background: c.kind == 0 ? Palette.accent-background : c.kind == 1 ? #7a5cff : #999999;
     }
     if !Bridge.touchpad-present: Text {
-        text: "No precision touchpad";
+        text: @tr("No precision touchpad");
         color: Palette.foreground.with-alpha(0.5);
     }
 }

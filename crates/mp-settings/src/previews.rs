@@ -156,6 +156,15 @@ pub fn spec(id: &str) -> PreviewSpec {
         taps: p.taps,
         pressed: p.pressed,
         from_right_edge: p.edge,
-        caption: p.caption.into(),
+        caption: mp_i18n::t(p.caption).into(),
     }
+}
+
+/// Every caption, in English.
+#[cfg(test)]
+pub fn captions() -> impl Iterator<Item = &'static str> {
+    let source = include_str!("previews.rs");
+    let arms = source.split("fn table").nth(1).unwrap_or_default();
+    let ids = arms.split('"').filter(|s| !s.contains(' '));
+    ids.chain([""]).map(|id| table(id).caption)
 }

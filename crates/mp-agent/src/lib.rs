@@ -8,6 +8,7 @@ mod app;
 mod autostart;
 mod elevate;
 mod engine_thread;
+mod handover;
 mod ipc_server;
 mod msg;
 mod ownership;
@@ -18,6 +19,7 @@ mod system;
 use std::time::{Duration, Instant};
 
 use mp_config::{LogLevel, Paths, SecondaryClick, Settings};
+use mp_i18n::{t, tf, Lang};
 use mp_ipc::{write_message, UiToAgent};
 use mp_platform::mock::MockOptions;
 use mp_platform::sid::UserSid;
@@ -70,7 +72,11 @@ pub fn run(opts: AgentOptions, paths: Paths) -> i32 {
             return 1;
         }
     }
-    let recovery = recovery_paths(&paths, opts.mock.force_mock || ALWAYS_MOCK);
+    let mock = opts.mock.force_mock || ALWAYS_MOCK;
+    if !mock {
+        start_guard();
+    }
+    let recovery = recovery_paths(&paths, mock);
     match app::App::start(platform, paths, &recovery) {
         Ok((mut app, rx)) => {
             if opts.open_settings {
@@ -84,6 +90,64 @@ pub fn run(opts: AgentOptions, paths: Paths) -> i32 {
             1
         }
     }
+}
+
+/// Starts the process that steps in when this one is killed ([`guard`]).
+fn start_guard() {
+    let started = std::env::current_exe().and_then(|exe| {
+        std::process::Command::new(exe)
+            .arg(format!("--guard={}", std::process::id()))
+            .spawn()
+    });
+    if let Err(e) = started {
+        log::error!(
+            "no guard: if MacPadify is killed, Windows' touchpad settings stay changed: {e}"
+        );
+    }
+}
+
+/// How long an agent that crashed has to come back before its guard steps in.
+const GUARD_WAIT: Duration = Duration::from_secs(2);
+
+/// `macpadify --guard`: waits for the agent `pid`. One that was killed, or crashed for good, leaves
+/// scrolling or clicks that nobody does, so Windows gets its touchpad settings back. The next start
+/// takes them over again.
+pub fn guard(pid: u32, paths: &Paths) -> Result<(), String> {
+    let mut platform = mp_platform::current(&MockOptions::default());
+    guard_with(
+        || mp_platform::wait_for_process(pid),
+        platform.instance.as_mut(),
+        platform.system_touchpad.as_mut(),
+        paths,
+        GUARD_WAIT,
+    )
+}
+
+fn guard_with(
+    ended: impl FnOnce() -> mp_platform::Result<u32>,
+    instance: &mut dyn mp_platform::SingleInstance,
+    touchpad: &mut dyn SystemTouchpad,
+    paths: &Paths,
+    wait: Duration,
+) -> Result<(), String> {
+    match ended() {
+        Ok(0) => return Ok(()),
+        Ok(code) => log::warn!("MacPadify ended with exit code {code:#x}"),
+        // Gone already, or not to be watched: whether an agent runs decides.
+        Err(e) => log::warn!("cannot watch MacPadify: {e}"),
+    }
+    std::thread::sleep(wait);
+    match instance.claim() {
+        Ok(InstanceRole::Primary) => {}
+        Ok(InstanceRole::Secondary) => return Ok(()),
+        Err(e) => return Err(e.to_string()),
+    }
+    check_originals_owner(paths)?;
+    let mut originals = system::Originals::load(&recovery_paths(paths, ALWAYS_MOCK));
+    let restored = originals.restore(touchpad);
+    restored.map_err(|e| restore_failure_message(&e, originals.restore_retry_hint()))?;
+    log::info!("Windows' touchpad settings are back");
+    Ok(())
 }
 
 /// Without Windows there is only the mock platform, with or without `--mock`.
@@ -117,12 +181,22 @@ fn claim(
 }
 
 /// Why a maintenance command could not take the agent role. The log has the details.
-const NOT_STOPPED: &str = "the running MacPadify could not be stopped; quit it and try again";
+fn not_stopped() -> String {
+    t("the running MacPadify could not be stopped; quit it and try again").into()
+}
+
+/// Sets the language of the messages: the one in the settings, or without `paths`, the one Windows
+/// uses. The agent does this itself.
+pub fn use_language(paths: Option<&Paths>) {
+    let setting = paths.and_then(|p| mp_config::SettingsStore::new(p.settings()).peek_language());
+    let setting = setting.as_deref().unwrap_or("system");
+    mp_i18n::set_language(Lang::resolve(setting, &mp_platform::ui_language()));
+}
 
 /// `macpadify --restore-windows`: stop a running agent, put Windows touchpad settings back. An
 /// error is the text for the user, also for the functions below.
 pub fn restore_windows(paths: &Paths) -> Result<(), String> {
-    let mut platform = take_over().ok_or(NOT_STOPPED)?;
+    let mut platform = take_over().ok_or_else(not_stopped)?;
     let mut originals = system::Originals::load(&recovery_paths(paths, ALWAYS_MOCK));
     let restored = originals.restore(platform.system_touchpad.as_mut());
     restored.map_err(|e| restore_failure_message(&e, originals.restore_retry_hint()))
@@ -131,7 +205,7 @@ pub fn restore_windows(paths: &Paths) -> Result<(), String> {
 /// `macpadify --uninstall`: the portable app's uninstaller. Removes autostart and the elevated
 /// logon task and restores Windows settings; the user then deletes the exe (and data folder).
 pub fn uninstall(paths: &Paths) -> Result<(), String> {
-    let mut platform = take_over().ok_or(NOT_STOPPED)?;
+    let mut platform = take_over().ok_or_else(not_stopped)?;
     let recovery = recovery_paths(paths, ALWAYS_MOCK);
     // Asked now: the agent that was just stopped may have restored them.
     let access = originals_access(&recovery);
@@ -164,8 +238,9 @@ fn remove_from_account(
             log::info!("nothing to restore for this account: {why}");
             None
         }
-        system::Access::Unverified(why) => Some(format!(
-            "The Windows touchpad settings were not put back: {why}."
+        system::Access::Unverified(why) => Some(tf(
+            "The Windows touchpad settings were not put back: {}.",
+            &[&why],
         )),
     };
     let autostart = Registration::new(recovery).set_mode(autostart, AutostartMode::Off, None);
@@ -186,22 +261,28 @@ fn remove_from_account(
 /// The text for an uninstall that left an entry at sign-in.
 fn autostart_failure_message(e: &mp_platform::Error) -> String {
     match e {
-        mp_platform::Error::AutostartConflict(what) => format!(
-            "An entry at sign-in was left alone, because it does not start this MacPadify ({what}). \
-             If nothing needs it, remove it yourself"
+        mp_platform::Error::AutostartConflict(what) => tf(
+            "An entry at sign-in was left alone, because it does not start this MacPadify ({}). \
+             If nothing needs it, remove it yourself",
+            &[&what.to_string()],
         ),
-        e => format!("MacPadify could not remove its entry at sign-in: {e}"),
+        e => tf(
+            "MacPadify could not remove its entry at sign-in: {}",
+            &[&e.to_string()],
+        ),
     }
 }
 
 /// The text for a failed restore. `hint` says what happens to the originals file when it is
 /// kept; a damaged file is instead named by the error itself, with the step the user must take.
 fn restore_failure_message(e: &mp_platform::Error, hint: Option<&str>) -> String {
+    let failed = tf(
+        "MacPadify could not put the Windows touchpad settings back: {}.",
+        &[&e.to_string()],
+    );
     match hint {
-        Some(hint) => {
-            format!("MacPadify could not put the Windows touchpad settings back: {e}. {hint}")
-        }
-        None => format!("MacPadify could not put the Windows touchpad settings back: {e}."),
+        Some(hint) => format!("{failed} {hint}"),
+        None => failed,
     }
 }
 
@@ -222,7 +303,7 @@ pub fn check_originals_owner(paths: &Paths) -> Result<(), String> {
     match originals_access(paths) {
         system::Access::Allowed => Ok(()),
         system::Access::OtherAccount(why) | system::Access::Unverified(why) => {
-            Err(format!("Nothing was changed: {why}."))
+            Err(tf("Nothing was changed: {}.", &[&why]))
         }
     }
 }
@@ -253,7 +334,10 @@ pub fn apply_elevation(on: bool, paths: &Paths) -> Result<(), String> {
 }
 
 fn elevation_failure(e: &str) -> String {
-    format!("Changing \u{201c}Work with administrator apps\u{201d} failed: {e}.")
+    tf(
+        "Changing \u{201c}Work with administrator apps\u{201d} failed: {}.",
+        &[e],
+    )
 }
 
 /// Ask a running agent to quit and wait until this process can claim the agent role.
@@ -347,12 +431,40 @@ pub fn suppress_policy(s: &Settings) -> SuppressPolicy {
     if !s.general.enabled {
         return SuppressPolicy::default();
     }
+    let s = &s.in_effect();
     SuppressPolicy {
-        // Only an engine that works may take input away from Windows (ENGINE_*_READY).
         pointer_motion: mp_config::runs_macpadify_pointer(s),
         wheel: mp_config::runs_macpadify_scroll(s),
-        bottom_left_click: s.point_click.secondary_click == SecondaryClick::BottomLeft,
+        pass_zoom: mp_config::runs_macpadify_scroll(s) && mp_config::windows_takes_pinch(s),
+        clicks: s.point_click.secondary_click == SecondaryClick::BottomLeft
+            || s.dragging.style == mp_config::DragStyle::DoubleTapLock
+            || mp_config::binding_in_use(s, "click_three", &s.bindings.click_three),
     }
+}
+
+/// The settings the engine and the Windows plan go by: `s` without the groups of features that are
+/// off (`Settings::in_effect`). With `hook_failed` there is no mouse hook, so Windows' own pointer
+/// motion, scrolling and clicks cannot be held back: Windows keeps doing these, and MacPadify must
+/// not do them as well (SETTINGS_SPEC.md §9 rule 5). `handover` does the same where the plan failed.
+pub fn effective_settings(s: &Settings, hook_failed: bool) -> Settings {
+    use mp_config::{DragStyle, Engine};
+    let mut s = s.in_effect();
+    if hook_failed {
+        s.point_click.pointer_engine = Engine::Windows;
+        if s.point_click.secondary_click == SecondaryClick::BottomLeft {
+            s.point_click.secondary_click = SecondaryClick::TwoFinger;
+        }
+        if s.dragging.style == DragStyle::DoubleTapLock {
+            s.dragging.style = DragStyle::DoubleTap;
+        }
+        // Windows' left click would come with every middle click.
+        s.bindings.click_three = mp_config::Action::None;
+        for rule in &mut s.app_rules {
+            rule.bindings.remove("click_three");
+        }
+        s.scroll_zoom.scroll_engine = Engine::Windows;
+    }
+    s
 }
 
 #[cfg(test)]
@@ -361,16 +473,135 @@ mod tests {
     use mp_config::{SystemPlan, SystemTouchpadKey as K};
     use mp_platform::mock::MemorySystemTouchpad;
 
-    /// The unfinished MacPadify pointer and scroll engines never take input away from Windows:
-    /// choosing them suppresses nothing until they work (ROADMAP P5).
+    /// The hook holds back exactly what the engine does itself, and nothing needs it otherwise.
     #[test]
-    fn unfinished_engines_suppress_no_windows_input() {
+    fn windows_input_is_held_back_exactly_where_macpadify_replaces_it() {
+        use mp_config::{Action, DragStyle, Engine};
         let mut s = Settings::default();
-        s.point_click.pointer_engine = mp_config::Engine::Macpadify;
-        s.scroll_zoom.scroll_engine = mp_config::Engine::Macpadify;
-        let policy = suppress_policy(&s);
-        assert!(!policy.pointer_motion && !policy.wheel);
-        assert_eq!(policy, SuppressPolicy::default());
+        s.bindings.click_three = Action::None;
+        assert!(suppress_policy(&s).is_empty());
+        let with = |f: fn(&mut Settings)| {
+            let mut s = s.clone();
+            f(&mut s);
+            suppress_policy(&s)
+        };
+        let none = SuppressPolicy::default();
+        // The three-finger drag alone, for one, does without the mouse hook.
+        let mut drag = Settings::default();
+        assert!(!suppress_policy(&drag).is_empty());
+        drag.point_click.pointer_engine = Engine::Macpadify;
+        drag.scroll_zoom.scroll_engine = Engine::Macpadify;
+        drag.point_click.enabled = false;
+        drag.scroll_zoom.enabled = false;
+        drag.gestures.enabled = false;
+        assert!(suppress_policy(&drag).is_empty());
+        assert_eq!(
+            with(|s| s.point_click.pointer_engine = Engine::Macpadify),
+            SuppressPolicy {
+                pointer_motion: true,
+                ..none
+            }
+        );
+        assert_eq!(
+            with(|s| s.scroll_zoom.scroll_engine = Engine::Macpadify),
+            SuppressPolicy {
+                wheel: true,
+                pass_zoom: true,
+                ..none
+            }
+        );
+        let both = with(|s| {
+            s.scroll_zoom.scroll_engine = Engine::Macpadify;
+            s.scroll_zoom.pinch_engine = Engine::Macpadify;
+        });
+        assert!(both.wheel && !both.pass_zoom);
+        assert!(with(|s| s.scroll_zoom.pinch_engine = Engine::Macpadify).is_empty());
+        let clicks = SuppressPolicy {
+            clicks: true,
+            ..none
+        };
+        assert_eq!(
+            with(|s| s.point_click.secondary_click = SecondaryClick::BottomLeft),
+            clicks
+        );
+        assert_eq!(
+            with(|s| s.dragging.style = DragStyle::DoubleTapLock),
+            clicks
+        );
+        assert_eq!(
+            suppress_policy(&Settings::default()),
+            clicks,
+            "middle click"
+        );
+        assert!(with(|s| {
+            s.point_click.pointer_engine = Engine::Macpadify;
+            s.general.enabled = false;
+        })
+        .is_empty());
+    }
+
+    /// SETTINGS_SPEC.md §9 rule 5: what cannot be taken from Windows is left to it altogether.
+    #[test]
+    fn without_the_hook_nothing_is_done_twice() {
+        use mp_config::{DragStyle, Engine};
+        let mut s = Settings::default();
+        s.point_click.pointer_engine = Engine::Macpadify;
+        s.scroll_zoom.scroll_engine = Engine::Macpadify;
+        s.point_click.secondary_click = SecondaryClick::BottomLeft;
+        s.dragging.style = DragStyle::DoubleTapLock;
+        assert_eq!(effective_settings(&s, false), s);
+        let e = effective_settings(&s, true);
+        assert!(suppress_policy(&e).is_empty(), "{e:?}");
+        let plan = SystemPlan::from_settings(&e).0;
+        assert_eq!(plan[&K::PanEnabled], 1);
+        assert_eq!(plan[&K::ZoomEnabled], 1);
+        assert_eq!(plan[&K::TapAndDragEnabled], 1);
+    }
+
+    struct Role(InstanceRole);
+    impl mp_platform::SingleInstance for Role {
+        fn claim(&mut self) -> mp_platform::Result<InstanceRole> {
+            Ok(match self.0 {
+                InstanceRole::Primary => InstanceRole::Primary,
+                InstanceRole::Secondary => InstanceRole::Secondary,
+            })
+        }
+    }
+
+    /// Killed, MacPadify leaves nobody without scrolling. An orderly end or a restart is left alone.
+    #[test]
+    fn the_guard_steps_in_only_when_the_agent_is_gone_for_good() {
+        let gone = || Err(mp_platform::Error::Unsupported("gone"));
+        for (ended, role, restores) in [
+            (Ok(1), InstanceRole::Primary, true),
+            (gone(), InstanceRole::Primary, true),
+            (Ok(0), InstanceRole::Primary, false),
+            (Ok(70), InstanceRole::Secondary, false),
+        ] {
+            let paths = system::scratch_paths("guard");
+            let mut touchpad = MemorySystemTouchpad::default();
+            let state = touchpad.shared();
+            state.lock().unwrap().values.insert(K::PanEnabled, 1);
+            let mut s = Settings::default();
+            s.scroll_zoom.scroll_engine = mp_config::Engine::Macpadify;
+            let mut originals = system::Originals::load(&recovery_paths(&paths, ALWAYS_MOCK));
+            originals
+                .apply_plan(&mut touchpad, &SystemPlan::from_settings(&s), true)
+                .unwrap();
+            drop(originals);
+            assert_eq!(state.lock().unwrap().values[&K::PanEnabled], 0);
+            let case = format!("{ended:?}");
+            guard_with(
+                || ended,
+                &mut Role(role),
+                &mut touchpad,
+                &paths,
+                Duration::ZERO,
+            )
+            .unwrap();
+            let pan = state.lock().unwrap().values[&K::PanEnabled];
+            assert_eq!(pan, u32::from(restores), "{case}");
+        }
     }
 
     /// MP-01: a whole mock run on a data folder with a real recovery file leaves the file alone.

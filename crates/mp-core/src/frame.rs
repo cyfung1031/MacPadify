@@ -32,6 +32,9 @@ pub struct RawContact {
     pub width: Option<i32>,
     /// Contact height in logical units, when the device reports it.
     pub height: Option<i32>,
+    /// HID Tip Pressure (0x0D/0x30) in thousandths of the device's range, when reported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pressure: Option<u16>,
 }
 
 /// One WM_INPUT worth of data, before hybrid-mode stitching (docs/GESTURE_ENGINE.md §2).
@@ -75,6 +78,9 @@ pub struct Contact {
     pub confidence: bool,
     /// Width and height in millimetres, when the device reports size.
     pub size: Option<Vec2>,
+    /// How hard it presses, 0‥1 of the device's range, when the device reports it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pressure: Option<f32>,
 }
 
 /// A complete, consistent set of contacts at one instant — the engine's only input.

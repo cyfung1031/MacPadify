@@ -1,120 +1,117 @@
 // More Gestures — SETTINGS_SPEC.md §4 and §6 (action pickers).
 import { Bridge } from "../bridge.slint";
-import { ComboBox, ScrollView, VerticalBox } from "std-widgets.slint";
+import { ScrollView, VerticalBox } from "std-widgets.slint";
 import { Row, Disclosure, Heading } from "../components/row.slint";
-import { Toggle, Choice, TickSlider, Number } from "common.slint";
-
-component BindingPicker inherits ComboBox {
-    in property <string> binding-key;
-    model: Bridge.action-options;
-    min-width: 220px;
-    enabled: Bridge.loaded;
-    selected => { Bridge.set-binding(root.binding-key, self.current-index); }
-}
+import { Feature, Toggle, Choice, TickSlider, Number, BindingPicker } from "common.slint";
 
 export component GesturesPane inherits ScrollView {
     VerticalBox {
         alignment: start;
-        Row {
-            title: "Swipe between pages";
-            key: "gestures.swipe_between_pages";
-            preview: "swipe2-h";
-            Choice { accessible-label: "Swipe between pages"; model: Bridge.page-swipe-options; current-index <=> Bridge.swipe-between-pages; }
-        }
-        Row {
-            title: "Swipe between desktops";
-            subtitle: "Swipe left or right";
-            key: "gestures.swipe_between_desktops";
-            preview: "swipe4-h";
-            Choice { accessible-label: "Swipe between desktops"; model: Bridge.finger-options; current-index <=> Bridge.swipe-between-desktops; }
-        }
-        Row {
-            title: "Notification Center";
-            subtitle: "Swipe left from the right edge with two fingers";
-            key: "gestures.notification_center";
-            preview: "edge-right";
-            Toggle { accessible-label: "Notification Center"; checked <=> Bridge.notification-center; }
-        }
-        Row {
-            title: "Mission Control";
-            subtitle: "Swipe up — opens Task View";
-            key: "gestures.mission_control";
-            preview: "swipe4-up";
-            Choice { accessible-label: "Mission Control"; model: Bridge.finger-options; current-index <=> Bridge.mission-control; }
-        }
-        Row {
-            title: "App Exposé";
-            subtitle: "Swipe down";
-            key: "gestures.app_expose";
-            preview: "swipe4-down";
-            Choice { accessible-label: "App Exposé"; model: Bridge.finger-options; current-index <=> Bridge.app-expose; }
-        }
-        Row {
-            title: "Launchpad";
-            subtitle: Bridge.thumb-pinch-ready
-                ? "Pinch with thumb and three fingers — opens Start"
-                : "Comes in a later version: MacPadify does not recognize this gesture yet";
-            key: "gestures.launchpad";
-            preview: "thumb-pinch-in";
-            Toggle {
-                accessible-label: "Launchpad";
-                enabled: Bridge.loaded && Bridge.thumb-pinch-ready;
-                checked <=> Bridge.launchpad;
+        Feature { title: @tr("More Gestures"); key: "gestures.enabled"; on <=> Bridge.use-more-gestures; }
+        if Bridge.use-more-gestures: VerticalBox {
+            padding: 0px;
+            Row {
+                title: @tr("Swipe between pages");
+                subtitle: (Bridge.swipe-between-pages == 1 || Bridge.swipe-between-pages == 3) && (Bridge.scroll-engine == 0 || !Bridge.use-scroll-zoom)
+                    ? @tr("While Windows scrolls, browsers do the two-finger swipe themselves")
+                    : "";
+                key: "gestures.swipe_between_pages";
+                preview: "swipe2-h";
+                Choice { accessible-label: @tr("Swipe between pages"); model: Bridge.page-swipe-options; current-index <=> Bridge.swipe-between-pages; }
             }
-        }
-        Row {
-            title: "Show Desktop";
-            subtitle: Bridge.thumb-pinch-ready
-                ? "Spread with thumb and three fingers"
-                : "Comes in a later version: MacPadify does not recognize this gesture yet";
-            key: "gestures.show_desktop";
-            preview: "thumb-spread";
-            Toggle {
-                accessible-label: "Show Desktop";
-                enabled: Bridge.loaded && Bridge.thumb-pinch-ready;
-                checked <=> Bridge.show-desktop;
+            Row {
+                title: @tr("Swipe between desktops");
+                subtitle: @tr("Swipe left or right");
+                key: "gestures.swipe_between_desktops";
+                preview: "swipe4-h";
+                Choice { accessible-label: @tr("Swipe between desktops"); model: Bridge.finger-options; current-index <=> Bridge.swipe-between-desktops; }
+            }
+            Row {
+                title: @tr("Notification Center");
+                subtitle: @tr("Swipe left from the right edge with two fingers");
+                key: "gestures.notification_center";
+                preview: "edge-right";
+                Toggle { accessible-label: @tr("Notification Center"); checked <=> Bridge.notification-center; }
+            }
+            Row {
+                title: @tr("Mission Control");
+                subtitle: @tr("Swipe up — opens Task View");
+                key: "gestures.mission_control";
+                preview: "swipe4-up";
+                Choice { accessible-label: @tr("Mission Control"); model: Bridge.finger-options; current-index <=> Bridge.mission-control; }
+            }
+            Row {
+                title: @tr("App Exposé");
+                subtitle: @tr("Swipe down");
+                key: "gestures.app_expose";
+                preview: "swipe4-down";
+                Choice { accessible-label: @tr("App Exposé"); model: Bridge.finger-options; current-index <=> Bridge.app-expose; }
+            }
+            Row {
+                title: @tr("Launchpad");
+                subtitle: @tr("Pinch with thumb and three fingers — opens Start");
+                key: "gestures.launchpad";
+                preview: "thumb-pinch-in";
+                Toggle {
+                    accessible-label: @tr("Launchpad");
+                    checked <=> Bridge.launchpad;
+                }
+            }
+            Row {
+                title: @tr("Show Desktop");
+                subtitle: @tr("Spread with thumb and three fingers");
+                key: "gestures.show_desktop";
+                preview: "thumb-spread";
+                Toggle {
+                    accessible-label: @tr("Show Desktop");
+                    checked <=> Bridge.show-desktop;
+                }
             }
         }
 
-        Heading { text: "ACTIONS"; }
+        // With this pane off: the actions of Look up, smart zoom and rotate, where they are on.
+        if Bridge.bindings.length > 0: Heading { text: @tr("ACTIONS"); }
         for b in Bridge.bindings: Row {
             title: b.title;
             subtitle: b.note;
             key: "bindings." + b.key;
-            BindingPicker { accessible-label: b.title; binding-key: b.key; current-index: b.action; }
+            BindingPicker { label: b.title; binding-key: b.key; action: b.action; custom: b.custom; }
         }
 
-        Disclosure {
-            for b in Bridge.extra-bindings: Row {
-                title: b.title;
-                subtitle: b.note;
-                key: "bindings." + b.key;
-                BindingPicker { accessible-label: b.title; binding-key: b.key; current-index: b.action; }
-            }
-            Row {
-                title: "Swipe distance (mm)";
-                key: "advanced.swipe_min_distance_mm";
-                TickSlider { label: "Swipe distance (mm)"; low: "3"; high: "50"; minimum: 3; maximum: 50; value <=> Bridge.swipe-min-distance-mm; }
-            }
-            Row {
-                title: "Direction strictness";
-                key: "advanced.swipe_direction_ratio";
-                TickSlider { label: "Direction strictness"; low: "Loose"; high: "Strict"; minimum: 1; maximum: 5; value <=> Bridge.swipe-direction-ratio; }
-            }
-            Row {
-                title: "Edge zone (mm)";
-                key: "advanced.edge_zone_mm";
-                TickSlider { label: "Edge zone (mm)"; low: "1"; high: "20"; minimum: 1; maximum: 20; value <=> Bridge.edge-zone-mm; }
-            }
-            Row {
-                title: "Thumb zone (mm)";
-                key: "advanced.thumb_zone_mm";
-                TickSlider { label: "Thumb zone (mm)"; low: "0"; high: "40"; minimum: 0; maximum: 40; value <=> Bridge.thumb-zone-mm; }
-            }
-            Row {
-                title: "Cooldown between gestures (ms)";
-                key: "advanced.gesture_cooldown_ms";
-                Number { accessible-label: "Cooldown between gestures (ms)"; minimum: 0; maximum: 2000; value <=> Bridge.gesture-cooldown-ms; }
+        if Bridge.use-more-gestures: VerticalBox {
+            padding: 0px;
+            Disclosure {
+                for b in Bridge.extra-bindings: Row {
+                    title: b.title;
+                    subtitle: b.note;
+                    key: "bindings." + b.key;
+                    BindingPicker { label: b.title; binding-key: b.key; action: b.action; custom: b.custom; }
+                }
+                Row {
+                    title: @tr("Swipe distance (mm)");
+                    key: "advanced.swipe_min_distance_mm";
+                    TickSlider { label: @tr("Swipe distance (mm)"); low: "3"; high: "50"; minimum: 3; maximum: 50; value <=> Bridge.swipe-min-distance-mm; }
+                }
+                Row {
+                    title: @tr("Direction strictness");
+                    key: "advanced.swipe_direction_ratio";
+                    TickSlider { label: @tr("Direction strictness"); low: @tr("Loose"); high: @tr("Strict"); minimum: 1; maximum: 5; value <=> Bridge.swipe-direction-ratio; }
+                }
+                Row {
+                    title: @tr("Edge zone (mm)");
+                    key: "advanced.edge_zone_mm";
+                    TickSlider { label: @tr("Edge zone (mm)"); low: "1"; high: "20"; minimum: 1; maximum: 20; value <=> Bridge.edge-zone-mm; }
+                }
+                Row {
+                    title: @tr("Thumb zone (mm)");
+                    key: "advanced.thumb_zone_mm";
+                    TickSlider { label: @tr("Thumb zone (mm)"); low: "0"; high: "40"; minimum: 0; maximum: 40; value <=> Bridge.thumb-zone-mm; }
+                }
+                Row {
+                    title: @tr("Pause between gestures (ms)");
+                    key: "advanced.gesture_cooldown_ms";
+                    Number { accessible-label: @tr("Pause between gestures (ms)"); minimum: 0; maximum: 2000; value <=> Bridge.gesture-cooldown-ms; }
+                }
             }
         }
     }

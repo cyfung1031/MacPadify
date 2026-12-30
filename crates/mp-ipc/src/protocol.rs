@@ -82,6 +82,14 @@ pub enum UiToAgent {
     RetrySettings,
     /// The same situation: start over with default settings. The old file is kept as a backup.
     ResetSettings,
+    /// The answer to [`AgentStatus::setup_pending`]. Ignored when nothing is asked.
+    ChooseSetup {
+        /// What MacPadify is to do from now on.
+        preset: mp_config::Preset,
+        /// Whether pointer and scrolling feel as on a Mac rather than as Windows has them.
+        #[serde(default)]
+        mac_feel: bool,
+    },
     /// One UAC prompt; agent relaunches through the elevated task (WINDOWS_INTEGRATION.md §6).
     /// This is the only way to change `general.work_with_admin_apps`: the agent ignores the value
     /// in `SetSettings`, because the change is only true once the new agent runs.
@@ -153,6 +161,11 @@ pub enum AgentToUi {
         /// All currently known devices.
         devices: Vec<DeviceInfo>,
     },
+    /// What the touchpads support changed: one with haptic feedback was plugged in or out.
+    Capabilities {
+        /// The new capabilities.
+        capabilities: Capabilities,
+    },
     /// Live contact frame. Only sent while `SubscribeFrames { enabled: true }` is active.
     Frame {
         /// The contacts at one instant.
@@ -180,7 +193,7 @@ pub enum AgentToUi {
     },
     /// A request failed or the agent refused it.
     Error {
-        /// Fluent message id for the UI (`crates/mp-settings/i18n/*.ftl`), e.g.
+        /// Fluent message id for the UI (text in `crates/mp-settings/src/vm.rs`), e.g.
         /// `"err-protocol-mismatch"`.
         message_id: String,
         /// Technical detail for logs and diagnostics. Not shown to users verbatim.
@@ -237,6 +250,10 @@ pub struct AgentStatus {
     /// chooses `ResetSettings`. Edits are refused meanwhile.
     #[serde(default)]
     pub settings_held: bool,
+    /// The user has not chosen yet what MacPadify should do (first start): gestures are off, nothing
+    /// in Windows is changed and edits are refused until `ChooseSetup`.
+    #[serde(default)]
+    pub setup_pending: bool,
     /// An entry at sign-in that has MacPadify's name but is not known to be this installation's. It
     /// is left alone until the user sends `ClaimAutostart`. When there are two, the second one
     /// follows after the first is resolved.
@@ -281,17 +298,17 @@ pub struct Capabilities {
     pub record_device: bool,
 }
 
-/// One row in the gesture log. Text is pre-rendered by the agent from the mapper result.
+/// One row in the gesture log. The window says it in its own language.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GestureLogEntry {
     /// When the gesture was recognized, in milliseconds on the agent's clock.
     pub t_ms: u64,
-    /// Human-readable gesture, e.g. `"Swipe 4 ↑ (Discrete)"`.
+    /// What was recognized, e.g. `"swipe:4:up"` or `"drag:begin"` (`mp-agent` `gesture_id`).
     pub gesture: String,
     /// Binding key, e.g. `"mission_control"`. `None` when no binding matched.
     pub binding: Option<String>,
-    /// Human-readable action, e.g. `"Task View (Win+Tab)"`. `None` when no action resulted.
-    pub action: Option<String>,
+    /// The action it runs. `None` when no action resulted.
+    pub action: Option<mp_config::Action>,
     /// The action was suppressed because the try-it sandbox is on.
     pub skipped_in_sandbox: bool,
 }

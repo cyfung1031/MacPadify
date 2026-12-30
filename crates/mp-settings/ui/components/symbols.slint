@@ -1,0 +1,59 @@
+// Symbols, drawn: the fonts of Windows do not have them as characters.
+
+/// An "i" in a circle, before a note.
+export component InfoSymbol inherits Rectangle {
+    in property <color> colour;
+    width: 12px;
+    height: 12px;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: root.colour;
+    Rectangle { x: 5.25px; y: 2.5px; width: 1.5px; height: 1.5px; background: root.colour; }
+    Rectangle { x: 5.25px; y: 5px; width: 1.5px; height: 4.5px; background: root.colour; }
+}
+
+/// A note with its symbol. A screen reader reads it out when it appears: `urgent`, at once.
+export component Note inherits HorizontalLayout {
+    in property <string> text;
+    in property <color> colour;
+    in property <length> font-size: 11px;
+    in property <bool> urgent;
+    spacing: 5px;
+    VerticalLayout {
+        alignment: start;
+        // In the middle of the first line.
+        padding-top: max(0px, (first.preferred-height - 12px) / 2);
+        InfoSymbol { colour: root.colour; }
+    }
+    first := Text {
+        visible: false;
+        width: 0px;
+        text: "i";
+        font-size: root.font-size;
+        accessible-role: none;
+    }
+    Text {
+        text: root.text;
+        accessible-live-region: root.urgent ? AccessibleLiveness.assertive : AccessibleLiveness.polite;
+        font-size: root.font-size;
+        color: root.colour;
+        wrap: word-wrap;
+        horizontal-stretch: 1;
+    }
+}
+
+/// The arrow of an expander: to the right, or down when `open`.
+export component Arrow inherits Rectangle {
+    in property <bool> open;
+    in property <color> colour;
+    width: 8px;
+    height: 8px;
+    Path {
+        width: 8px;
+        height: 8px;
+        viewbox-width: 8;
+        viewbox-height: 8;
+        fill: root.colour;
+        commands: root.open ? "M 0.5 2 L 7.5 2 L 4 7 Z" : "M 2 0.5 L 7 4 L 2 7.5 Z";
+    }
+}

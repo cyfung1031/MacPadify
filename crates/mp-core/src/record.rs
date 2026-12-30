@@ -364,6 +364,7 @@ mod tests {
             confidence: true,
             width: None,
             height: None,
+            pressure: None,
         }
     }
 
@@ -409,6 +410,7 @@ mod tests {
                 confidence: true,
                 width: None,
                 height: None,
+                pressure: None,
             }]
             .into_iter()
             .collect(),
@@ -438,6 +440,7 @@ mod tests {
                     RawContact {
                         width: Some(3),
                         height: Some(4),
+                        pressure: None,
                         confidence: false,
                         tip: false,
                         ..contact(2)

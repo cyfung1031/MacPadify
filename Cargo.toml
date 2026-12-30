@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/mp-core",
     "crates/mp-config",
+    "crates/mp-i18n",
     "crates/mp-engine",
     "crates/mp-actions",
     "crates/mp-ipc",
@@ -39,6 +40,7 @@ dbg_macro = "warn"
 [workspace.dependencies]
 mp-core = { path = "crates/mp-core" }
 mp-config = { path = "crates/mp-config" }
+mp-i18n = { path = "crates/mp-i18n" }
 mp-engine = { path = "crates/mp-engine" }
 mp-actions = { path = "crates/mp-actions" }
 mp-ipc = { path = "crates/mp-ipc" }
@@ -59,7 +61,8 @@ crossbeam-channel = "0.5"
 arrayvec = { version = "0.7", features = ["serde"] }
 # Software renderer only: no OpenGL/GPU driver dependency (Windows on ARM, RDP, VMs), smallest
 # binary and working set. Slint's tray is not used; the agent owns the tray (UI_DESIGN.md §2).
-slint = { version = "1.19", default-features = false, features = ["std", "backend-winit", "renderer-software", "accessibility", "compat-1-2"] }
+# The font list (`unstable-fontique-012`, mp-settings/src/fonts.rs) may change in any minor version.
+slint = { version = "~1.19", default-features = false, features = ["std", "backend-winit", "renderer-software", "accessibility", "compat-1-2", "unstable-fontique-012"] }
 slint-build = "1.19"
 embed-manifest = "1.4"
 

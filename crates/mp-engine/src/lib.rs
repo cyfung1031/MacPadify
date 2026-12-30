@@ -96,6 +96,24 @@ impl Engine {
         self.arbiter.end_release_delay(now, out);
     }
 
+    /// Whether the next press of the pad's button, or the one in progress, is a gesture of
+    /// MacPadify's: the click Windows makes of it must be swallowed. Known before the press, so
+    /// the mouse hook can go by it (GESTURE_ENGINE.md §4.6).
+    pub fn claims_click(&self) -> bool {
+        self.arbiter.claims_click()
+    }
+
+    /// Whether the user is typing. Strict palm rejection then ignores contacts at the pad's top
+    /// and side edges (GESTURE_ENGINE.md §3).
+    pub fn set_typing(&mut self, typing: bool) {
+        self.tracker.set_typing(typing);
+    }
+
+    /// Whether anything touches the pad, a palm included.
+    pub fn is_touched(&self) -> bool {
+        self.tracker.is_touched()
+    }
+
     /// Moves the engine clock to `t` if later, and returns the clock (review HARD-03).
     fn advance(&mut self, t: Micros) -> Micros {
         self.clock = self.clock.max(t);

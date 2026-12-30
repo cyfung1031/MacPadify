@@ -30,6 +30,8 @@ confirmed on real hardware before relying on them (written on macOS without a Wi
 - A query that fails is not "not a touchpad" (`crate::probe`): it is repeated after 250 ms, doubling up
   to 30 s, driven by the device's own reports, and at once when Windows announces the device again.
   The settings window says that a touchpad cannot be read yet, and Windows keeps its gestures.
+- When the source ends by itself, the agent releases what is held, gives Windows its gestures back while no
+  touchpad can be heard, and starts it again after 1 s, doubling up to 60 s (`crate::backoff`).
 - The thread runs on the shared `windows/window_thread.rs` helper (hidden window + message
   loop, closed and joined when the handle drops), which the tray, hotkeys and hook reuse.
 
@@ -49,6 +51,54 @@ confirmed on real hardware before relying on them (written on macOS without a Wi
 - The rules for held buttons and keys are portable (`crate::inject`) and tested everywhere;
   `windows/sendinput.rs` only builds `INPUT`s.
 
+### Look up (`windows/lookup.rs`, `crate::lookup`)
+
+Windows has no system dictionary. `SystemAction::LookUp` finds the word under the pointer through UI
+Automation (`IUIAutomationTextPattern::RangeFromPoint`, expanded to a word; otherwise the element's own
+short name) and shows its meanings in a small window beside it (`windows/lookup_popup.rs`), with a link
+to a web search.
+- The meanings come from `en.wiktionary.org/api/rest_v1/page/definition/<word>` (WinHTTP). If the word is not
+  there, it is tried in lower case. They are in English, also for words of other languages.
+- **The word leaves the computer**: it goes to Wiktionary, and only when the user makes the gesture. The link
+  sends it to Bing. It is never logged. `bindings.look_up = none` or `look_up = off` turns this off.
+- The window never takes the focus (`WS_EX_NOACTIVATE`), so it learns of clicks elsewhere and Esc from
+  `GetAsyncKeyState`, every 30 ms while it is open. Another window in front closes it too.
+- An app that does not offer its text to UI Automation has no word to look up.
+
+### App Exposé (`windows/app_windows.rs`, `crate::tiles`)
+
+`SystemAction::ShowAppWindows` shows the windows of the app in front, side by side, on its monitor.
+- Same app: the same AppUserModelID, which tells Store apps and web apps apart, or else the same program.
+- Windows: what Alt+Tab shows too, on this desktop, minimized ones included. `DwmRegisterThumbnail` keeps the
+  pictures live. A minimized window may show only its frame or icon.
+- A click, or the arrow keys and Enter, picks one. Esc, a click beside them, another window or the same
+  gesture closes it. With Task View open, the gesture closes that.
+- An app without windows gets Task View (`Win+Tab`).
+- **VERIFY**: Windows lets a process take the foreground only after input of its own. An injected move of 0
+  pixels is sent first. If Windows refuses, a click still works, but the keys go to the app.
+
+### Desktops that follow the fingers (`windows/desktop_swipe.rs`, `crate::desktop_swipe`)
+
+Windows 11 has the animation, but only for its own swipes. Its settings cannot tell a four-finger swipe from a
+three-finger drag with a resting thumb, or from a thumb pinch, and know no app rules or other actions. So MacPadify
+recognizes the swipe (GESTURE_ENGINE.md §4.2) and passes the movement on as the four-finger swipe on a touch screen
+that Windows also has.
+- `CreateSyntheticPointerDevice(PT_TOUCH)` for one swipe, removed after it, and `InjectSyntheticPointerInput` every
+  8 ms. A thread of its own does this. No program sees the touches, and the pointer stays where it is.
+- MacPadify decides at the end. To go, the touches move on by 0.15 of the screen's width in 4 frames; to stay, they
+  go back to the start and rest there for 18 frames: Windows goes by the speed of the last tenth of a second or so.
+- MacPadify does not end before a swipe in progress has gone back.
+- `VirtualDesktops\CurrentVirtualDesktop` says whether it worked. If not after 0.4 s, and there is a desktop to go
+  to, the shortcut is sent. If Windows does not say, it is not: a swipe must never count twice. If the desktop changed
+  although the fingers went back, the shortcut returns to it.
+- The shortcut alone is used on Windows 10, with Task View open, and when the touches cannot be made. It is sent
+  once, as soon as the fingers have gone `advanced.swipe_min_distance_mm`.
+- Task View has no such animation for anyone: Windows opens it in one go. MacPadify sends `Win+Tab` at that
+  distance, and once more when the same fingers go back 6 mm.
+- Side effects: windows get `WM_DEVICECHANGE`, and the pointer is hidden until it next moves.
+- Measured on Windows 11 25H2 with a simulated touchpad (`e2e/touchpad.cpp`, TESTING.md §6). **VERIFY** on hardware,
+  with several monitors, and with full-screen programs.
+
 ### Key presses during the release delay (`windows/keys.rs`) — `KeyWatch`
 
 Apps ignore Ctrl+C while a mouse button is held, so a key press ends a drag's release delay.
@@ -61,11 +111,27 @@ drop target.
 ## 3. Suppressor (`windows/hook.rs`) — `WH_MOUSE_LL`
 
 Only installed when a policy needs it (pointer_engine=macpadify, scroll_engine=macpadify,
-secondary_click=bottom_left). Dedicated thread with its own message loop. Callback must
-return in < 1 ms (Windows' `LowLevelHooksTimeout` silently removes slow hooks; re-install on
-detect). Decision = lookup in an atomic `SuppressPolicy` snapshot + "is this from the
-touchpad?" (not `LLMHF_INJECTED`, correlated with the last raw-input timestamp ±30 ms).
-**VERIFY** correlation accuracy on hardware.
+secondary_click=bottom_left, dragging.style=double_tap_lock, or an action for the three-finger click).
+Dedicated thread with its own message loop. Callback must return in < 1 ms. Decision = lookup in an
+atomic `SuppressPolicy` snapshot + "is this from the touchpad?" (not `LLMHF_INJECTED`, correlated with
+the last raw-input timestamp ±30 ms). **VERIFY** correlation accuracy on hardware.
+
+- Clicks (`crate::click_gate`): after every report the engine thread publishes on which touchpads the next
+  press belongs to a gesture (`claim`); the hook swallows a press only there, and always its release with it.
+  Button events name no device, so a click is put down to the touchpad whose report just showed its button
+  going down. When that report is still on the way and several touchpads report, the click is swallowed only
+  if a gesture claims it on each of them: a stray extra click does less harm than one that is lost.
+- What it holds back follows the settings in effect, not the saved ones: what is left to Windows (§5) passes.
+- When the hook cannot be installed, the engine leaves those jobs to Windows and the rows say so
+  (`warn-hook-missing`, SETTINGS_SPEC §9 rule 5). It is retried like every side effect.
+
+Limits:
+- A click of a *mouse* within 30 ms of a touchpad report, while three fingers rest on the pad or one in the
+  click corner, is taken for the touchpad's and swallowed.
+- Windows removes a hook that was too slow (`LowLevelHooksTimeout`) without telling anyone. Until the next
+  change of the policy Windows then moves or scrolls as well.
+- Input for the window of an administrator's program does not reach a hook of a normal process, and output
+  does not reach the window: both need "Work with administrator apps" (§6).
 
 ## 4. System touchpad settings (`windows/system_touchpad.rs`) — `SystemTouchpad`
 
@@ -83,8 +149,14 @@ Two mechanisms:
    `FourFingerSlideEnabled`, `FourFingerTapEnabled` (and fallbacks for pre-24H2:
    `TapsEnabled`, `TwoFingerTapEnabled`, `PanEnabled`, `ZoomEnabled`, `ScrollDirection`,
    `RightClickZoneEnabled`, `TapAndDrag`, `CursorSpeed`, `AAPThreshold`, `LeaveOnWithMouse`).
-   **VERIFY**: which registry changes take effect live vs after sign-out; if not live,
-   broadcast `WM_SETTINGCHANGE` and, failing that, show "Takes effect after sign-out".
+   Every change broadcasts `WM_SETTINGCHANGE`. Windows 11 25H2 ignores that for the three- and four-finger
+   ones: the shell goes by its own copy until the next sign-in. `windows/shell_settings.rs` tells it, as the
+   Settings app does, through `IImmersiveSettingsCache`. That interface is not documented, so the shell is
+   asked for the value afterwards. What it confirms is in effect. For the rest the rows say that a change may
+   need a sign-out (`warn-windows-signout`), and the values are kept when the user signs out. **VERIFY** other
+   Windows versions, and the settings before 24H2.
+   Haptic values are written only for a touchpad that has the hardware; the capabilities are read again
+   when touchpads change.
    `cursorSpeed` is 1 to 20: `tracking_speed × 20`, rounded, at least 1. The live adapter refuses a
    plan with any other value before it writes anything.
    **VERIFY** exact value semantics of `*FingerSlideEnabled` (0 = nothing, other values map
@@ -115,7 +187,8 @@ their values go to `[unknown]` and are restored to wherever the key lives then.
 
 - A key that leaves the plan (MacPadify turned off, or `manage_windows_gestures` turned off)
   goes back to its original and leaves the file, when `restore_windows_gestures_on_exit` is
-  on. With it off, the key stays as MacPadify set it and the original stays recorded.
+  on. With it off, the key stays as MacPadify set it and the original stays recorded. While a group of
+  features is left to Windows (SETTINGS_SPEC §1.1), a key that leaves the plan always goes back.
 - Restore returns an error on failure. `--restore-windows` and `--uninstall` then exit 1 with
   a message; a failed read or write keeps the file for a retry (a damaged file is handled
   below). `--uninstall` still removes autostart first.
@@ -141,16 +214,53 @@ their values go to `[unknown]` and are restored to wherever the key lives then.
 |---|---|
 | 3-finger drag or any 3-finger swipe bound (global, or in an app rule that can match and is not `disable_all`; SETTINGS_SPEC §9 rule 3) | ThreeFingerSlide = off |
 | any 4-finger swipe bound (same scope) | FourFingerSlide = off |
-| 3-finger tap with an action that does something: `look_up` when Look up is on that tap, or `tap_three` (same scope). The default Look up has no Windows equivalent, so Windows keeps this tap by default | ThreeFingerTap = off |
+| 3-finger tap with an action that does something: `look_up` when Look up is on that tap, or `tap_three` (same scope). The default Look up does (§2) | ThreeFingerTap = off |
 | 4-finger tap bound (same scope) | FourFingerTap = off |
 | scroll_engine=macpadify | pan = off |
-| scroll_engine=macpadify and zoom_in_out, once `ENGINE_PINCH_READY` is set (until ROADMAP P5, Windows keeps pinch) | ZoomEnabled = off (the engine's `Pinch` owns pinch) |
-| secondary_click=bottom_left | rightClickZone = off |
-| dragging.style=double_tap* | tapAndDrag = on (OS does it) |
-| dragging.style=three_finger | tapAndDrag = off (reference README asks users to do this manually) |
+| pinch_engine=macpadify and zoom_in_out | ZoomEnabled = off (the engine's `Pinch` owns pinch) |
+| secondary_click=bottom_left | rightClickZone = off, TwoFingerTap = off |
+| smart_zoom with an action, and secondary_click=two_finger | TwoFingerTap = off (the engine right-clicks; SETTINGS_SPEC §9 rule 7) |
+| dragging.style=double_tap | tapAndDrag = on (OS does it) |
+| dragging.style=double_tap_lock, or three_finger with Point & Click on | tapAndDrag = off (reference README asks users to do this manually) |
+
+A group of features that is off (SETTINGS_SPEC §1.1) owns nothing. With only the three-finger drag on,
+ThreeFingerSlide is the one Windows setting that changes.
 
 The engine recognizes a tap or custom swipe exactly when the plan takes it
-(`mp_config::binding_in_use`). Nothing in the first four rows is taken before a touchpad could be read.
+(`mp_config::binding_in_use`). Nothing in this table is taken before a touchpad could be read, while the input
+source does not run, or while every connected touchpad is switched off in Settings.
+
+**While Windows is not as planned** (a change failed and waits for its retry, or the originals file is damaged or
+another account's, so none is made; or a restored value waits for a sign-out), the settings do not say who does what. MacPadify then reads what Windows
+does and goes by that, key by key (`mp-agent/src/handover.rs`):
+
+- What Windows still does although MacPadify was to is left to Windows, so nothing is done twice. A key that
+  has no value counts as on.
+- Scrolling, pinch zoom and the secondary click of a two-finger tap that Windows was to get back but does not
+  do yet are kept up by MacPadify, also when it is switched off, so that somebody does them. Other gestures stop
+  at once. Pinch zoom is separate from scrolling, and the click from smart zoom: neither turns on something the
+  user has off (`Fallback`).
+- A registry value that waits for a sign-out may or may not count already. The gesture is then left to whoever
+  did it before the change. Scrolling is MacPadify's in that case, because the hook can hold back Windows'.
+- What Windows confirms (§4) does not wait. Otherwise, once everything is written, the row asks for the sign-out.
+  Until then three- and four-finger swipes and taps stay with Windows, because one would do two things. The
+  three-finger drag starts at once. The other way round it waits too: scrolling, pinch zoom and the secondary click go on until the user signs out, also while
+  MacPadify is switched off (`warn-windows-signout-basics`). If Windows does pinch zoom or the click already,
+  they come twice until then. After quitting MacPadify nobody can keep them up.
+- What a registry value was before its first change since sign-in is kept in the volatile key
+  `HKCU\Software\MacPadify-until-sign-out`. It survives a restart or crash of MacPadify, and Windows discards it
+  with the user's registry at sign-out, which is when the new values count. A value is not changed until this is
+  recorded; the change is retried, and until then the gesture stays where it is. Only the restore on quitting,
+  `--restore-windows` and `--uninstall` goes ahead without it, or the user's settings would stay changed. While
+  the key cannot be read, no value is changed and any in the registry may be waiting: swipes, taps with three or
+  four fingers and the tap-and-drag stay with Windows. Scrolling is MacPadify's, with the hook; pinch zoom and
+  the secondary click go by the value, so that they do not go missing.
+- Each value is read on its own. For one that cannot be read, what was known last holds. If nothing is known,
+  a key MacPadify recorded before is taken to be as planned, and any other to be on; scrolling is MacPadify's
+  again, with the hook. A key without a recorded original is never written.
+
+A key that cannot be written does not keep the others from it, and what was written before an error counts for
+the sign-out note and the broadcast.
 
 ## 6. Privileges (`windows/elevation.rs`, `windows/autostart.rs`)
 
@@ -242,6 +352,12 @@ settings window (`AgentToUi::Activate`) or starts `macpadify.exe --settings`. A 
 the running agent to `Quit` (IPC) and waits up to 15 s for the mutex; `--apply-elevation`,
 `--uninstall` and `--restore-windows` use it. A crash restart (`--restarts=n`) waits up to 5 s.
 
+**The guard.** The agent starts `macpadify --guard=<its process id>`, which only waits for it to end. After exit
+code 0 it ends too. Otherwise (killed in Task Manager, or crashed) it gives a crash restart 2 s to claim the agent
+role; if nobody has it, it restores Windows' touchpad settings as `--restore-windows` does. So scrolling and the
+two-finger click never stay away because MacPadify is gone. If both processes are killed at once, the next start
+or `--restore-windows` does it.
+
 Focus: Windows lets the settings window, a background process, come to the front only when the
 process the user is working with hands its right over. The agent (after a tray click) and a
 second launch (just started by the user) call `AllowSetForegroundWindow(ASFW_ANY)` before
@@ -256,8 +372,9 @@ window minimised, and behind another app, brings it to the front.
 - DPI: per-monitor v2 manifest; `MonitorFromPoint(GetCursorPos)` + `GetDpiForMonitor`.
 - Pause hotkey: `RegisterHotKey` on the tray's window. A new hotkey is registered under a second id
   before the old one is removed (`crate::hotkey_slot`), so one that is taken leaves the old one working.
-- Tray: `Shell_NotifyIconW` + `TrackPopupMenu`, re-add on `TaskbarCreated` message. The same
-  hidden window reports lock/unlock (`WTSRegisterSessionNotification`), suspend/resume
+- Tray: `Shell_NotifyIconW` + `TrackPopupMenu`, re-add on `TaskbarCreated` message, and again with a
+  growing delay when Explorer is not ready for it. The same
+  hidden window reports lock/unlock (`WTSRegisterSessionNotification`, retried in the same way), suspend/resume
   (`WM_POWERBROADCAST`) and sign-out (`WM_ENDSESSION`, answered only after the agent's
   shutdown has restored Windows settings), all as `TrayCommand`s (`windows/tray.rs`).
 - Build:
@@ -268,8 +385,15 @@ window minimised, and behind another app, brings it to the front.
     workflows check the imports of each executable they build (`.github/scripts/check-imports.ps1`);
   - targets `x86_64-pc-windows-msvc`, `aarch64-pc-windows-msvc` and `i686-pc-windows-msvc`. Many
     touchpad laptops are ARM64, and the software renderer avoids their weak OpenGL drivers;
-  - icon and version info need `rc.exe` and are added on Windows CI [P6].
-- SmartScreen: an unsigned download warns on first run; Authenticode signing is P6.
+  - the icon (`assets/macpadify.ico`) and version info: `build.rs` writes them into a `.res` file itself
+    (`crates/macpadify/resources.rs`) and hands it to the linker.
+- Language: `GetUserDefaultUILanguage` → `LCIDToLocaleName`. Animations:
+  `SPI_GETCLIENTAREAANIMATION`, read when the settings window opens (`windows/shell.rs`).
+- SmartScreen: an unsigned download warns on first run. The release workflows sign the exe
+  (`.github/scripts/sign.ps1`, `signtool`, SHA-256 with a timestamp) when the repository has the secrets
+  `WINDOWS_CERTIFICATE` (a `.pfx` file, base64) and `WINDOWS_CERTIFICATE_PASSWORD`; without them the exe
+  stays unsigned. Public authorities now keep keys in hardware or a cloud service, which has a signing command of
+  its own: put it in `sign.ps1`.
 
 ## 9. IPC pipe (`windows/pipe.rs`)
 

@@ -69,7 +69,7 @@ mod record {
         // Every return below drops `source`, which lets go of the queue before it stops the
         // input thread.
         let source = Source {
-            handle: Box::new(mp_platform::windows::rawinput::RawInputSource::new())
+            handle: mp_platform::windows::rawinput::RawInputSource::new()
                 .start(tx)
                 .map_err(|e| e.to_string())?,
             events,

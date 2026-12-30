@@ -141,6 +141,7 @@ fn gen_context(rng: &mut Rng) -> MapContext<'static> {
     MapContext {
         foreground_process: rng.pick(&[None, Some("chrome.exe"), Some("notepad.exe")]),
         dpi: rng.pick(&[96.0, 144.0, 0.0, -1.0, f32::NAN, f32::INFINITY, 1.0e-30]),
+        shell: rng.pick(&[mp_config::Shell::Windows10, mp_config::Shell::Windows11]),
         sandbox: rng.chance(10),
         device: None,
     }
@@ -172,6 +173,7 @@ fn gen_report(rng: &mut Rng, t: u64, scan: &mut u16, hand: Option<&mut Hand>) ->
                     confidence: rng.chance(95),
                     width: None,
                     height: None,
+                    pressure: None,
                 });
             }
         }
@@ -190,6 +192,7 @@ fn gen_report(rng: &mut Rng, t: u64, scan: &mut u16, hand: Option<&mut Hand>) ->
                     confidence: rng.chance(90),
                     width: rng.chance(40).then(|| rng.coord(0, 300)),
                     height: rng.chance(40).then(|| rng.coord(0, 300)),
+                    pressure: rng.chance(40).then(|| rng.coord(0, 1000) as u16),
                 });
             }
         }
@@ -304,6 +307,16 @@ fn base_settings() -> Settings {
     s
 }
 
+/// Every gesture, but only the groups of features that the low bits of `i` say, as the agent has it.
+fn some_groups_settings(i: usize) -> Settings {
+    let mut s = every_gesture_settings(i & 16 != 0);
+    s.point_click.enabled = i & 1 != 0;
+    s.scroll_zoom.enabled = i & 2 != 0;
+    s.gestures.enabled = i & 4 != 0;
+    s.dragging.enabled = i & 8 != 0;
+    s.in_effect()
+}
+
 /// Every gesture switched on: macpadify pointer and scroll engines, pinch, rotate, smart zoom,
 /// every page/desktop/mission-control choice, and a binding on every gesture slot. `double_tap`
 /// selects the double-tap drag instead of the three-finger drag, which has its own button logic.
@@ -313,11 +326,13 @@ fn every_gesture_settings(double_tap: bool) -> Settings {
     s.point_click.secondary_click = SecondaryClick::BottomLeft;
     s.point_click.tap_to_click = true;
     s.scroll_zoom.scroll_engine = mp_config::Engine::Macpadify;
+    s.scroll_zoom.pinch_engine = mp_config::Engine::Macpadify;
     s.scroll_zoom.momentum = Momentum::Long;
     s.scroll_zoom.zoom_in_out = true;
     s.scroll_zoom.smart_zoom = true;
     s.scroll_zoom.rotate = true;
     s.gestures = Gestures {
+        enabled: true,
         swipe_between_pages: PageSwipe::TwoOrThree,
         swipe_between_desktops: FingerChoice::Four,
         notification_center: true,
@@ -378,6 +393,11 @@ fn track_button(label: &str, held: &mut [bool; BUTTONS], cmd: &OutputCommand) ->
         }
         OutputCommand::Move { .. }
         | OutputCommand::Wheel { .. }
+        | OutputCommand::Zoom { .. }
+        | OutputCommand::LookUp
+        | OutputCommand::AppWindows
+        | OutputCommand::DesktopSwipe(_)
+        | OutputCommand::CloseTaskView
         | OutputCommand::Keys(_)
         | OutputCommand::Launch(_) => false,
     }
@@ -423,6 +443,7 @@ fn assert_event_finite(label: &str, ev: &GestureEvent) {
         | GestureKind::Scroll { delta, .. }
         | GestureKind::Drag { delta } => delta.x.is_finite() && delta.y.is_finite(),
         GestureKind::Pinch { scale } => scale.is_finite(),
+        GestureKind::Follow { mm, .. } => mm.is_finite(),
         GestureKind::Tap { .. }
         | GestureKind::DoubleTap { .. }
         | GestureKind::Click { .. }
@@ -456,8 +477,11 @@ struct Pipeline {
     cov: Coverage,
     last_frame_t: Option<Micros>,
     last_event_t: Option<Micros>,
-    /// Frame-driven discrete gestures since the last frame with no contact touching.
+    /// Frame-driven discrete gestures, but for clicks, since the last frame with no contact
+    /// touching.
     touch_discretes: usize,
+    /// Tap-and-drag with drag lock is on.
+    drag_lock: bool,
 }
 
 /// Next timer to fire.
@@ -469,6 +493,7 @@ enum Due {
 impl Pipeline {
     fn new(label: String, device: &DeviceInfo, settings: Settings) -> Self {
         let cfg = EngineConfig::compile(&settings, device);
+        let drag_lock = settings.dragging.style == DragStyle::DoubleTapLock;
         Pipeline {
             label,
             asm: FrameAssembler::new(device.clone(), LIFT_SILENCE),
@@ -482,6 +507,7 @@ impl Pipeline {
             last_frame_t: None,
             last_event_t: None,
             touch_discretes: 0,
+            drag_lock,
         }
     }
 
@@ -527,11 +553,16 @@ impl Pipeline {
             self.last_frame_t = Some(frame.t);
             self.cov.frames += 1;
             self.engine.on_frame(&frame, &mut self.events);
-            self.touch_discretes += self
-                .events
-                .iter()
-                .filter(|e| e.phase == Phase::Discrete)
-                .count();
+            for e in self.events.iter().filter(|e| e.phase == Phase::Discrete) {
+                match e.kind {
+                    // The secondary click of the two-finger tap before is owed until this touch
+                    // shows that it is no second tap, so it can fall into this one.
+                    GestureKind::Tap { fingers: 2 } => {}
+                    // Every press of the button is a click of its own.
+                    GestureKind::Click { .. } => {}
+                    _ => self.touch_discretes += 1,
+                }
+            }
             assert!(
                 self.touch_discretes <= 1,
                 "{}: more than one discrete gesture in one touch: {:?}",
@@ -591,6 +622,13 @@ impl Pipeline {
                 }
             }
         }
+        if self.drag_lock {
+            // A locked drag holds the button until a tap, or until the agent resets the engine
+            // (lock screen, sleep, pause, unplugged).
+            let now = self.last_event_t.unwrap_or(Micros::ZERO);
+            self.engine.reset(now, &mut self.events);
+            self.map_events();
+        }
         assert!(
             self.asm.next_deadline().is_none() && self.engine.next_deadline().is_none(),
             "{}: timers still pending after {MAX_TIMER_STEPS} firings",
@@ -616,6 +654,7 @@ fn random_report_sequences_never_break_the_pipeline() {
         let configs = [
             ("default", base_settings()),
             ("every-gesture", every_gesture_settings(i % 2 == 1)),
+            ("some-groups", some_groups_settings(i)),
         ];
         for (name, settings) in configs {
             let mut p = Pipeline::new(format!("seed {seed:#x} ({name})"), &device, settings);

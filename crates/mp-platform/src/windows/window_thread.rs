@@ -1,11 +1,13 @@
 //! A hidden window on a thread of its own, for the Win32 services that need a message loop:
 //! Raw Input, the tray, global hotkeys and the low-level mouse hook. `RegisterClassExW` +
 //! `CreateWindowExW` (message-only, or a hidden top-level window for broadcasts),
-//! `GetMessageW` / `DispatchMessageW`; dropping the [`WindowThread`] posts `WM_CLOSE` and joins.
+//! `GetMessageW` / `DispatchMessageW`; dropping the [`WindowThread`] posts `WM_CLOSE` and
+//! waits for the thread, but not longer than half a second.
 
 use std::ffi::c_void;
 use std::sync::mpsc;
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use windows::core::{Error as WinError, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{
@@ -20,6 +22,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use super::token::os_error;
 use crate::{Error, Result};
+
+/// How long dropping a [`WindowThread`] waits for its thread. One that does not answer is left
+/// behind: whoever drops it (the agent's main thread, also while it quits) has other work to do.
+const JOIN_WAIT: Duration = Duration::from_millis(500);
 
 /// The window procedure for windows that only need to end their loop when destroyed.
 ///
@@ -44,6 +50,19 @@ pub unsafe extern "system" fn quit_on_destroy(
 /// `message_only` windows receive posted messages only; the others are hidden top-level
 /// windows, which also receive broadcasts (`TaskbarCreated`, power and session messages).
 pub fn create_window(class: &str, wndproc: WNDPROC, message_only: bool) -> Result<HWND> {
+    let parent = message_only.then_some(HWND_MESSAGE);
+    create_styled(class, wndproc, parent, WINDOW_STYLE(0), WINDOW_EX_STYLE(0))
+}
+
+/// [`create_window`] with styles. They belong here: `WS_EX_TOPMOST` set later on is noted by
+/// Windows but does not raise the window, not even with `SetWindowPos`.
+pub fn create_styled(
+    class: &str,
+    wndproc: WNDPROC,
+    parent: Option<HWND>,
+    style: WINDOW_STYLE,
+    ex_style: WINDOW_EX_STYLE,
+) -> Result<HWND> {
     // SAFETY: the handle of this executable; needs no release.
     let instance: HINSTANCE = unsafe { GetModuleHandleW(PCWSTR::null()) }
         .map_err(|e| os_error("GetModuleHandleW", &e))?
@@ -68,14 +87,13 @@ pub fn create_window(class: &str, wndproc: WNDPROC, message_only: bool) -> Resul
             ));
         }
     }
-    let parent = message_only.then_some(HWND_MESSAGE);
     // SAFETY: a registered class, no menu and no creation parameter; the strings outlive it.
     unsafe {
         CreateWindowExW(
-            WINDOW_EX_STYLE(0),
+            ex_style,
             &class,
             &HSTRING::from("MacPadify"),
-            WINDOW_STYLE(0),
+            style,
             0,
             0,
             0,
@@ -171,9 +189,19 @@ impl Drop for WindowThread {
         // SAFETY: posting to a window that may already be gone is harmless (the call fails).
         let _ = unsafe { PostMessageW(Some(self.hwnd()), WM_CLOSE, WPARAM(0), LPARAM(0)) };
         if let Some(join) = self.join.take() {
-            if join.thread().id() != std::thread::current().id() {
-                let _ = join.join();
+            if join.thread().id() == std::thread::current().id() {
+                return;
             }
+            let deadline = Instant::now() + JOIN_WAIT;
+            while !join.is_finished() {
+                if Instant::now() >= deadline {
+                    let name = join.thread().name().unwrap_or("window").to_owned();
+                    log::error!("the {name} thread did not stop in time; going on without it");
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let _ = join.join();
         }
     }
 }
@@ -184,7 +212,7 @@ mod tests {
 
     #[test]
     fn a_window_thread_starts_and_stops_on_drop() {
-        let t = WindowThread::spawn("test-window", |ready| {
+        let mut t = WindowThread::spawn("test-window", |ready| {
             match create_window("MacPadify.Test", Some(quit_on_destroy), true) {
                 Ok(hwnd) => {
                     ready.ok(hwnd);
@@ -195,7 +223,30 @@ mod tests {
         })
         .unwrap();
         assert!(!t.hwnd().is_invalid());
-        drop(t); // joins: the test would hang if WM_CLOSE did not end the loop
+        let join = t.join.take().unwrap();
+        drop(t); // posts WM_CLOSE: the test would hang if that did not end the loop
+        join.join().unwrap();
+    }
+
+    /// A thread that is stuck must not hold up quitting, which still has Windows' settings to
+    /// restore.
+    #[test]
+    fn a_stuck_window_thread_is_left_behind() {
+        let (stop, stopped) = mpsc::channel::<()>();
+        let t = WindowThread::spawn("test-stuck", move |ready| {
+            match create_window("MacPadify.Test", Some(quit_on_destroy), true) {
+                Ok(hwnd) => {
+                    ready.ok(hwnd);
+                    let _ = stopped.recv(); // no message loop
+                }
+                Err(e) => ready.fail(e),
+            }
+        })
+        .unwrap();
+        let start = Instant::now();
+        drop(t);
+        assert!(start.elapsed() < JOIN_WAIT * 4, "{:?}", start.elapsed());
+        drop(stop);
     }
 
     #[test]

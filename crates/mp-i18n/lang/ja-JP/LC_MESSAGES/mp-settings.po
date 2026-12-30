@@ -1,0 +1,1250 @@
+# MacPadify in Japanese. The settings window and Rust both use this file (docs/UI_DESIGN.md §8).
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Language: ja_JP\n"
+
+msgid " and "
+msgstr "、"
+
+msgid "5°"
+msgstr "5°"
+
+msgid "90°"
+msgstr "90°"
+
+msgid "A key is missing. The + key is written Plus"
+msgstr "キーが足りません。+ キーは Plus と書きます"
+
+msgid "A settings window is already open."
+msgstr "設定ウィンドウはすでに開いています。"
+
+msgid "A tap with two fingers is a right click. Swipe with four fingers to change the desktop or to see every window."
+msgstr "2 本指のタップは右クリックになります。4 本指でスワイプすると、デスクトップを切り替えたり、すべてのウィンドウを表示したりできます。"
+
+msgid "A touchpad is connected but cannot be read yet. Trying again"
+msgstr "タッチパッドは接続されていますが、まだ読み取れません。再試行しています"
+
+msgid "A two-finger tap waits a moment for the second tap of smart zoom"
+msgstr "2 本指タップは、スマートズームの 2 回目のタップを少し待ちます"
+
+msgid "ABOUT"
+msgstr "このアプリについて"
+
+msgid "ACTIONS"
+msgstr "操作"
+
+msgid "APP RULES"
+msgstr "アプリごとのルール"
+
+msgid "Acceleration"
+msgstr "加速"
+
+msgid "Action for {}"
+msgstr "{} の操作"
+
+msgid "Actions in this app"
+msgstr "このアプリでの操作"
+
+msgid "Active · v{}"
+msgstr "動作中 · v{}"
+
+msgid "Add"
+msgstr "追加"
+
+msgid "Add an app"
+msgstr "アプリを追加"
+
+msgid "Add the app"
+msgstr "アプリを追加"
+
+msgid "After all fingers lift. Ends early when you point elsewhere or press a key. 0 = drop at once"
+msgstr "すべての指を離したあとの時間。別の場所を指すかキーを押すと早めに終わります。0 = すぐに放す"
+
+msgid "Also Mac-style clicks, scrolling, zoom and swipes. Windows gestures that conflict are turned off while MacPadify runs."
+msgstr "Mac 風のクリック、スクロール、ズーム、スワイプも使えます。競合する Windows のジェスチャは MacPadify の実行中オフになります。"
+
+msgid "Always on while \"Continue with one finger\" is on"
+msgstr "「1 本指で続ける」がオンの間は常にオン"
+
+msgid "An entry at sign-in was left alone, because it does not start this MacPadify ({}). If nothing needs it, remove it yourself"
+msgstr "この MacPadify を起動しないサインイン時の項目は、そのまま残しました ({})。不要であれば、ご自分で削除してください"
+
+msgid "Another gesture uses this finger count and direction, so this action never runs."
+msgstr "別のジェスチャがこの指の本数と方向を使っているため、この操作は実行されません。"
+
+msgid "Another program already uses this shortcut. The previous one still works."
+msgstr "このショートカットは別のプログラムが使用中です。以前のショートカットは引き続き使えます。"
+
+msgid "App"
+msgstr "アプリ"
+
+msgid "App Exposé"
+msgstr "アプリの Exposé"
+
+msgid "App Switcher"
+msgstr "アプリの切り替え"
+
+msgid "Arguments"
+msgstr "引数"
+
+msgid "Arguments, with quotation marks around one that has spaces"
+msgstr "引数。空白を含むものは引用符で囲みます"
+
+msgid "Back"
+msgstr "戻る"
+
+msgid "Browser Back"
+msgstr "ブラウザーで戻る"
+
+msgid "Browser Forward"
+msgstr "ブラウザーで進む"
+
+msgid "Cancel"
+msgstr "キャンセル"
+
+msgid "Card"
+msgstr "カード"
+
+msgid "Changing “Work with administrator apps” failed: {}."
+msgstr "「管理者アプリでも使う」を変更できませんでした: {}。"
+
+msgid "Click"
+msgstr "クリック"
+
+msgid "Click in bottom left corner"
+msgstr "左下隅をクリック"
+
+msgid "Click in bottom right corner"
+msgstr "右下隅をクリック"
+
+msgid "Click or tap with two fingers"
+msgstr "2 本指でクリックまたはタップ"
+
+msgid "Clicks the {} button"
+msgstr "{}をクリックします"
+
+msgid "Close Window"
+msgstr "ウィンドウを閉じる"
+
+msgid "Content tracks finger movement"
+msgstr "コンテンツが指の動きに追従します"
+
+msgid "Continue with one finger"
+msgstr "1 本指で続ける"
+
+msgid "Continue with two fingers"
+msgstr "2 本指で続ける"
+
+msgid "Pause between gestures (ms)"
+msgstr "ジェスチャ間の待ち時間 (ミリ秒)"
+
+msgid "Copy"
+msgstr "コピー"
+
+msgid "Couldn't open the folder: {}"
+msgstr "フォルダーを開けませんでした: {}"
+
+msgid "Couldn't record: {}"
+msgstr "記録できませんでした: {}"
+
+msgid "Couldn't restart MacPadify as administrator: {}"
+msgstr "MacPadify を管理者として再起動できませんでした: {}"
+
+msgid "Couldn't save settings: {}"
+msgstr "設定を保存できませんでした: {}"
+
+msgid "Custom"
+msgstr "カスタム"
+
+msgid "Custom…"
+msgstr "カスタム…"
+
+msgid "DEVICES"
+msgstr "デバイス"
+
+msgid "Debug"
+msgstr "デバッグ"
+
+msgid "Diagnostics"
+msgstr "診断"
+
+msgid "Direction strictness"
+msgstr "方向の厳密さ"
+
+msgid "Done"
+msgstr "完了"
+
+msgid "Double-click"
+msgstr "ダブルクリック"
+
+msgid "Double-clicks the {} button"
+msgstr "{}をダブルクリックします"
+
+msgid "Double-tap and drag"
+msgstr "ダブルタップしてドラッグ"
+
+msgid "Double-tap and drag with drag lock"
+msgstr "ダブルタップしてドラッグ (ドラッグロック)"
+
+msgid "Double-tap window (ms)"
+msgstr "ダブルタップの間隔 (ミリ秒)"
+
+msgid "Double-tap with two fingers"
+msgstr "2 本指でダブルタップ"
+
+msgid "Drag acceleration"
+msgstr "ドラッグの加速"
+
+msgid "Drag acceleration on this touchpad"
+msgstr "このタッチパッドでのドラッグの加速"
+
+msgid "Drag button"
+msgstr "ドラッグに使うボタン"
+
+msgid "Drag speed"
+msgstr "ドラッグの速さ"
+
+msgid "Drag speed on this touchpad"
+msgstr "このタッチパッドでのドラッグの速さ"
+
+msgid "Drag the card"
+msgstr "カードをドラッグ"
+
+msgid "Drag with three fingers"
+msgstr "3 本指でドラッグ"
+
+msgid "Drag: dropped"
+msgstr "ドラッグ: 放しました"
+
+msgid "Drag: picked up"
+msgstr "ドラッグ: つかみました"
+
+msgid "Dragging"
+msgstr "ドラッグ"
+
+msgid "Dragging style"
+msgstr "ドラッグの方法"
+
+msgid "Edge zone (mm)"
+msgstr "端の範囲 (mm)"
+
+msgid "Edit the action for {}"
+msgstr "{} の操作を編集"
+
+msgid "Edit…"
+msgstr "編集…"
+
+msgid "Errors"
+msgstr "エラー"
+
+msgid "Essentials"
+msgstr "基本機能"
+
+msgid "Fast"
+msgstr "速い"
+
+msgid "Features"
+msgstr "機能"
+
+msgid "Fine tuning"
+msgstr "詳細な調整"
+
+msgid "Finger settle time (ms)"
+msgstr "指が落ち着くまでの時間 (ミリ秒)"
+
+msgid "Firm"
+msgstr "強め"
+
+msgid "Force Click and haptic feedback"
+msgstr "強めのクリックと触覚フィードバック"
+
+msgid "Force click with one finger"
+msgstr "1 本指で強めにクリック"
+
+msgid "Forward"
+msgstr "進む"
+
+msgid "Four-finger swipe down"
+msgstr "4 本指で下にスワイプ"
+
+msgid "Four-finger swipe left"
+msgstr "4 本指で左にスワイプ"
+
+msgid "Four-finger swipe right"
+msgstr "4 本指で右にスワイプ"
+
+msgid "Four-finger swipe up"
+msgstr "4 本指で上にスワイプ"
+
+msgid "Four-finger tap"
+msgstr "4 本指でタップ"
+
+msgid "Full Mac-style trackpad"
+msgstr "Mac 風トラックパッドの全機能"
+
+msgid "General"
+msgstr "一般"
+
+msgid "Haptic intensity"
+msgstr "触覚の強さ"
+
+msgid "Held"
+msgstr "保持中"
+
+msgid "Hover an option to see the gesture"
+msgstr "項目にポインターを合わせるとジェスチャが表示されます"
+
+msgid "Ignore jumps above (mm, 0 = off)"
+msgstr "これを超える飛びを無視 (mm、0 = オフ)"
+
+msgid "Ignore touchpad when a mouse is connected"
+msgstr "マウスの接続中はタッチパッドを無視"
+
+msgid "Incomplete recording: {}. {}"
+msgstr "記録が不完全です: {}。{}"
+
+msgid "Info"
+msgstr "情報"
+
+msgid "Keep holding after lifting fingers (ms)"
+msgstr "指を離したあとも保持 (ミリ秒)"
+
+msgid "Keep holding while at least one finger stays down"
+msgstr "1 本でも指が触れている間は保持"
+
+msgid "Keyboard shortcut"
+msgstr "キーボードショートカット"
+
+msgid "Kind of action"
+msgstr "操作の種類"
+
+msgid "Language"
+msgstr "言語"
+
+msgid "Launch at login"
+msgstr "サインイン時に起動"
+
+msgid "Launchpad"
+msgstr "Launchpad"
+
+msgid "Light"
+msgstr "軽い"
+
+msgid "Linear"
+msgstr "直線的"
+
+msgid "Log level"
+msgstr "ログのレベル"
+
+msgid "Logon task of another Windows user: {}"
+msgstr "別の Windows ユーザーのログオンタスク: {}"
+
+msgid "Logon task: {}"
+msgstr "ログオンタスク: {}"
+
+msgid "Logs"
+msgstr "ログ"
+
+msgid "Long"
+msgstr "長い"
+
+msgid "Look Up"
+msgstr "調べる"
+
+msgid "Look up"
+msgstr "調べる"
+
+msgid "Look up & data detectors"
+msgstr "調べる & データ検出"
+
+msgid "Look up uses the three-finger tap, so this action does not run"
+msgstr "「調べる」が 3 本指タップを使うため、この操作は実行されません"
+
+msgid "Loose"
+msgstr "ゆるい"
+
+msgid "MacPadify"
+msgstr "MacPadify"
+
+msgid "Mac-style keeps gliding after you lift your fingers"
+msgstr "Mac 風では、指を離したあとも滑らかに動き続けます"
+
+msgid "MacPadify could not put the Windows touchpad settings back: {}."
+msgstr "MacPadify は Windows のタッチパッド設定を元に戻せませんでした: {}。"
+
+msgid "MacPadify could not remove its entry at sign-in: {}"
+msgstr "MacPadify はサインイン時の項目を削除できませんでした: {}"
+
+msgid "MacPadify gestures"
+msgstr "MacPadify のジェスチャ"
+
+msgid "MacPadify isn't running"
+msgstr "MacPadify は実行されていません"
+
+msgid "MacPadify reported a problem ({})."
+msgstr "MacPadify が問題を報告しました ({})。"
+
+msgid "MacPadify reported a problem: {}"
+msgstr "MacPadify が問題を報告しました: {}"
+
+msgid "MacPadify runs still with administrator rights"
+msgstr "MacPadify はまだ管理者権限で動作しています"
+
+msgid "MacPadify runs without administrator rights"
+msgstr "MacPadify は管理者権限なしで動作しています"
+
+msgid "MacPadify still runs with administrator rights. To drop them, quit it from the tray and start it again."
+msgstr "MacPadify はまだ管理者権限で動作しています。権限を外すには、通知領域から終了して起動し直してください。"
+
+msgid "MacPadify then also starts when you sign in. If you close this window without choosing, it starts with the three-finger drag only."
+msgstr "以後、サインイン時にも MacPadify が起動します。選択せずにこのウインドウを閉じると、3 本指のドラッグのみで始まります。"
+
+msgid "Mac-style is precise when slow and far-reaching when fast"
+msgstr "Mac 風では、ゆっくり動かすと精密に、速く動かすと遠くまで動きます"
+
+msgid "Magnifier Toggle"
+msgstr "拡大鏡のオン/オフ"
+
+msgid "Manage Windows gestures"
+msgstr "Windows のジェスチャを管理"
+
+msgid "Maximize"
+msgstr "最大化"
+
+msgid "Media Next"
+msgstr "次の曲"
+
+msgid "Media Play Pause"
+msgstr "再生/一時停止"
+
+msgid "Media Prev"
+msgstr "前の曲"
+
+msgid "Medium"
+msgstr "中"
+
+msgid "Middle"
+msgstr "中央ボタン"
+
+msgid "Minimize"
+msgstr "最小化"
+
+msgid "Mission Control"
+msgstr "Mission Control"
+
+msgid "Momentum"
+msgstr "慣性"
+
+msgid "More Gestures"
+msgstr "その他のジェスチャ"
+
+msgid "Mouse button"
+msgstr "マウスボタン"
+
+msgid "Mouse click"
+msgstr "マウスクリック"
+
+msgid "Move the pointer only"
+msgstr "ポインターの移動のみ"
+
+msgid "Move windows and select text by dragging with three fingers. Windows does everything else, as before."
+msgstr "3 本指のドラッグでウインドウの移動やテキストの選択ができます。それ以外はこれまでどおり Windows が処理します。"
+
+msgid "Mute"
+msgstr "ミュート"
+
+msgid "Name"
+msgstr "名前"
+
+msgid "Natural"
+msgstr "自然"
+
+msgid "Natural scrolling"
+msgstr "ナチュラルスクロール"
+
+msgid "Needs Point & Click, which is off"
+msgstr "オフになっている「ポイントとクリック」が必要です"
+
+msgid "Next Desktop"
+msgstr "次のデスクトップ"
+
+msgid "No precision touchpad"
+msgstr "高精度タッチパッドなし"
+
+msgid "No precision touchpad found"
+msgstr "高精度タッチパッドが見つかりません"
+
+msgid "No touchpad found"
+msgstr "タッチパッドが見つかりません"
+
+msgid "None"
+msgstr "なし"
+
+msgid "Normal"
+msgstr "標準"
+
+msgid "Not a program name. Type it as Task Manager shows it under Details, such as photoshop.exe"
+msgstr "プログラム名ではありません。タスクマネージャーの「詳細」に表示される名前 (photoshop.exe など) を入力してください"
+
+msgid "Not in effect: MacPadify runs without administrator rights. Switch this off and on again."
+msgstr "無効です: MacPadify は管理者権限なしで動作しています。いったんオフにしてからオンにしてください。"
+
+msgid "Not in effect: Windows did not let MacPadify watch the mouse, so Windows keeps doing this itself. MacPadify keeps trying."
+msgstr "無効です: Windows が MacPadify によるマウスの監視を許可しなかったため、引き続き Windows が処理します。MacPadify は再試行を続けます。"
+
+msgid "Not used: a shortcut needs exactly one key besides Ctrl, Alt, Shift and Win."
+msgstr "使用されません: ショートカットには Ctrl、Alt、Shift、Win のほかにキーがちょうど 1 つ必要です。"
+
+msgid "Nothing changes in Windows until you choose. You can change this at any time in General."
+msgstr "選択するまで Windows の設定は変わりません。この選択は「一般」でいつでも変更できます。"
+
+msgid "Nothing was changed: {}."
+msgstr "何も変更していません: {}。"
+
+msgid "Notification Center"
+msgstr "通知センター"
+
+msgid "Off"
+msgstr "オフ"
+
+msgid "Off: MacPadify ignores its gestures"
+msgstr "オフ: MacPadify はこのタッチパッドのジェスチャを無視します"
+
+msgid "Off: Windows does this, with its own settings"
+msgstr "オフ: Windows が独自の設定で処理します"
+
+msgid "Off: the drag acceleration from Dragging"
+msgstr "オフ: 「ドラッグ」の加速設定を使います"
+
+msgid "Off: the drag speed from Dragging"
+msgstr "オフ: 「ドラッグ」の速さの設定を使います"
+
+msgid "Off: the settings file could not be used"
+msgstr "オフ: 設定ファイルを使用できませんでした"
+
+msgid "Off: the tracking speed from Point & Click"
+msgstr "オフ: 「ポイントとクリック」の軌跡の速さを使います"
+
+msgid "Off: three fingers swipe here instead"
+msgstr "オフ: 代わりに 3 本指でスワイプします"
+
+msgid "On"
+msgstr "オン"
+
+msgid "Only while MacPadify does the pinch zoom"
+msgstr "ピンチによるズームを MacPadify が行うときのみ"
+
+msgid "Open Settings"
+msgstr "設定を開く"
+
+msgid "Open a program, file or link"
+msgstr "プログラム、ファイル、リンクを開く"
+
+msgid "Open folder"
+msgstr "フォルダーを開く"
+
+msgid "Opens {}"
+msgstr "{} を開きます"
+
+msgid "Other entry at sign-in"
+msgstr "サインイン時のほかの項目"
+
+msgid "Own drag acceleration"
+msgstr "個別のドラッグの加速"
+
+msgid "Own drag speed"
+msgstr "個別のドラッグの速さ"
+
+msgid "Own tracking speed"
+msgstr "個別の軌跡の速さ"
+
+msgid "Palm rejection"
+msgstr "手のひらの誤検出防止"
+
+msgid "Paste"
+msgstr "貼り付け"
+
+msgid "Pause gestures"
+msgstr "ジェスチャを一時停止"
+
+msgid "Pause shortcut"
+msgstr "一時停止のショートカット"
+
+msgid "Paused"
+msgstr "一時停止中"
+
+msgid "Perform system actions"
+msgstr "システム操作を実行する"
+
+msgid "Pinch or Ctrl + scroll: {} %"
+msgstr "ピンチまたは Ctrl + スクロール: {} %"
+
+msgid "Pinch threshold"
+msgstr "ピンチのしきい値"
+
+msgid "Pinch thumb and three fingers"
+msgstr "親指と 3 本指でピンチ"
+
+msgid "Pinch with thumb and three fingers"
+msgstr "親指と 3 本指でピンチイン"
+
+msgid "Pinch with thumb and three fingers — opens Start"
+msgstr "親指と 3 本指でピンチイン — スタートを開きます"
+
+msgid "Pinch with two fingers"
+msgstr "2 本指でピンチ"
+
+msgid "Point & Click"
+msgstr "ポイントとクリック"
+
+msgid "Pointer"
+msgstr "ポインター"
+
+msgid "Pointer feel"
+msgstr "ポインタの感触"
+
+msgid "Pointer, scrolling, zoom and the secondary click go on"
+msgstr "ポインター、スクロール、ズーム、副ボタンのクリックは引き続き使えます"
+
+msgid "Press the keys…"
+msgstr "キーを押してください…"
+
+msgid "Prev Desktop"
+msgstr "前のデスクトップ"
+
+msgid "Primary"
+msgstr "主ボタン"
+
+msgid "Program to add"
+msgstr "追加するプログラム"
+
+msgid "Program, file or link"
+msgstr "プログラム、ファイル、リンク"
+
+msgid "Program, file or link, such as C:\\Windows\\notepad.exe"
+msgstr "プログラム、ファイル、リンク (C:\\Windows\\notepad.exe など)"
+
+msgid "Put three fingers on a word and move them to select it. Lift and set them down again soon to go on."
+msgstr "単語の上に 3 本の指を置いて動かすと選択できます。指を離しても、すぐに置き直せば続けられます。"
+
+msgid "Quick Settings"
+msgstr "クイック設定"
+
+msgid "Quit MacPadify"
+msgstr "MacPadify を終了"
+
+msgid "Read the settings file again"
+msgstr "設定ファイルを読み直す"
+
+msgid "Record"
+msgstr "記録"
+
+msgid "Record a gesture"
+msgstr "ジェスチャを記録"
+
+msgid "Record a shortcut or type one, such as Ctrl+Shift+K"
+msgstr "ショートカットを記録するか、Ctrl+Shift+K のように入力してください"
+
+msgid "Record it, or type it with + between the keys. Shortcuts with the Windows key are typed: Win+E"
+msgstr "記録するか、キーを + でつないで入力します。Windows キーを使うものは入力してください: Win+E"
+
+msgid "Record {}"
+msgstr "{} を記録"
+
+msgid "Recording saved: {} (number of reports unknown)"
+msgstr "記録を保存しました: {} (レポート数は不明)"
+
+msgid "Recording saved: {} ({} reports)"
+msgstr "記録を保存しました: {} ({} 件のレポート)"
+
+msgid "Recording {}. Do the gesture, then stop (at most 5 minutes)"
+msgstr "{} を記録しています。ジェスチャをしてから停止してください (最長 5 分)"
+
+msgid "Remove"
+msgstr "削除"
+
+msgid "Remove it"
+msgstr "削除する"
+
+msgid "Remove the app"
+msgstr "アプリを削除"
+
+msgid "Replace it"
+msgstr "置き換える"
+
+msgid "Restarting MacPadify…"
+msgstr "MacPadify を再起動しています…"
+
+msgid "Restore Windows gestures on exit"
+msgstr "終了時に Windows のジェスチャを元に戻す"
+
+msgid "Rotate"
+msgstr "回転"
+
+msgid "Rotate clockwise"
+msgstr "時計回りに回転"
+
+msgid "Rotate counter-clockwise"
+msgstr "反時計回りに回転"
+
+msgid "Rotate threshold (°)"
+msgstr "回転のしきい値 (°)"
+
+msgid "Rotate two fingers"
+msgstr "2 本の指を回します"
+
+msgid "Rotate with two fingers"
+msgstr "2 本指で回転"
+
+msgid "Run entry of another Windows user: {}"
+msgstr "別の Windows ユーザーの Run 項目: {}"
+
+msgid "Run entry: {}"
+msgstr "Run 項目: {}"
+
+msgid "STARTUP AND WINDOWS"
+msgstr "起動と WINDOWS"
+
+msgid "Same as Windows"
+msgstr "Windows と同じ"
+
+msgid "Same as everywhere"
+msgstr "ほかと同じ"
+
+msgid "Save"
+msgstr "保存"
+
+msgid "Saves what the touchpad picked at the top sends to a file, for bug reports"
+msgstr "上で選んだタッチパッドの動きを、不具合報告用のファイルに保存します"
+
+msgid "Scroll & Zoom"
+msgstr "スクロールとズーム"
+
+msgid "Scrolling feel"
+msgstr "スクロールの感触"
+
+msgid "Scroll left or right with two fingers"
+msgstr "2 本指で左右にスクロール"
+
+msgid "Scroll with two fingers. With Mac-style scrolling the text glides on after a flick, and stops as soon as you touch the pad."
+msgstr "2 本指でスクロールします。Mac 風のスクロールでは、はじくとテキストが滑り続け、パッドに触れるとすぐに止まります。"
+
+msgid "Scrolling speed"
+msgstr "スクロールの速さ"
+
+msgid "Search"
+msgstr "検索"
+
+msgid "Searches the web for the word under the pointer, in your browser"
+msgstr "ポインターの下の単語をブラウザーで Web 検索します"
+
+msgid "Secondary"
+msgstr "副ボタン"
+
+msgid "Secondary click"
+msgstr "副ボタンのクリック"
+
+msgid "Select a sentence, or scroll"
+msgstr "文を選択するか、スクロール"
+
+msgid "Sends {}"
+msgstr "{} を送信します"
+
+msgid "Sensitive"
+msgstr "敏感"
+
+msgid "Set to four fingers because Three finger drag uses three."
+msgstr "「3 本指のドラッグ」が 3 本指を使うため、4 本指に設定されました。"
+
+msgid "Set to two fingers because Three finger drag uses three."
+msgstr "「3 本指のドラッグ」が 3 本指を使うため、2 本指に設定されました。"
+
+msgid "Sets the four switches below. Essentials is all but More Gestures"
+msgstr "下の 4 つのスイッチを設定します。「基本機能」は「その他のジェスチャ」以外のすべてです"
+
+msgid "Settings can't be saved in the data folder. Changes last until MacPadify quits."
+msgstr "データフォルダーに設定を保存できません。変更は MacPadify を終了するまで有効です。"
+
+msgid "Short"
+msgstr "短い"
+
+msgid "Shortcut"
+msgstr "ショートカット"
+
+msgid "Show App Windows"
+msgstr "アプリのウィンドウを表示"
+
+msgid "Show Desktop"
+msgstr "デスクトップを表示"
+
+msgid "Show icon in the taskbar tray"
+msgstr "通知領域にアイコンを表示"
+
+msgid "Shown instead of the device name. Empty = the device name"
+msgstr "デバイス名の代わりに表示します。空 = デバイス名"
+
+msgid "Sign out of Windows and in again if a gesture still does what Windows set: some touchpad changes only take effect then."
+msgstr "ジェスチャがまだ Windows の設定どおりに動く場合は、サインアウトしてからサインインし直してください。タッチパッドの変更には、そのとき初めて有効になるものがあります。"
+
+msgid "Sign out of Windows and in again to finish. Until then MacPadify goes on with scrolling, pinch zoom or right-clicks that Windows may not do yet, even while it is off."
+msgstr "完了するには、サインアウトしてからサインインし直してください。それまでは、Windows がまだ行わない可能性のあるスクロール、ピンチによるズーム、右クリックを、オフの間も MacPadify が続けます。"
+
+msgid "Pinch feel"
+msgstr "ピンチの感触"
+
+msgid "Mac-style"
+msgstr "Mac 風"
+
+msgid "Mac-style pointer and gliding scroll"
+msgstr "Mac 風のポインタと滑らかに続くスクロール"
+
+msgid "Shows what the word under the pointer means, from Wiktionary (in English)"
+msgstr "ポインタの下の単語の意味を Wiktionary から表示します（英語）"
+
+msgid "Looking it up…"
+msgstr "調べています…"
+
+msgid "No definition found."
+msgstr "定義が見つかりませんでした。"
+
+msgid "The dictionary cannot be reached."
+msgstr "辞書に接続できません。"
+
+msgid "Search the web"
+msgstr "Web で検索"
+
+msgid "Slide two fingers to scroll"
+msgstr "2 本の指を滑らせてスクロール"
+
+msgid "Slow"
+msgstr "遅い"
+
+msgid "Smart zoom"
+msgstr "スマートズーム"
+
+msgid "Smoothing (frames)"
+msgstr "スムージング (フレーム)"
+
+msgid "Snap Left"
+msgstr "左にスナップ"
+
+msgid "Snap Right"
+msgstr "右にスナップ"
+
+msgid "Something else starts at sign-in under MacPadify's name, so MacPadify left it alone."
+msgstr "MacPadify の名前で別のものがサインイン時に起動するため、MacPadify は変更していません。"
+
+msgid "Spread or pinch two fingers to zoom"
+msgstr "2 本の指を広げるか狭めてズーム"
+
+msgid "Spread thumb and three fingers"
+msgstr "親指と 3 本指を広げます"
+
+msgid "Spread with thumb and three fingers"
+msgstr "親指と 3 本指でピンチアウト"
+
+msgid "Start"
+msgstr "起動"
+
+msgid "Start MacPadify"
+msgstr "MacPadify を起動"
+
+msgid "Start Menu"
+msgstr "スタートメニュー"
+
+msgid "Start distance (mm)"
+msgstr "開始までの距離 (mm)"
+
+msgid "Start over"
+msgstr "最初からやり直す"
+
+msgid "Start with this"
+msgstr "これで始める"
+
+msgid "Stop and save"
+msgstr "停止して保存"
+
+msgid "Stop recording"
+msgstr "記録を停止"
+
+msgid "Strict"
+msgstr "厳密"
+
+msgid "Strict also ignores touches near the edges while you type"
+msgstr "「厳密」では、入力中に端の近くに触れても無視します"
+
+msgid "Strong"
+msgstr "強い"
+
+msgid "Swipe between desktops"
+msgstr "デスクトップ間をスワイプ"
+
+msgid "Swipe between pages"
+msgstr "ページ間をスワイプ"
+
+msgid "Swipe desktops left"
+msgstr "デスクトップを左にスワイプ"
+
+msgid "Swipe desktops right"
+msgstr "デスクトップを右にスワイプ"
+
+msgid "Swipe distance (mm)"
+msgstr "スワイプの距離 (mm)"
+
+msgid "Swipe down"
+msgstr "下にスワイプ"
+
+msgid "Swipe down to see this app's windows"
+msgstr "下にスワイプすると、このアプリのウィンドウが表示されます"
+
+msgid "Swipe from the right edge"
+msgstr "右端からスワイプ"
+
+msgid "Swipe left from the right edge"
+msgstr "右端から左にスワイプ"
+
+msgid "Swipe left from the right edge with two fingers"
+msgstr "2 本指で右端から左にスワイプ"
+
+msgid "Swipe left or right"
+msgstr "左右にスワイプ"
+
+msgid "Swipe left or right between desktops"
+msgstr "左右にスワイプしてデスクトップを切り替え"
+
+msgid "Swipe left or right with three fingers"
+msgstr "3 本指で左右にスワイプ"
+
+msgid "Swipe pages left"
+msgstr "ページを左にスワイプ"
+
+msgid "Swipe pages right"
+msgstr "ページを右にスワイプ"
+
+msgid "Swipe up to see all windows"
+msgstr "上にスワイプすると、すべてのウィンドウが表示されます"
+
+msgid "Swipe up — opens Task View"
+msgstr "上にスワイプ — タスクビューを開きます"
+
+msgid "Swipe with four fingers"
+msgstr "4 本指でスワイプ"
+
+msgid "Swipe with three fingers"
+msgstr "3 本指でスワイプ"
+
+msgid "Swipe with two or three fingers"
+msgstr "2 本指または 3 本指でスワイプ"
+
+msgid "Tap a word with three fingers to look it up. Tap twice with two fingers for smart zoom."
+msgstr "単語を 3 本指でタップすると調べられます。2 本指で 2 回タップするとスマートズームになります。"
+
+msgid "Tap duration limit (ms)"
+msgstr "タップとみなす時間の上限 (ミリ秒)"
+
+msgid "Tap movement limit (mm)"
+msgstr "タップとみなす移動の上限 (mm)"
+
+msgid "Tap to click"
+msgstr "タップでクリック"
+
+msgid "Tap with one finger"
+msgstr "1 本指でタップ"
+
+msgid "Tap with one finger to click"
+msgstr "1 本指でタップしてクリック"
+
+msgid "Tap with three fingers"
+msgstr "3 本指でタップ"
+
+msgid "Tap with three fingers to look up"
+msgstr "3 本指でタップして調べる"
+
+msgid "Tap, then touch and move. The item stays held when you lift; tap once to drop it"
+msgstr "タップしてからもう一度触れて動かします。指を離しても保持されます。1 回タップすると放します"
+
+msgid "Task View"
+msgstr "タスクビュー"
+
+msgid "The MacPadify that runs is older and records only the first touchpad. Restart MacPadify"
+msgstr "実行中の MacPadify は古く、最初のタッチパッドしか記録できません。MacPadify を再起動してください"
+
+msgid "The Windows touchpad settings were not put back: {}."
+msgstr "Windows のタッチパッド設定は元に戻されませんでした: {}。"
+
+msgid "The entry that starts MacPadify at sign-in could not be fully changed. MacPadify keeps trying; an entry made with administrator rights can only be removed with them."
+msgstr "サインイン時に MacPadify を起動する項目を完全には変更できませんでした。MacPadify は再試行を続けます。管理者権限で作られた項目は、管理者権限でしか削除できません。"
+
+msgid "MacPadify hit a problem and started its gestures again. Gestures in progress were cancelled."
+msgstr "MacPadify に問題が発生し、ジェスチャを開始し直しました。進行中のジェスチャは取り消されました。"
+
+msgid "The list below shows each gesture as MacPadify sees it, and what it does."
+msgstr "下の一覧には、MacPadify が認識した各ジェスチャとその動作が表示されます。"
+
+msgid "The program's file name, such as photoshop.exe. Its gestures can then differ"
+msgstr "プログラムのファイル名 (photoshop.exe など)。そのプログラムだけジェスチャを変えられます"
+
+msgid "The recording is empty: no touchpad input arrived ({})"
+msgstr "記録は空です: タッチパッドの入力がありませんでした ({})"
+
+msgid "The recording is empty: {} ({})"
+msgstr "記録は空です: {} ({})"
+
+msgid "The rows below apply to this app only"
+msgstr "以下の項目はこのアプリだけに適用されます"
+
+msgid "The saved Windows touchpad originals need attention: {}"
+msgstr "保存された Windows の元のタッチパッド設定を確認してください: {}"
+
+msgid "The settings file can't be read, so MacPadify is off and changes nothing in Windows."
+msgstr "設定ファイルを読み取れないため、MacPadify はオフになっており、Windows には何も変更を加えません。"
+
+msgid "The settings file is damaged and could not be backed up, so MacPadify is off and changes nothing in Windows. The file is unchanged. Delete old settings.toml.bad files in the data folder, then try again."
+msgstr "設定ファイルが壊れており、バックアップもできなかったため、MacPadify はオフになっており、Windows には何も変更を加えません。ファイルはそのままです。データフォルダーの古い settings.toml.bad ファイルを削除してから、もう一度お試しください。"
+
+msgid "The settings file was damaged and has been reset. Only the three-finger drag is on. Choose more in General."
+msgstr "設定ファイルが破損していたためリセットしました。3 本指のドラッグのみがオンです。ほかの機能は「一般」で選択してください。"
+
+msgid "The settings file was damaged and is kept as settings.toml.bad, but a new one can't be written. MacPadify is off and changes nothing in Windows."
+msgstr "設定ファイルが壊れていたため settings.toml.bad として残しましたが、新しいファイルを書き込めません。MacPadify はオフになっており、Windows には何も変更を加えません。"
+
+msgid "The settings were saved by a newer MacPadify, so this one is off and changes nothing in Windows. The file is unchanged."
+msgstr "設定は新しいバージョンの MacPadify で保存されたため、この MacPadify はオフになっており、Windows には何も変更を加えません。ファイルはそのままです。"
+
+msgid "The settings window and MacPadify are different versions. Restart MacPadify."
+msgstr "設定ウィンドウと MacPadify のバージョンが異なります。MacPadify を再起動してください。"
+
+msgid "The settings window stopped responding and was closed."
+msgstr "設定ウィンドウが応答しなくなったため、閉じました。"
+
+msgid "There is no key named {}"
+msgstr "{} という名前のキーはありません"
+
+msgid "This command was started with another Windows account than the one that is signed in, so it would work on the wrong settings. Nothing was changed. Run it from your own account; if your account is not an administrator, without “Run as administrator”."
+msgstr "このコマンドは、サインインしているものとは別の Windows アカウントで起動されたため、別の設定を変更してしまいます。何も変更していません。ご自分のアカウントで実行してください。アカウントが管理者でない場合は、「管理者として実行」を使わないでください。"
+
+msgid "This is the end of the text."
+msgstr "テキストはここまでです。"
+
+msgid "This isn't available in this version of MacPadify yet."
+msgstr "このバージョンの MacPadify ではまだ利用できません。"
+
+msgid "This touchpad does not report how hard you press, so it has no force click. Pick another way"
+msgstr "このタッチパッドは押す強さを報告しないため、強めのクリックは使えません。別の方法を選んでください"
+
+msgid "Three finger drag"
+msgstr "3 本指のドラッグ"
+
+msgid "Three fingers move the pointer without holding a button"
+msgstr "3 本指で、ボタンを押さずにポインターを動かします"
+
+msgid "Three-finger click"
+msgstr "3 本指でクリック"
+
+msgid "Three-finger drag on this touchpad"
+msgstr "このタッチパッドでの 3 本指のドラッグ"
+
+msgid "Three-finger drag only"
+msgstr "3 本指のドラッグのみ"
+
+msgid "Three-finger horizontal swipes switch desktops."
+msgstr "3 本指の左右スワイプはデスクトップの切り替えに使われます。"
+
+msgid "Three-finger swipe down"
+msgstr "3 本指で下にスワイプ"
+
+msgid "Three-finger swipe left"
+msgstr "3 本指で左にスワイプ"
+
+msgid "Three-finger swipe right"
+msgstr "3 本指で右にスワイプ"
+
+msgid "Three-finger swipe up"
+msgstr "3 本指で上にスワイプ"
+
+msgid "Three-finger tap"
+msgstr "3 本指でタップ"
+
+msgid "Thumb zone (mm)"
+msgstr "親指の範囲 (mm)"
+
+msgid "Too many keys for one shortcut"
+msgstr "1 つのショートカットにはキーが多すぎます"
+
+msgid "Touchpad"
+msgstr "タッチパッド"
+
+msgid "Touchpad name"
+msgstr "タッチパッドの名前"
+
+msgid "Touchpad settings appear here once a precision touchpad is connected"
+msgstr "高精度タッチパッドを接続すると、ここに設定が表示されます"
+
+msgid "Touchpad, {} contacts"
+msgstr "タッチパッド、接触点 {} 個"
+
+msgid "Trace"
+msgstr "トレース"
+
+msgid "Tracking speed"
+msgstr "軌跡の速さ"
+
+msgid "Tracking speed on this touchpad"
+msgstr "このタッチパッドでの軌跡の速さ"
+
+msgid "Try again"
+msgstr "再試行"
+
+msgid "Try it"
+msgstr "試す"
+
+msgid "Turn gestures off in this app"
+msgstr "このアプリではジェスチャをオフにする"
+
+msgid "Turn off Windows gestures that conflict with MacPadify"
+msgstr "MacPadify と競合する Windows のジェスチャをオフにする"
+
+msgid "Two-finger double tap"
+msgstr "2 本指でダブルタップ"
+
+msgid "Two-finger pinch"
+msgstr "2 本指でピンチ"
+
+msgid "Two-finger scroll"
+msgstr "2 本指でスクロール"
+
+msgid "Two-finger tap"
+msgstr "2 本指でタップ"
+
+msgid "Type the path of a program or file, or a web address"
+msgstr "プログラムやファイルのパス、または Web アドレスを入力してください"
+
+msgid "Undo"
+msgstr "元に戻す"
+
+msgid "Use default settings and keep the old file as a backup"
+msgstr "既定の設定を使い、古いファイルはバックアップとして残します"
+
+msgid "Use this touchpad"
+msgstr "このタッチパッドを使う"
+
+msgid "Volume Down"
+msgstr "音量を下げる"
+
+msgid "Volume Up"
+msgstr "音量を上げる"
+
+msgid "WHAT MACPADIFY DOES"
+msgstr "MACPADIFY が処理するもの"
+
+msgid "Warnings"
+msgstr "警告"
+
+msgid "What should MacPadify do?"
+msgstr "MacPadify で何をしますか?"
+
+msgid "While Windows scrolls, browsers do the two-finger swipe themselves"
+msgstr "Windows がスクロールを処理している間は、ブラウザーが 2 本指のスワイプを自分で処理します"
+
+msgid "Windows"
+msgstr "Windows"
+
+msgid "Windows did not accept this shortcut yet. MacPadify keeps trying."
+msgstr "Windows はまだこのショートカットを受け付けていません。MacPadify は再試行を続けます。"
+
+msgid "Windows did not say which account approved the prompt ({}). Nothing was changed"
+msgstr "確認画面を承認したアカウントを Windows から取得できませんでした ({})。何も変更していません"
+
+msgid "Windows does this now, with its own settings. Your choices here are kept"
+msgstr "現在は Windows が独自の設定で処理しています。ここでの選択内容は保持されます"
+
+msgid "MacPadify zooms in steps, and you can set how soon it starts"
+msgstr "MacPadify は段階的にズームし、始まるまでの指の動きを調整できます"
+
+msgid "Windows' touchpad settings are not all changed yet. Until they are, gestures that Windows still does itself are left to it. MacPadify keeps trying."
+msgstr "Windows のタッチパッド設定の一部がまだ変更されていません。それまでは、Windows がまだ行っているジェスチャは Windows に任せます。MacPadify は再試行を続けます。"
+
+msgid "Work with administrator apps"
+msgstr "管理者アプリでも使う"
+
+msgid "Your own account must be an administrator. MacPadify restarts"
+msgstr "ご自分のアカウントが管理者である必要があります。MacPadify は再起動します"
+
+msgid "Zoom In"
+msgstr "拡大"
+
+msgid "Zoom Out"
+msgstr "縮小"
+
+msgid "Smart Zoom"
+msgstr "スマートズーム"
+
+msgid "Zoom Reset"
+msgstr "拡大率をリセット"
+
+msgid "Zoom in or out"
+msgstr "拡大/縮小"
+
+msgid "nothing was changed, because Windows did not say how MacPadify starts at sign-in ({})"
+msgstr "サインイン時の MacPadify の起動方法を Windows から取得できなかったため、何も変更していません ({})"
+
+msgid "the Windows prompt was approved with another Windows account than the one that runs MacPadify. Nothing was changed. This setting works only when Windows elevates your own account: it must be an administrator, and Windows' Administrator protection must be off"
+msgstr "Windows の確認画面が、MacPadify を実行しているものとは別の Windows アカウントで承認されました。何も変更していません。この設定は、ご自分のアカウントが昇格される場合にのみ機能します。アカウントが管理者であり、Windows の管理者保護がオフである必要があります"
+
+msgid "the Windows prompt was not approved with your own Windows account, or Windows did not say with which. Nothing was changed"
+msgstr "Windows の確認画面がご自分の Windows アカウントで承認されなかったか、どのアカウントかを取得できませんでした。何も変更していません"
+
+msgid "the helper failed (exit code {})"
+msgstr "ヘルパーが失敗しました (終了コード {})"
+
+msgid "the new MacPadify does not answer: {}"
+msgstr "新しい MacPadify が応答しません: {}"
+
+msgid "the running MacPadify could not be stopped; quit it and try again"
+msgstr "実行中の MacPadify を停止できませんでした。終了してからもう一度お試しください"
+
+msgid "the running MacPadify did not stop in time. If MacPadify is not running, start it again yourself"
+msgstr "実行中の MacPadify が時間内に停止しませんでした。MacPadify が実行されていない場合は、ご自分で起動し直してください"
+
+msgid "the settings file could not be read"
+msgstr "設定ファイルを読み取れませんでした"
+
+msgid "the settings file could not be used"
+msgstr "設定ファイルを使用できませんでした"
+
+msgid "the touchpad was disconnected"
+msgstr "タッチパッドが切断されました"
+
+msgid "windows-originals.toml is kept; run macpadify --restore-windows again once the cause is fixed."
+msgstr "windows-originals.toml は残してあります。原因を解消してから macpadify --restore-windows をもう一度実行してください。"
+
+msgid "would run: {}"
+msgstr "実行される操作: {}"
+
+msgid "{} does not say whose touchpad settings it holds, and Windows did not say who is signed in. Sign in to Windows as the user of MacPadify and run this command from that desktop"
+msgstr "{} には誰のタッチパッド設定かが書かれておらず、サインイン中のユーザーも Windows から取得できませんでした。MacPadify のユーザーとして Windows にサインインし、そのデスクトップからこのコマンドを実行してください"
+
+msgid "{} holds the touchpad settings of another Windows account, so no Windows touchpad setting is changed: run macpadify --restore-windows as that account, then start MacPadify again here. If that account no longer exists, delete the file"
+msgstr "{} には別の Windows アカウントのタッチパッド設定が入っているため、Windows のタッチパッド設定は変更されません。そのアカウントで macpadify --restore-windows を実行してから、ここで MacPadify を起動し直してください。そのアカウントがもう存在しない場合は、ファイルを削除してください"
+
+msgid "{} in {}"
+msgstr "{} ({})"
+
+msgid "{} reports were lost"
+msgstr "{} 件のレポートが失われました"
+
+msgid "{} to {}"
+msgstr "{}から{}"
+
+msgid "{}, and it does not stop: {}"
+msgstr "{}。また、停止もしません: {}"
+
+msgid "{}. Quit MacPadify if it runs, then start it again yourself"
+msgstr "{}。MacPadify が実行中なら終了し、ご自分で起動し直してください"
+
+msgid "{}. The previous mode could not be put back: {}"
+msgstr "{}。以前のモードに戻せませんでした: {}"
+
+msgid "{}. The rights MacPadify had are not known, so it starts without administrator rights"
+msgstr "{}。MacPadify が持っていた権限が不明なため、管理者権限なしで起動します"

@@ -116,13 +116,26 @@ including MacPadify's own settings window").
 
 ## 6. Release checks (Windows CI, P6)
 
-- `cargo build --release -p macpadify` for `x86_64-pc-windows-msvc` and
-  `aarch64-pc-windows-msvc`; fail if `macpadify.exe` exceeds the budget in ARCHITECTURE.md §11.
-- `dumpbin /dependents macpadify.exe` lists only system DLLs: no `VCRUNTIME140.dll` and no
-  `opengl32.dll`.
-- Run from a fresh VM with no runtimes installed, from a read-only folder (defaults + warning),
-  and from a folder with `MacPadifyData` (nothing written to %APPDATA%).
-- Soak test: 24 h of the replay script in a loop; private bytes flat; no handle growth.
+On every push and pull request (x64), and in the release workflows where noted:
+- `check-exe.ps1` (all release builds): size within the budget of ARCHITECTURE.md §11; icon, version
+  information and manifest are there.
+- `check-imports.ps1` (all release builds): only system DLLs, no C runtime.
+- `sign.ps1 -Test`: signing works, with a throwaway certificate.
+- `smoke.ps1`: the release executable runs from a folder with `MacPadifyData`. The mock agent replays
+  `smoke.mprec` for three minutes, and its memory and handles must stay flat. The settings window opens in each
+  language and closes; its pictures are the artifact `smoke-pictures`. The real agent starts and registers
+  itself, a second start gives way, and `--uninstall` stops it and leaves nothing behind.
+
+The manual `Soak test` workflow runs `smoke.ps1` for up to 5 hours; hosted runners stop after 6. A 24 h run
+needs a machine of your own: `smoke.ps1 macpadify.exe -Minutes 1440`.
+
+- `e2e/touchpad.cpp` (`windows-11-arm`, ARM64): the release executable runs with a simulated precision touchpad.
+  Four fingers left, right, up and down, half-way and back, flicks, a thumb that joins a drag, and the closing and
+  opening hand each do one thing, once. Windows' swipes are off at once and back at once. The pictures are the
+  artifact `gesture-pictures`. Only client Windows has simulated touchpads, so this cannot run on `windows-latest`.
+
+The simulated contacts are clean, and hosted runners have developer tools installed: how gestures feel, real
+touchpads and a truly clean Windows are not covered. Scripts are in `.github/scripts/`.
 
 **CI.** `.github/workflows/ci.yml` runs on pushes to `main` and on every pull request. Every job uses `--locked`,
 checks out the exact commit under test (the repository uses the SHA-256 object format, so
@@ -134,8 +147,8 @@ checks out the exact commit under test (the repository uses the SHA-256 object f
   so intra-doc links in `cfg(windows)` code are checked.
 - Windows (`windows-latest`): `cargo clippy --workspace --all-targets --locked -- -D warnings` (covers `cfg(windows)` code),
   `cargo test --workspace --locked`, then `cargo build --release --locked -p macpadify`;
-  `macpadify.exe` is uploaded as the `macpadify-windows-x64` artifact. The size and `dumpbin`
-  checks above are not enforced yet, so the artifact is only a build product.
+  the checks of §6 follow, and `macpadify.exe` is uploaded as the `macpadify-windows-x64` artifact.
+- Gestures (`windows-11-arm`): `e2e/touchpad.cpp` (§6), then `cargo test -p mp-platform --locked`.
 - MSRV (`rust-version` in the workspace `Cargo.toml`, currently 1.95): `cargo check --workspace --all-targets --locked`,
   and the same command with `--target x86_64-pc-windows-msvc`. Slint requires a recent toolchain, so the MSRV is set by it,
   not by the P0 target.

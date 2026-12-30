@@ -57,12 +57,50 @@ pub enum OutputCommand {
         /// Horizontal wheel delta, positive scrolls right.
         horizontal: i32,
     },
+    /// Zoom by this many 1/120 notches of the wheel with Ctrl held. +delta zooms in.
+    Zoom {
+        /// Wheel delta, positive zooms in.
+        delta: i32,
+    },
+    /// Open the definition of the word under the pointer.
+    LookUp,
+    /// Show the windows of the app in front, to pick one.
+    AppWindows,
+    /// The next or previous desktop, following the fingers.
+    DesktopSwipe(DesktopSwipe),
+    /// Close Task View, if it is open: the fingers that opened it went back.
+    CloseTaskView,
     /// Key sequence sent atomically in one `SendInput` call.
     Keys(Vec<KeyStroke>),
     /// Start a program.
     Launch(Box<LaunchCommand>),
     /// Release every button/modifier the sink currently holds (stuck-button guard).
     ReleaseAll,
+}
+
+/// One step of a swipe to another desktop. The desktops move with the fingers, and nothing is
+/// decided before the end.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum DesktopSwipe {
+    /// The fingers have gone `mm` and are swiping.
+    Begin {
+        /// To the next desktop; `false`: to the previous one.
+        next: bool,
+        /// How far they are, mm.
+        mm: f32,
+        /// Where Windows cannot follow the fingers, the desktop changes at this distance, mm.
+        commit_mm: f32,
+    },
+    /// The fingers are `mm` from where they started, less when they go back.
+    Move {
+        /// How far they are, mm.
+        mm: f32,
+    },
+    /// The fingers lifted.
+    End {
+        /// Go to the other desktop; `false`: stay.
+        commit: bool,
+    },
 }
 
 /// The program an [`OutputCommand::Launch`] starts. Boxed there: it is rare, and every slot of the

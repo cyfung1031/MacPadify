@@ -18,6 +18,7 @@ path = "src/lib.rs"
 [dependencies]
 mp-core.workspace = true
 mp-config.workspace = true
+mp-i18n.workspace = true
 mp-ipc.workspace = true
 slint.workspace = true
 log.workspace = true

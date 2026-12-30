@@ -1,0 +1,84 @@
+// Editor for a custom action: a shortcut, a mouse click or a program — UI_DESIGN.md §4.
+import { Note } from "symbols.slint";
+import { Bridge } from "../bridge.slint";
+import { Button, CheckBox, ComboBox, LineEdit, Palette, VerticalBox } from "std-widgets.slint";
+import { ShortcutField } from "../panes/common.slint";
+
+export component ActionEditor inherits Rectangle {
+    background: Palette.background;
+    // Keeps clicks from the panes behind it.
+    TouchArea { }
+    VerticalBox {
+        alignment: start;
+        spacing: 16px;
+        padding: 32px;
+        Text {
+            text: @tr("Action for {}", Bridge.editor-title);
+            font-size: 20px;
+            font-weight: 600;
+        }
+        HorizontalLayout {
+            alignment: start;
+            ComboBox {
+                accessible-label: @tr("Kind of action");
+                min-width: 260px;
+                model: Bridge.action-kind-options;
+                current-index <=> Bridge.editor-kind;
+            }
+        }
+        if Bridge.editor-kind == 0: VerticalLayout {
+            spacing: 8px;
+            HorizontalLayout {
+                alignment: start;
+                ShortcutField { label: @tr("Shortcut"); chord <=> Bridge.editor-chord; }
+            }
+            Text {
+                text: @tr("Record it, or type it with + between the keys. Shortcuts with the Windows key are typed: Win+E");
+                font-size: 11px;
+                color: Palette.foreground.with-alpha(0.6);
+                wrap: word-wrap;
+            }
+        }
+        if Bridge.editor-kind == 1: HorizontalLayout {
+            alignment: start;
+            spacing: 16px;
+            ComboBox {
+                accessible-label: @tr("Mouse button");
+                min-width: 160px;
+                model: Bridge.mouse-options;
+                current-index <=> Bridge.editor-button;
+            }
+            CheckBox { text: @tr("Double-click"); checked <=> Bridge.editor-double; }
+        }
+        if Bridge.editor-kind == 2: VerticalLayout {
+            spacing: 8px;
+            LineEdit {
+                accessible-label: @tr("Program, file or link");
+                placeholder-text: @tr("Program, file or link, such as C:\\Windows\\notepad.exe");
+                text <=> Bridge.editor-path;
+            }
+            LineEdit {
+                accessible-label: @tr("Arguments");
+                placeholder-text: @tr("Arguments, with quotation marks around one that has spaces");
+                text <=> Bridge.editor-args;
+            }
+        }
+        if Bridge.editor-error != "": Note {
+            text: Bridge.editor-error;
+            colour: #c77700;
+            font-size: 13px;
+            urgent: true;
+        }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+            Button { text: @tr("Cancel"); clicked => { Bridge.editor-cancel(); } }
+            Button {
+                text: @tr("Save");
+                primary: true;
+                enabled: Bridge.loaded;
+                clicked => { Bridge.editor-save(); }
+            }
+        }
+    }
+}

@@ -97,6 +97,16 @@ pub enum GestureKind {
         /// Swipe direction.
         dir: Direction,
     },
+    /// A swipe that something follows while the fingers move. `End`: it counts. `Cancel`: the
+    /// fingers went back, or did not go far enough.
+    Follow {
+        /// Fingers that swipe.
+        fingers: u8,
+        /// Direction it began in; it keeps that one.
+        dir: Direction,
+        /// How far the fingers are from where they started, along `dir`, mm.
+        mm: f32,
+    },
     /// Two-finger swipe inward from the right edge.
     EdgeSwipeFromRight,
     /// Thumb + three fingers. `inward = true` = pinch (Launchpad), false = spread (Show Desktop).

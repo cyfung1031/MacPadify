@@ -121,6 +121,9 @@ pub struct DeviceInfo {
     pub reports_confidence: bool,
     /// The device reports contact width and height.
     pub reports_contact_size: bool,
+    /// The device reports how hard each contact presses.
+    #[serde(default)]
+    pub reports_pressure: bool,
     /// The pad has a physical button (a clickpad).
     pub has_button: bool,
 }
@@ -154,6 +157,7 @@ impl DeviceInfo {
             reports_tip_switch: true,
             reports_confidence: true,
             reports_contact_size: false,
+            reports_pressure: false,
             has_button: true,
         }
     }

@@ -15,8 +15,8 @@ use std::sync::Arc;
 use mp_actions::{ActionMapper, MapContext};
 use mp_config::{Action, DragStyle, FingerChoice, KeyChord, LookUp, PageSwipe, Settings};
 use mp_core::{
-    Button, DeviceId, DeviceInfo, Direction, Frame, KeyStroke, Micros, OutputCommand, RawContact,
-    RawContacts, RawReport, Vec2, VirtualKey, MM_PER_INCH,
+    Button, DesktopSwipe, DeviceId, DeviceInfo, Direction, Frame, KeyStroke, Micros, OutputCommand,
+    RawContact, RawContacts, RawReport, Vec2, VirtualKey, MM_PER_INCH,
 };
 use mp_engine::{DevicePipeline, EngineConfig, GestureEvent, GestureKind, Phase, MAX_DUE_STEPS};
 
@@ -192,6 +192,7 @@ impl Pipeline {
                 confidence: true,
                 width: None,
                 height: None,
+                pressure: None,
             });
             self.next_id += 1;
         }
@@ -261,8 +262,46 @@ impl Pipeline {
         self.advance_to(self.now);
     }
 
+    /// Every output command. A swipe that moved the desktops counts as the shortcut for it, at its
+    /// end; one that left the desktop as it was, as nothing.
     fn commands(&self) -> Vec<OutputCommand> {
-        self.out.iter().map(|(_, c)| c.clone()).collect()
+        let mut to_next = None;
+        let seen = self.out.iter().filter_map(|(_, c)| match c {
+            OutputCommand::DesktopSwipe(DesktopSwipe::Begin { next, .. }) => {
+                assert_eq!(to_next.replace(*next), None, "the one before has ended");
+                None
+            }
+            OutputCommand::DesktopSwipe(DesktopSwipe::Move { .. }) => {
+                assert!(to_next.is_some());
+                None
+            }
+            OutputCommand::DesktopSwipe(DesktopSwipe::End { commit }) => {
+                let key = if to_next.take().expect("begun") {
+                    VK_RIGHT
+                } else {
+                    VK_LEFT
+                };
+                commit.then(|| chord(&[VK_CTRL, VK_WIN, key]))
+            }
+            c => Some(c.clone()),
+        });
+        let seen = seen.collect();
+        assert_eq!(to_next, None, "every swipe ends");
+        seen
+    }
+
+    /// Every event, a followed swipe as one [`GestureKind::Swipe`] at its end, if it counted.
+    fn gestures(&self) -> Vec<GestureEvent> {
+        let one = |e: &GestureEvent| match (e.kind, e.phase) {
+            (GestureKind::Follow { fingers, dir, .. }, Phase::End) => Some(GestureEvent {
+                t: e.t,
+                phase: Phase::Discrete,
+                kind: GestureKind::Swipe { fingers, dir },
+            }),
+            (GestureKind::Follow { .. }, _) => None,
+            _ => Some(*e),
+        };
+        self.events.iter().filter_map(one).collect()
     }
 
     /// Sum of every `Move` command.
@@ -497,22 +536,21 @@ fn three_finger_motion_with_drag_enabled_is_a_drag_never_a_swipe() {
 
 // ───────────────────────────────── taps ─────────────────────────────────
 
-/// Three-finger tap with default settings: look up has no keystroke on Windows, so MacPadify
-/// leaves the tap to Windows (`SystemPlan`) and does not recognize it either.
+/// Three-finger tap with default settings: Look up, once, and Windows leaves the tap alone.
 #[test]
-fn three_finger_tap_with_default_look_up_is_left_to_windows() {
+fn three_finger_tap_looks_up_by_default() {
     let mut p = Pipeline::new(Settings::default());
     p.place(&[(200, 300), (300, 300), (400, 300)]);
     p.hold(40);
     p.lift_all();
     p.idle(10);
 
-    assert!(p.events.is_empty(), "{:?}", p.events);
-    assert!(p.commands().is_empty());
+    assert_eq!(p.commands(), [OutputCommand::LookUp]);
     let plan = mp_config::SystemPlan::from_settings(&Settings::default());
-    assert!(!plan
-        .0
-        .contains_key(&mp_config::SystemTouchpadKey::ThreeFingerTapEnabled));
+    assert_eq!(
+        plan.0[&mp_config::SystemTouchpadKey::ThreeFingerTapEnabled],
+        0
+    );
 }
 
 /// The same tap with a custom look up action runs it once.
@@ -572,10 +610,11 @@ fn swipe(fingers: usize, dx: i32, dy: i32, settings: Settings) -> Pipeline {
 }
 
 fn assert_single_swipe(p: &Pipeline, fingers: u8, dir: Direction) {
-    assert_eq!(p.events.len(), 1, "exactly one gesture: {:?}", p.events);
-    assert_eq!(p.events[0].phase, Phase::Discrete);
+    let gestures = p.gestures();
+    assert_eq!(gestures.len(), 1, "exactly one gesture: {gestures:?}");
+    assert_eq!(gestures[0].phase, Phase::Discrete);
     assert_eq!(
-        p.events[0].kind,
+        gestures[0].kind,
         GestureKind::Swipe { fingers, dir },
         "swipe event"
     );
@@ -608,7 +647,7 @@ fn four_finger_swipe_up_opens_task_view() {
 fn four_finger_swipe_down_opens_app_expose() {
     let p = swipe(4, 0, 240, Settings::default());
     assert_single_swipe(&p, 4, Direction::Down);
-    assert_eq!(p.commands(), vec![chord(&[VK_WIN, VK_TAB])]);
+    assert_eq!(p.commands(), [OutputCommand::AppWindows]);
 }
 
 /// Three-finger swipes exist only when drag is off (drag claims three fingers, so
@@ -737,7 +776,7 @@ fn count_change_on_an_anchored_swipe_cancels_it_for_the_whole_touch() {
             })
             .into_iter()
             .collect();
-        let got = swipes_of(&p.events);
+        let got = swipes_of(&p.gestures());
         if got != want {
             failures.push(format!("{what}: got {got:?}, want {want:?}"));
         }
@@ -760,7 +799,7 @@ fn committed_swipe_is_not_switched_by_a_later_count_change() {
     p.lift_all();
     p.idle(600);
     assert_eq!(
-        swipes_of(&p.events),
+        swipes_of(&p.gestures()),
         vec![GestureKind::Swipe {
             fingers: 4,
             dir: Direction::Left
@@ -785,7 +824,7 @@ fn one_touch_fires_one_swipe_even_with_no_cooldown() {
     p.lift_all();
     p.idle(600);
     assert_eq!(
-        swipes_of(&p.events),
+        swipes_of(&p.gestures()),
         vec![GestureKind::Swipe {
             fingers: 3,
             dir: Direction::Left
@@ -833,24 +872,42 @@ fn two_finger_pan_in_the_middle_produces_no_output_left_to_windows() {
     assert!(p.out.is_empty(), "no output: {:?}", p.out);
 }
 
-/// A lone two-finger tap is tap-to-click territory for Windows. It stays pending for the double-tap
-/// window and then emits nothing.
+/// The secondary click of a lone two-finger tap. While smart zoom waits for a second tap Windows
+/// must not click on the first one, so MacPadify does, once no second tap can come any more
+/// (review finding 1).
 #[test]
-fn lone_two_finger_tap_emits_nothing_even_after_the_double_tap_window() {
-    let mut p = Pipeline::new(Settings::default());
-    p.place(&[(400, 300), (600, 300)]);
-    p.hold(40);
-    p.lift_all();
-    p.idle(600); // double_tap_window_ms default is 300
-
-    assert!(p.events.is_empty(), "{:?}", p.events);
-    assert!(p.out.is_empty(), "{:?}", p.out);
+fn a_lone_two_finger_tap_is_one_secondary_click_after_the_double_tap_window() {
+    let click = [true, false].map(|down| OutputCommand::Button {
+        button: Button::Secondary,
+        down,
+    });
+    let tap = |s: &Settings, idle| {
+        let mut p = Pipeline::new(s.clone());
+        p.place(&[(400, 300), (600, 300)]);
+        p.hold(40);
+        p.lift_all();
+        p.idle(idle);
+        p.commands()
+    };
+    let windows_clicks = |s: &Settings| {
+        mp_config::SystemPlan::from_settings(s).0
+            [&mp_config::SystemTouchpadKey::TwoFingerTapEnabled]
+            == 1
+    };
+    let mut s = Settings::default();
+    assert!(!windows_clicks(&s));
+    assert!(tap(&s, 200).is_empty()); // double_tap_window_ms default is 300
+    assert_eq!(tap(&s, 600), click);
+    // Without smart zoom Windows clicks, at once, and MacPadify does not.
+    s.scroll_zoom.smart_zoom = false;
+    assert!(windows_clicks(&s));
+    assert!(tap(&s, 600).is_empty());
 }
 
 /// Two quick two-finger taps: `DoubleTap{2}`, which smart zoom (on by default) maps to Ctrl+0.
 /// This is the one two-finger gesture MacPadify does send by default.
 #[test]
-fn two_finger_double_tap_sends_smart_zoom_reset() {
+fn two_finger_double_tap_zooms_in() {
     let mut p = Pipeline::new(Settings::default());
     p.place(&[(400, 300), (600, 300)]);
     p.hold(40);
@@ -864,7 +921,7 @@ fn two_finger_double_tap_sends_smart_zoom_reset() {
     assert_eq!(p.events.len(), 1, "{:?}", p.events);
     assert_eq!(p.events[0].phase, Phase::Discrete);
     assert_eq!(p.events[0].kind, GestureKind::DoubleTap { fingers: 2 });
-    assert_eq!(p.commands(), vec![chord(&[VK_CTRL, 0x30])]);
+    assert_eq!(p.commands(), [OutputCommand::Zoom { delta: 360 }]);
 }
 
 // ───────────────────────────────── edge ─────────────────────────────────
@@ -917,7 +974,7 @@ fn long_swipe_on_one_touch_fires_once_across_the_cooldown() {
         p.slide(-130, 0, 26);
         p.lift_all();
         p.idle(600);
-        assert_eq!(p.events.len(), 2, "cooldown {cooldown_ms}: {:?}", p.events);
+        assert_eq!(p.gestures().len(), 2, "cooldown {cooldown_ms}");
     }
 }
 

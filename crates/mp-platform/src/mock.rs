@@ -52,7 +52,8 @@ pub struct MockInput {
     options: MockOptions,
 }
 
-struct StopOnDrop(Arc<AtomicBool>);
+/// Keeps the channel open after the script ended, like a real source that waits for the next touch.
+struct StopOnDrop(Arc<AtomicBool>, #[allow(dead_code)] Sender<InputEvent>);
 
 impl InputHandle for StopOnDrop {}
 
@@ -63,7 +64,7 @@ impl Drop for StopOnDrop {
 }
 
 impl InputSource for MockInput {
-    fn start(self: Box<Self>, sink: Sender<InputEvent>) -> Result<Box<dyn InputHandle>> {
+    fn start(&mut self, sink: Sender<InputEvent>) -> Result<Box<dyn InputHandle>> {
         let stop = Arc::new(AtomicBool::new(false));
         let recording = match &self.options.script {
             Some(path) => {
@@ -88,6 +89,7 @@ impl InputSource for MockInput {
             .unwrap_or_else(DeviceInfo::mock);
         let looping = self.options.loop_script;
         let stop_flag = stop.clone();
+        let keep_open = sink.clone();
         std::thread::Builder::new()
             .name("mock-input".into())
             .spawn(move || {
@@ -125,7 +127,7 @@ impl InputSource for MockInput {
                 api: "spawn",
                 detail: e.to_string(),
             })?;
-        Ok(Box::new(StopOnDrop(stop)))
+        Ok(Box::new(StopOnDrop(stop, keep_open)))
     }
 }
 
@@ -198,6 +200,9 @@ pub struct TouchpadState {
     /// Every call in the order it was made, including calls that then failed.
     #[cfg(feature = "test-support")]
     pub calls: Vec<TouchpadCall>,
+    /// Keys that cannot be read.
+    #[cfg(feature = "test-support")]
+    pub unreadable: std::collections::BTreeSet<SystemTouchpadKey>,
     /// How many upcoming reads fail.
     #[cfg(feature = "test-support")]
     pub fail_reads: u32,
@@ -214,6 +219,55 @@ pub struct TouchpadState {
     /// The next apply writes this many keys, then fails.
     #[cfg(feature = "test-support")]
     pub fail_after_keys: Option<usize>,
+    /// Applying a registry value that differs reports it as needing a sign-out.
+    #[cfg(feature = "test-support")]
+    pub registry_needs_signout: bool,
+    /// What such a value was before its first change (`SystemTouchpad::at_sign_in`). Clearing it is
+    /// a sign-out.
+    #[cfg(feature = "test-support")]
+    pub at_sign_in: BTreeMap<SystemTouchpadKey, Option<u32>>,
+    /// Windows follows such a change at once, and says so.
+    #[cfg(feature = "test-support")]
+    pub shell_listens: bool,
+    /// `at_sign_in` cannot be read or added to.
+    #[cfg(feature = "test-support")]
+    pub no_records: bool,
+    /// `SystemTouchpad::change_unrecorded` was called.
+    #[cfg(feature = "test-support")]
+    pub change_unrecorded: bool,
+    /// What the touchpad supports besides the basics: haptic feedback, click force.
+    #[cfg(feature = "test-support")]
+    pub haptics: bool,
+    /// See `haptics`.
+    #[cfg(feature = "test-support")]
+    pub click_force: bool,
+}
+
+#[cfg(feature = "test-support")]
+impl TouchpadState {
+    /// Records a change of `key` to `value` that waits for a sign-out. `false`: it must not be made.
+    fn record(
+        &mut self,
+        key: SystemTouchpadKey,
+        value: Option<u32>,
+        changed: &mut Changes,
+    ) -> bool {
+        let before = self.values.get(&key).copied();
+        if self.shell_listens {
+            self.at_sign_in.remove(&key);
+            return true;
+        }
+        if !self.registry_needs_signout || before == value {
+            return true;
+        }
+        if !self.no_records {
+            self.at_sign_in.entry(key).or_insert(before);
+        } else if !self.at_sign_in.contains_key(&key) && !self.change_unrecorded {
+            return false;
+        }
+        changed.push((key, before));
+        true
+    }
 }
 
 /// One call on the touchpad mock, for tests that check the order of writes.
@@ -251,46 +305,61 @@ fn take_failure(pending: &mut u32, api: &'static str) -> Result<()> {
 
 impl SystemTouchpad for MemorySystemTouchpad {
     fn capabilities(&self) -> Result<SystemCapabilities> {
+        #[cfg(feature = "test-support")]
+        let (haptics, click_force) = {
+            let s = self.0.lock().expect("touchpad mock lock");
+            (s.haptics, s.click_force)
+        };
+        #[cfg(not(feature = "test-support"))]
+        let (haptics, click_force) = (false, false);
         Ok(SystemCapabilities {
             touchpad_present: true,
-            haptics: false,
-            click_force: false,
+            haptics,
+            click_force,
             live_apply: true,
         })
     }
-    fn read(&self, keys: &[SystemTouchpadKey]) -> Result<BTreeMap<SystemTouchpadKey, Reading>> {
+    fn read(&self, keys: &[SystemTouchpadKey]) -> Readings {
         #[cfg_attr(not(feature = "test-support"), allow(unused_mut))]
         let mut s = self.0.lock().expect("touchpad mock lock");
         #[cfg(feature = "test-support")]
         {
             s.calls.push(TouchpadCall::Read(keys.to_vec()));
-            take_failure(&mut s.fail_reads, "read touchpad")?;
+            if take_failure(&mut s.fail_reads, "read touchpad").is_err() {
+                let failed = || take_failure(&mut 1, "read touchpad").map(|()| unreachable!());
+                return keys.iter().map(|key| (*key, failed())).collect();
+            }
         }
-        Ok(keys
-            .iter()
+        keys.iter()
             .map(|key| {
+                #[cfg(feature = "test-support")]
+                if s.unreadable.contains(key) {
+                    let failed = take_failure(&mut 1, "read touchpad");
+                    return (*key, failed.map(|()| unreachable!()));
+                }
                 #[cfg(feature = "test-support")]
                 if let Some(v) = s.live.as_ref().and_then(|l| l.get(key)) {
                     let reading = Reading {
                         backend: TouchpadBackend::Live,
                         value: Some(*v),
                     };
-                    return (*key, reading);
+                    return (*key, Ok(reading));
                 }
                 let reading = Reading {
                     backend: TouchpadBackend::Registry,
                     value: s.values.get(key).copied(),
                 };
-                (*key, reading)
+                (*key, Ok(reading))
             })
-            .collect())
+            .collect()
     }
     #[cfg_attr(not(feature = "test-support"), allow(unused_variables))]
     fn apply(
         &mut self,
         backend: TouchpadBackend,
         plan: &SystemPlan,
-    ) -> Result<Vec<SystemTouchpadKey>> {
+        changed: &mut Changes,
+    ) -> Result<()> {
         let mut s = self.0.lock().expect("touchpad mock lock");
         #[cfg(feature = "test-support")]
         {
@@ -300,28 +369,70 @@ impl SystemTouchpad for MemorySystemTouchpad {
             if backend == TouchpadBackend::Live {
                 let live = s.live.as_mut().ok_or(Error::Unsupported("live settings"))?;
                 live.extend(plan.0.iter().map(|(k, v)| (*k, *v)));
-                return Ok(Vec::new());
-            }
-            if let Some(n) = s.fail_after_keys.take() {
-                s.values
-                    .extend(plan.0.iter().take(n).map(|(k, v)| (*k, *v)));
-                return take_failure(&mut 1, "apply touchpad").map(|()| Vec::new());
+                return Ok(());
             }
         }
-        s.values.extend(plan.0.iter().map(|(k, v)| (*k, *v)));
-        Ok(Vec::new())
+        #[cfg(feature = "test-support")]
+        let (count, mut fails) = match s.fail_after_keys.take() {
+            Some(n) => (n, true),
+            None => (usize::MAX, false),
+        };
+        #[cfg(not(feature = "test-support"))]
+        let (count, fails) = (usize::MAX, false);
+        for (k, v) in plan.0.iter().take(count) {
+            #[cfg(feature = "test-support")]
+            if !s.record(*k, Some(*v), changed) {
+                fails = true;
+                continue;
+            }
+            s.values.insert(*k, *v);
+        }
+        if fails {
+            return Err(Error::Os {
+                api: "apply touchpad",
+                detail: "injected failure".into(),
+            });
+        }
+        Ok(())
     }
-    fn remove(&mut self, keys: &[SystemTouchpadKey]) -> Result<()> {
+    #[cfg_attr(not(feature = "test-support"), allow(unused_variables))]
+    fn remove(&mut self, keys: &[SystemTouchpadKey], changed: &mut Changes) -> Result<()> {
         let mut s = self.0.lock().expect("touchpad mock lock");
         #[cfg(feature = "test-support")]
         {
             s.calls.push(TouchpadCall::Remove(keys.to_vec()));
             take_failure(&mut s.fail_removes, "remove touchpad")?;
         }
+        let mut result = Ok(());
         for key in keys {
+            #[cfg(feature = "test-support")]
+            if !s.record(*key, None, changed) {
+                result = Err(Error::Unsupported("records"));
+                continue;
+            }
             s.values.remove(key);
         }
-        Ok(())
+        #[cfg(not(feature = "test-support"))]
+        let _ = &mut result;
+        result
+    }
+    fn at_sign_in(&self) -> Result<BTreeMap<SystemTouchpadKey, Option<u32>>> {
+        #[cfg(feature = "test-support")]
+        {
+            let s = self.0.lock().expect("touchpad mock lock");
+            if s.no_records {
+                return Err(Error::Unsupported("records"));
+            }
+            Ok(s.at_sign_in.clone())
+        }
+        #[cfg(not(feature = "test-support"))]
+        Ok(BTreeMap::new())
+    }
+    fn change_unrecorded(&mut self) {
+        #[cfg(feature = "test-support")]
+        {
+            self.0.lock().expect("touchpad mock lock").change_unrecorded = true;
+        }
     }
 }
 

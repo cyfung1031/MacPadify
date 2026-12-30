@@ -43,7 +43,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use super::hid_usages::{
     PAGE_BUTTON, PAGE_DIGITIZER, PAGE_GENERIC_DESKTOP, RIDEV_FLAGS, USAGE_BUTTON_1,
     USAGE_CONFIDENCE, USAGE_CONTACT_COUNT, USAGE_CONTACT_ID, USAGE_HEIGHT, USAGE_SCAN_TIME,
-    USAGE_TIP_SWITCH, USAGE_TOUCHPAD, USAGE_WIDTH, USAGE_X, USAGE_Y,
+    USAGE_TIP_PRESSURE, USAGE_TIP_SWITCH, USAGE_TOUCHPAD, USAGE_WIDTH, USAGE_X, USAGE_Y,
 };
 use super::token::os_error;
 use super::window_thread::{create_window, pump, quit_on_destroy, WindowThread};
@@ -125,6 +125,7 @@ impl HidLayout {
             reports_tip_switch: layout.reports_tip_switch,
             reports_confidence: layout.reports_confidence,
             reports_contact_size: layout.reports_contact_size,
+            reports_pressure: layout.reports_pressure,
             has_button: layout.button_link.is_some(),
         };
         Probe::Touchpad(HidLayout {
@@ -168,6 +169,10 @@ impl HidLayout {
             } else {
                 (None, None)
             };
+            let pressure = slot
+                .pressure
+                .and_then(|_| value(PAGE_DIGITIZER, USAGE_TIP_PRESSURE))
+                .and_then(|v| slot.pressure_permille(v as i32));
             let down = pressed(pp, report, PAGE_DIGITIZER, slot.link, usages);
             let contact = RawContact {
                 id,
@@ -178,6 +183,7 @@ impl HidLayout {
                 confidence: !l.reports_confidence || down.contains(&USAGE_CONFIDENCE),
                 width,
                 height,
+                pressure,
             };
             // Cannot overflow: `fingers` holds at most MAX_CONTACTS slots.
             let _ = contacts.try_push(contact);
@@ -555,7 +561,7 @@ impl Reader {
         for i in 0..count {
             let start = offset + i * report_len;
             let report = device.parse(&mut bytes[start..start + report_len], &mut self.usages);
-            super::hook::note_touchpad_report(report.t);
+            super::hook::note_touchpad_report(&report);
             if self.sink.send(InputEvent::Report(report)).is_err() {
                 return false;
             }
@@ -597,7 +603,7 @@ struct RawInputHandle(#[allow(dead_code)] WindowThread);
 impl InputHandle for RawInputHandle {}
 
 impl InputSource for RawInputSource {
-    fn start(self: Box<Self>, sink: Sender<InputEvent>) -> Result<Box<dyn InputHandle>> {
+    fn start(&mut self, sink: Sender<InputEvent>) -> Result<Box<dyn InputHandle>> {
         let thread = WindowThread::spawn("input", move |ready| {
             crate::perf::boost_current_thread();
             let hwnd = match create_window("MacPadify.RawInput", Some(quit_on_destroy), true) {
@@ -643,7 +649,7 @@ mod tests {
     #[test]
     fn the_input_thread_starts_and_stops_without_a_touchpad() {
         let (tx, rx) = crossbeam_channel::bounded(64);
-        let handle = Box::new(RawInputSource::new()).start(tx).unwrap();
+        let handle = RawInputSource::new().start(tx).unwrap();
         drop(handle);
         // Whatever was enumerated (a CI runner has no touchpad) is a device event, never a
         // report, and the channel closes once the thread is gone.

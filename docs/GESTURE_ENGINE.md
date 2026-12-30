@@ -88,8 +88,10 @@ Per contact id: `down_at`, `start_pos`, `pos`, `prev_pos`, `velocity` (EMA, α=0
 Classification
 - `Palm`: HID confidence=0, or contact width or height > 15 mm when reported. Palms are tracked
   (so their lift and re-confidence are seen) but are invisible to recognizers and do not count.
-  `palm_rejection = off` disables this. `strict` currently rejects exactly what `normal` does;
-  its edge-band rule (top/side 3 mm while typing) needs a typing signal the engine lacks.
+  `palm_rejection = off` disables this. `strict` lowers the size to 12 mm, and while the user types it
+  also takes a contact that *lands* within 3 mm of the top or a side edge for a palm, for as long as it
+  stays down. The agent says when the user types (`Engine::set_typing`: a key in the last 500 ms, looked at
+  every 20 ms and only with `strict`).
 - A palm that turns into a finger starts a new lifetime at its current position: `down_at` and
   `start_pos` reset, travel and velocity reset, and the settle quarantine applies again. The
   jump is not counted as motion.
@@ -222,16 +224,17 @@ drops the oldest event in release builds, with an error logged.
 
 | Recognizer | File | Fingers | Emits | Default prio |
 |---|---|---|---|---|
-| `Pointer` | `pointer.rs` | 1 | `PointerMove{dx_mm,dy_mm}` (only when pointer_engine=macpadify) | 10 |
-| `Tap` | `tap.rs` | 3, 4; 2 for double tap | `Tap{3}` (look up, or `tap_three`; only when its action does something), `Tap{4}`, `DoubleTap{2}` (smart zoom). One- and two-finger taps emit nothing: tap to click and right click belong to Windows | 40 |
-| `Click` | `click.rs` | any + button | `SecondaryClick`, `MiddleClick` (3-finger click) | 90 |
-| `Scroll` | `scroll.rs` | 2 | `Scroll{dx,dy}` + `Momentum`, `PageSwipe{dir}` | 50 |
-| `Pinch` | `pinch.rs` | 2 | `Pinch{scale}` (only if scroll_engine=macpadify; else OS) | 55 |
-| `Rotate` | `rotate.rs` | 2 | `Rotate{deg}` discrete at threshold | 45 |
+| `Pointer` | `pointer.rs` | 1 | `PointerMove{dx_mm,dy_mm}` (only when pointer_engine=macpadify), §4.5 | 10 |
+| `Tap` | `tap.rs` | 3, 4; 2 for double tap | `Tap{3}` (look up, or `tap_three`; only when its action does something), `Tap{4}`, `DoubleTap{2}` (smart zoom), `Tap{2}` (secondary click, only while smart zoom is on; SETTINGS_SPEC §9 rule 7). One-finger taps emit nothing: tap to click belongs to Windows | 40 |
+| `Click` | `click.rs` | any + button | `Click{Secondary}` (corner), `Click{Middle}` (three fingers), `Click{Force}` (look up), §4.6. Not a recognizer: it runs beside the owner | — |
+| `Scroll` | `scroll.rs` | 2 | `Scroll{dx,dy}` with momentum, `PageSwipe{dir}` (only if scroll_engine=macpadify), §4.3 | 50 |
+| `Pinch` | `pinch.rs` | 2 | `Pinch{scale}` (only if pinch_engine=macpadify; else OS), §4.4 | 55 |
+| `Rotate` | `rotate.rs` | 2 | `Rotate{deg}` discrete at threshold, §4.4 | 45 |
 | `Swipe` | `swipe.rs` | 3,4 | `Swipe{fingers, dir}` discrete | 60 |
 | `EdgeSwipe` | `edge.rs` | 2 from right edge | `EdgeSwipe{Right}` | 80 |
-| `ThumbPinch` | `thumb_pinch.rs` | thumb+3 (3 fingers, thumb excluded; `accepts_count(3)`) | `ThumbPinch{In|Out}` ([P5] stub, never emits) | 70 |
+| `ThumbPinch` | `thumb_pinch.rs` | thumb+3 | `ThumbPinch{In|Out}` discrete, §4.7 | 70 |
 | `ThreeFingerDrag` | `drag.rs` | 3 (→2) | `Drag{Begin|Move{dx,dy}|End}` | 75 |
+| `TapDrag` | `tap_drag.rs` | 1, after a tap | `Drag{Begin|Move|End}` (only when dragging.style=double_tap_lock), §4.8 | 78 |
 
 ### 4.1 ThreeFingerDrag state machine (port of reference `ThreeFingerDrag.cs` + `FingerCounter.cs`)
 
@@ -355,6 +358,74 @@ promotion exception above, and the tests below. Tests:
 `committed_swipe_is_not_switched_by_a_later_count_change`, and
 `one_touch_fires_one_swipe_even_with_no_cooldown` (the spent guard).
 
+**Followed swipes.** Something moves with the fingers for swipes left and right with the fingers of
+`swipe_between_desktops`, and up with those of `mission_control` (`EngineConfig::follow_*`). They are
+`GestureKind::Follow` with `Begin`, `Change` per frame, and one `End` or `Cancel`:
+- They begin at 5 mm under the direction rule of the others, keep that direction, and own the touch. `mm` is
+  the way from the start, less when the fingers go back.
+- The first finger that lifts ends it. At 0.08 mm/ms or faster the fingers decide by where they go; slower, it
+  counts from `swipe_min_distance_mm` on. Fingers silent for 50 ms are at rest.
+- Another finger, a click, or a hand that closes or opens within `swipe_min_distance_mm` cancels it. In the last
+  case the thumb pinch may still follow. Otherwise the touch is spent, however it ended.
+- A cooldown holds back one-shot swipes, not these: desktops are often switched twice in a row.
+- The mapper settles binding, app rule and sandbox at `Begin`. An action that cannot follow runs once, at
+  `swipe_min_distance_mm` or at the `End` of a shorter flick.
+
+### 4.3 Scroll and page swipe (`scroll.rs`)
+Only with `scroll_engine = macpadify`; Windows pans otherwise.
+- Begins once both settled fingers went the same way for 1 mm. That first motion is delivered with
+  `Begin`, so nothing is lost.
+- Page swipe: a sideways flick of `swipe_min_distance_mm` within 150 ms. Sideways motion therefore waits
+  at most that long before it scrolls; vertical motion does not wait.
+- Axis lock: motion at least 2 × as far along one axis scrolls that axis only, until the other one has
+  4 mm of its own.
+- The gesture belongs to the two fingers it began with. A palm that lands later is ignored.
+- Momentum: when both fingers have lifted, the scroll goes on from the speed of the last 50 ms (at least
+  0.05, at most 5 mm/ms) and decays exponentially (§6). Fingers that rested before they lifted throw
+  nothing. It stops at a new touch, at a key press, or below 0.02 mm/ms.
+- While Windows does the pinch zoom, two fingers that change their distance by `pinch_min_scale` are its
+  pinch: they do not scroll until they have lifted.
+- A coasting scroll does not keep another touchpad from starting its own gesture
+  (`mp-agent/src/ownership.rs`).
+
+### 4.4 Pinch and rotate (`pinch.rs`, `rotate.rs`)
+- `pair.rs` tells the three two-finger gestures apart: fingers that move as one pair scroll.
+- Pinch begins when the distance between the two fingers (at least 8 mm) has changed by
+  `pinch_min_scale`. Every `Change` carries the scale since the last event: their product is the zoom.
+- Rotate fires once per touch, at `rotate_min_deg`. The fingers must be at least 10 mm apart, and a pair
+  that has moved more than 3 mm together is not rotating.
+
+### 4.5 Pointer (`pointer.rs`)
+Only with `pointer_engine = macpadify`; Windows moves the pointer otherwise.
+- One settled finger, from 0.3 mm on, so a tap does not nudge the pointer.
+- A second contact is allowed when it only holds the pad's button down, or is a thumb at rest near the
+  bottom edge. The finger that moves is then the pointer.
+- The finger left over from a bigger gesture must be alone for 150 ms first: fingers rarely lift
+  together, and the last one slides.
+
+### 4.6 Clicks (`click.rs`)
+Three fingers → `bindings.click_three`. The bottom-left corner (a quarter of the width and of the height)
+→ secondary click. A press 1.5 × as hard as the click itself, and harder by at least 8 % of the pad's
+range → force click (Look up).
+- Windows makes its own click of every press. For the first two the mouse hook swallows it, and that click
+  reaches the hook at about the same time as the report that shows the press. So the decision is made
+  one report earlier: `Engine::claims_click` says what a press *would* be, the hook goes by it
+  (WINDOWS_INTEGRATION.md §3), and the press itself follows the same claim.
+- A force click comes on top of the ordinary click, as on macOS.
+
+### 4.7 Thumb pinch (`thumb_pinch.rs`)
+The hand is every touching contact, whether or not the tracker calls one a thumb. Closing by a quarter of
+its size is Launchpad, spreading by a quarter is Show Desktop. What makes the gesture is that contacts
+move *against* each other (`hand_opposes`); a swipe and a three-finger drag ask the same question
+before they begin, so a pinch never starts one.
+
+### 4.8 Tap-and-drag with drag lock (`tap_drag.rs`)
+A tap, then a second touch within `double_tap_window_ms` that moves further than a tap may: the button
+goes down there, so Windows does not see a double click. Lifting keeps it down, with no time limit, and the
+item can be carried over several strokes. A tap or a press of the pad drops it, and the click Windows makes of
+that is swallowed. An engine reset (lock screen, sleep, pause, device lost) releases it too. Under the Windows
+pointer engine Windows moves the pointer and the recognizer only holds the button.
+
 ## 5. Arbiter (`mp-engine/src/arbiter.rs`)
 
 - While no owner: feed all enabled recognizers; collect `Begin` proposals; highest priority
@@ -400,7 +471,11 @@ promotion exception above, and the tests below. Tests:
     remainder to nearest, so a finished drag is within ½ px of its exact total.
   - Non-finite input is never propagated: NaN deltas are dropped, non-finite or ≤ 0 DPI falls
     back to 96, and out-of-range sliders clamp (non-finite sliders use the spec default).
-  - [P5] Pointer, scroll and pinch are not mapped yet. They produce no output.
+- Pointer (macpadify engine): `px = mm × dpi/25.4 × 2 × gain(tracking_speed) × a(v)`, where `a` rises
+  smoothly from 1 below 0.03 mm/ms to `1 + 4 × acceleration` from 0.4 mm/ms on. Slow aiming is exact. A
+  touchpad's own `tracking_speed` replaces the global one.
+- Pinch: one wheel notch with Ctrl per factor 1.2, on a logarithmic scale, so a pinch and its reverse
+  cancel out.
 - Scroll (macpadify engine): wheel units = mm × 120/`mm_per_notch(speed)`; hi-res wheel
   deltas sent as-is (Windows supports < 120). Momentum: v₀ from last 50 ms, exponential decay
   τ = {short: 120, natural: 325, long: 600} ms (macOS ≈ 325), stop at < 0.02 mm/ms or on touch.

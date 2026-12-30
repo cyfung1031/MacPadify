@@ -9,15 +9,20 @@ use crossbeam_channel::Sender;
 use mp_config::{KeyChord, SystemPlan, SystemTouchpadKey};
 use mp_core::{DeviceId, DeviceInfo, OutputCommand, RawReport};
 
+pub mod backoff;
+pub mod click_gate;
+pub mod desktop_swipe;
 pub mod hid;
 pub mod hotkey_slot;
 pub mod inject;
 pub mod ipc;
+pub mod lookup;
 pub mod mock;
 pub mod perf;
 pub mod probe;
 pub mod sid;
 pub mod startup;
+pub mod tiles;
 // The one module allowed `unsafe` (workspace lint `unsafe_code = "deny"`, ARCHITECTURE §1).
 #[cfg(windows)]
 #[allow(unsafe_code)]
@@ -86,6 +91,17 @@ pub fn launch_agent(elevated: bool) -> Result<()> {
     {
         log::info!("launch_agent(elevated: {elevated}) does nothing on this platform");
         Ok(())
+    }
+}
+
+/// Waits until the process `pid` has ended and returns its exit code. Unsupported off Windows.
+pub fn wait_for_process(pid: u32) -> Result<u32> {
+    #[cfg(windows)]
+    return windows::elevation::wait_for_process(pid);
+    #[cfg(not(windows))]
+    {
+        let _ = pid;
+        Err(Error::Unsupported("waiting for a process"))
     }
 }
 
@@ -176,8 +192,10 @@ pub trait InputHandle: Send {}
 
 /// Delivers touchpad input (Windows Raw Input; the mock replays a recording).
 pub trait InputSource: Send {
-    /// Spawn the input thread and deliver events to `sink`. Called once.
-    fn start(self: Box<Self>, sink: Sender<InputEvent>) -> Result<Box<dyn InputHandle>>;
+    /// Spawn the input thread and deliver events to `sink`. The thread drops `sink` only when it
+    /// ends, so a disconnected channel means that no input comes any more. It can be started
+    /// again then, after the old handle was dropped; the touchpads present are reported afresh.
+    fn start(&mut self, sink: Sender<InputEvent>) -> Result<Box<dyn InputHandle>>;
 }
 
 // ───────────────────────────── output ─────────────────────────────
@@ -199,8 +217,12 @@ pub struct SuppressPolicy {
     pub pointer_motion: bool,
     /// Swallow wheel events the OS generates from the touchpad (MacPadify scrolls).
     pub wheel: bool,
-    /// Swallow the OS left-click while the finger is in the bottom-left zone (we emit right-click).
-    pub bottom_left_click: bool,
+    /// With `wheel`: let the wheel through while Ctrl is down. That is how Windows' pinch zoom
+    /// reaches an app that knows no touchpad.
+    pub pass_zoom: bool,
+    /// Swallow the clicks the OS makes of the touchpad's button while the engine claims them
+    /// ([`click_gate`]): a bottom-left press, a three-finger press, a drag with drag lock.
+    pub clicks: bool,
 }
 
 impl SuppressPolicy {
@@ -251,23 +273,43 @@ pub struct Reading {
     pub value: Option<u32>,
 }
 
+/// What [`SystemTouchpad::read`] found out about each key it was asked for.
+pub type Readings = BTreeMap<SystemTouchpadKey, Result<Reading>>;
+
+/// Registry values that were changed, each with the value before (`None`: there was none).
+pub type Changes = Vec<(SystemTouchpadKey, Option<u32>)>;
+
 /// The Windows touchpad settings (SPI and the PrecisionTouchPad registry values).
 pub trait SystemTouchpad: Send {
     /// What the system supports.
     fn capabilities(&self) -> Result<SystemCapabilities>;
     /// The current value of each key, all read from one snapshot, and where each value lives.
-    fn read(&self, keys: &[SystemTouchpadKey]) -> Result<BTreeMap<SystemTouchpadKey, Reading>>;
+    /// Each key has its own result: one that cannot be read hides none of the others.
+    fn read(&self, keys: &[SystemTouchpadKey]) -> Readings;
     /// Writes every key of `plan` to `backend`, and nowhere else. Fails, with nothing written
-    /// there, when `backend` is unavailable, or a live value is outside its documented range. Returns
-    /// keys that need sign-out to take effect.
+    /// there, when `backend` is unavailable, or a live value is outside its documented range. A
+    /// registry value that cannot be written does not keep the others from it; the first error is
+    /// returned. `changed` gets what was changed in a way that may need a sign-out to take effect,
+    /// with the value before, also when this fails. What Windows confirmed is in effect, and is
+    /// neither there nor in [`SystemTouchpad::at_sign_in`].
     fn apply(
         &mut self,
         backend: TouchpadBackend,
         plan: &SystemPlan,
-    ) -> Result<Vec<SystemTouchpadKey>>;
+        changed: &mut Changes,
+    ) -> Result<()>;
     /// Delete the registry value of each key, returning it to "not set". Used for keys that had
-    /// no value before MacPadify first wrote them. It must not write a default instead.
-    fn remove(&mut self, keys: &[SystemTouchpadKey]) -> Result<()>;
+    /// no value before MacPadify first wrote them. It must not write a default instead. Errors and
+    /// `changed` are as for [`SystemTouchpad::apply`].
+    fn remove(&mut self, keys: &[SystemTouchpadKey], changed: &mut Changes) -> Result<()>;
+    /// What each registry value was when it was first changed since the user signed in, by this
+    /// process or an earlier one: what Windows may still go by.
+    /// Such a value is not changed when this cannot be recorded, see
+    /// [`SystemTouchpad::change_unrecorded`].
+    fn at_sign_in(&self) -> Result<BTreeMap<SystemTouchpadKey, Option<u32>>>;
+    /// From now on values are changed even if [`SystemTouchpad::at_sign_in`] cannot be recorded. For
+    /// the restore before MacPadify quits or is removed: what is not restored then stays changed.
+    fn change_unrecorded(&mut self);
 }
 
 // ───────────────────────────── lifecycle ─────────────────────────────
@@ -383,6 +425,31 @@ pub trait Tray: Send {
 pub trait Hotkeys: Send {
     /// Register the global pause hotkey; `None` unregisters.
     fn set_pause_hotkey(&mut self, chord: Option<&KeyChord>) -> Result<()>;
+}
+
+/// The Windows shell the agent runs in. Windows 10 and 11 give some system actions different
+/// shortcuts.
+pub fn shell() -> mp_config::Shell {
+    #[cfg(windows)]
+    return windows::shell::current();
+    #[cfg(not(windows))]
+    mp_config::Shell::Windows11
+}
+
+/// The tag of the language Windows shows its own windows in, such as `fr-FR`. Empty when unknown.
+pub fn ui_language() -> String {
+    #[cfg(windows)]
+    return windows::shell::ui_language();
+    #[cfg(not(windows))]
+    std::env::var("LANG").unwrap_or_default()
+}
+
+/// Whether the user turned Windows' animation effects off.
+pub fn reduce_motion() -> bool {
+    #[cfg(windows)]
+    return windows::shell::reduce_motion();
+    #[cfg(not(windows))]
+    std::env::var_os("MACPADIFY_REDUCE_MOTION").is_some()
 }
 
 /// Whether this process is the agent.

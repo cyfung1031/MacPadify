@@ -9,10 +9,10 @@ use crate::tracker::TouchState;
 /// Stable ids; also the arbiter's tie-break order (lower wins on equal priority).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum RecognizerId {
-    /// Physical clicks.
-    Click,
     /// Swipe in from the right edge.
     EdgeSwipe,
+    /// Tap, then drag, with drag lock.
+    TapDrag,
     /// Three-finger drag.
     ThreeFingerDrag,
     /// Thumb plus three fingers pinch or spread.
@@ -46,6 +46,10 @@ pub enum Proposal {
     End(EventBuf),
     /// Definitely not this gesture until all fingers lift.
     Fail,
+    /// Something about an *earlier* touch, settled only now (a single two-finger tap, once no
+    /// second one followed). Emitted as it is: it competes with nothing in the current touch and
+    /// does not use it up.
+    Late(EventBuf),
 }
 
 /// One gesture's recognizer. The arbiter feeds it frames and ticks and decides ownership.
@@ -73,6 +77,16 @@ pub trait Recognizer: Send {
     fn cancel(&mut self, _now: Micros) -> EventBuf {
         EventBuf::new()
     }
+    /// Another recognizer won the touch and this one is about to be reset. Returns what it still
+    /// owes about an earlier touch (see [`Proposal::Late`]).
+    fn overtaken(&mut self, _now: Micros) -> EventBuf {
+        EventBuf::new()
+    }
+    /// The next press of the pad's button is part of this gesture, so Windows must not click
+    /// ([`Engine::claims_click`](crate::Engine::claims_click)). Asked of the owner only.
+    fn claims_click(&self) -> bool {
+        false
+    }
     /// The gesture is over for the user, but its button is still held in case the fingers return.
     fn in_release_delay(&self) -> bool {
         false
@@ -86,9 +100,11 @@ pub trait Recognizer: Send {
 /// Construct only the recognizers `cfg` enables, in `RecognizerId` order.
 pub fn build(cfg: &EngineConfig) -> Vec<Box<dyn Recognizer>> {
     let mut v: Vec<Box<dyn Recognizer>> = Vec::new();
-    v.push(Box::new(click::ClickRecognizer::new()));
     if cfg.edge_swipe {
         v.push(Box::new(edge::EdgeSwipeRecognizer::new()));
+    }
+    if cfg.tap_drag_lock {
+        v.push(Box::new(tap_drag::TapDragRecognizer::new()));
     }
     if cfg.three_finger_drag {
         v.push(Box::new(drag::ThreeFingerDragRecognizer::new()));
@@ -108,7 +124,7 @@ pub fn build(cfg: &EngineConfig) -> Vec<Box<dyn Recognizer>> {
     if cfg.rotate {
         v.push(Box::new(rotate::RotateRecognizer::new()));
     }
-    if cfg.tap_three_finger || cfg.tap_four_finger || cfg.smart_zoom {
+    if cfg.tap_three_finger || cfg.tap_four_finger || cfg.smart_zoom || cfg.secondary_tap {
         v.push(Box::new(tap::TapRecognizer::new()));
     }
     if cfg.pointer {
@@ -117,94 +133,89 @@ pub fn build(cfg: &EngineConfig) -> Vec<Box<dyn Recognizer>> {
     v
 }
 
-/// Boilerplate for recognizers whose logic is still a P1/P5 puzzle piece.
-///
-/// A stub is inert: `update` proposes nothing and never panics. The arbiter feeds every built
-/// recognizer on every frame, and the default configuration builds some of them (for example
-/// `Click` through the default middle-click binding), so a `todo!` here would abort the engine on
-/// the first touch.
-macro_rules! stub_recognizer {
-    ($ty:ident, $id:expr, $prio:expr, $counts:pat, $phase:literal, $spec:literal) => {
-        #[doc = concat!("Inert until `", $phase, "`: ", $spec, ".")]
-        #[derive(Default)]
-        pub struct $ty {
-            _private: (),
-        }
-
-        impl $ty {
-            /// An inert recognizer.
-            pub fn new() -> Self {
-                Self::default()
-            }
-        }
-
-        impl $crate::recognizers::Recognizer for $ty {
-            fn id(&self) -> $crate::recognizers::RecognizerId {
-                $id
-            }
-            fn priority(&self) -> u8 {
-                $prio
-            }
-            fn accepts_count(&self, n: u8) -> bool {
-                matches!(n, $counts)
-            }
-            fn update(
-                &mut self,
-                s: &$crate::tracker::TouchState,
-                cfg: &$crate::config::EngineConfig,
-            ) -> $crate::recognizers::Proposal {
-                let _ = (s, cfg);
-                $crate::recognizers::Proposal::Idle
-            }
-            fn reset(&mut self) {}
-        }
-    };
-}
-
-// Declared after the macro so `stub_recognizer!` is in textual scope.
 pub mod click;
 pub mod drag;
 pub mod edge;
+mod pair;
 pub mod pinch;
 pub mod pointer;
 pub mod rotate;
 pub mod scroll;
 pub mod swipe;
 pub mod tap;
+pub mod tap_drag;
 pub mod thumb_pinch;
 
+/// Helpers for the recognizers' own tests.
 #[cfg(test)]
-mod tests {
-    use super::*;
+pub(crate) mod testing {
     use mp_config::Settings;
-    use mp_core::DeviceInfo;
+    use mp_core::{DeviceInfo, Frame, Vec2};
 
-    /// The stubs are built by the default configuration (`Click` through the default middle-click
-    /// binding, `ThumbPinch` through launchpad) and fed every frame. They must propose nothing,
-    /// and must not panic, for any touch state or tick.
-    #[test]
-    fn stub_recognizers_stay_idle_and_never_panic() {
-        let cfg = EngineConfig::compile(&Settings::default(), &DeviceInfo::mock());
-        let state = TouchState::default();
-        let mut recognizers: Vec<Box<dyn Recognizer>> = vec![
-            Box::new(click::ClickRecognizer::new()),
-            Box::new(pinch::PinchRecognizer::new()),
-            Box::new(pointer::PointerRecognizer::new()),
-            Box::new(rotate::RotateRecognizer::new()),
-            Box::new(scroll::ScrollRecognizer::new()),
-            Box::new(thumb_pinch::ThumbPinchRecognizer::new()),
-        ];
-        for r in &mut recognizers {
-            assert!(
-                matches!(r.update(&state, &cfg), Proposal::Idle),
-                "{:?} must propose nothing",
-                r.id()
-            );
-            assert!(matches!(
-                r.tick(Micros::from_ms(1_000), &cfg),
-                Proposal::Idle
-            ));
-            assert_eq!(r.next_deadline(), None);
+    use crate::testkit::Script;
+    use crate::{Engine, EngineConfig, GestureEvent, Phase};
+
+    pub fn v(x: f32, y: f32) -> Vec2 {
+        Vec2::new(x, y)
+    }
+
+    /// The default thresholds with every gesture off.
+    pub fn nothing() -> EngineConfig {
+        let mut s = Settings::default();
+        s.scroll_zoom.smart_zoom = false;
+        EngineConfig {
+            pointer: false,
+            tap_three_finger: false,
+            tap_four_finger: false,
+            secondary_tap: false,
+            secondary_click_bottom_left: false,
+            middle_click_three: false,
+            force_click_look_up: false,
+            scroll: false,
+            pinch: false,
+            windows_pinch: false,
+            rotate: false,
+            page_swipe_two: false,
+            page_swipe_three: false,
+            swipe_fingers: Vec::new(),
+            edge_swipe: false,
+            thumb_pinch: false,
+            three_finger_drag: false,
+            tap_drag_lock: false,
+            ..EngineConfig::compile(&s, &DeviceInfo::mock())
         }
+    }
+
+    /// Two fingers 20 mm apart in the middle of the pad.
+    pub fn two() -> Script {
+        Script::new().down(&[v(40.0, 30.0), v(60.0, 30.0)])
+    }
+
+    /// Plays `script` through an engine, then every deadline that is left.
+    pub fn play(cfg: &EngineConfig, script: Script) -> Vec<GestureEvent> {
+        play_frames(cfg, &script.frames())
+    }
+
+    pub fn play_frames(cfg: &EngineConfig, frames: &[Frame]) -> Vec<GestureEvent> {
+        let mut e = Engine::new(cfg.clone());
+        let mut out = Vec::new();
+        for f in frames {
+            while let Some(d) = e.next_deadline().filter(|d| *d <= f.t) {
+                e.on_tick(d, &mut out);
+            }
+            e.on_frame(f, &mut out);
+        }
+        // Momentum needs some 400 steps at most.
+        for _ in 0..1_000 {
+            let Some(d) = e.next_deadline() else {
+                return out;
+            };
+            e.on_tick(d, &mut out);
+        }
+        panic!("deadlines never ran out");
+    }
+
+    pub fn phases(ev: &[GestureEvent]) -> Vec<Phase> {
+        ev.iter().map(|e| e.phase).collect()
     }
 }

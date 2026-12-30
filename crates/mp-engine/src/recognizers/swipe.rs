@@ -14,16 +14,29 @@
 //!   the GESTURE_ENGINE.md §4.2 rule. One exception: a resting thumb promoted to a
 //!   finger mid-swipe (one more finger, all settled) re-anchors at the new count, because the
 //!   tracker only promotes a thumb that moves with the other fingers.
+//! - A followed swipe (`cfg.follow_sideways`, `cfg.follow_up`) begins at `FOLLOW_START_MM` under
+//!   the same direction rule and owns the touch until a finger lifts. Speed decides then, and
+//!   without any the distance does: `swipe_min_distance_mm`, as for the others.
 //! - Ties (|dx| == |dy|) resolve to the vertical axis.
 //! - No velocity threshold: `EngineConfig` has none (distance and direction ratio only).
 
 use mp_core::geom::Direction;
-use mp_core::Vec2;
+use mp_core::{Micros, Vec2};
 
+use super::thumb_pinch::hand_opposes;
 use super::{Proposal, Recognizer, RecognizerId};
 use crate::config::EngineConfig;
 use crate::event::{EventBuf, GestureEvent, GestureKind, Phase};
 use crate::tracker::TouchState;
+
+/// Travel at which a followed swipe begins, mm. Windows' own begins there too (measured on
+/// Windows 11 25H2). At most `swipe_min_distance_mm`.
+const FOLLOW_START_MM: f32 = 5.0;
+/// Fingers that lift at this speed mean the direction they go in, mm/ms.
+const FLICK: f32 = 0.08;
+
+/// Fingers not heard of for longer than this did not move.
+const AT_REST: Micros = Micros::from_ms(50);
 
 /// Most contacts a swipe may use; a fifth contact is never a swipe.
 const MAX_SWIPE_FINGERS: u8 = 4;
@@ -34,8 +47,45 @@ enum SwipeState {
     Waiting,
     /// `fingers` settled contacts; motion is measured from `anchor`.
     Tracking { fingers: u8, anchor: Vec2 },
+    /// A followed swipe; it owns the touch.
+    Following {
+        fingers: u8,
+        anchor: Vec2,
+        dir: Direction,
+        mm: f32,
+    },
     /// Emitted or disqualified; ignored until every contact lifts.
     Done,
+}
+
+/// How far `d` goes in the direction `dir`.
+fn along(d: Vec2, dir: Direction) -> f32 {
+    match dir {
+        Direction::Left => -d.x,
+        Direction::Right => d.x,
+        Direction::Up => -d.y,
+        Direction::Down => d.y,
+    }
+}
+
+/// The direction of `d`, and how far it goes in it and across it.
+fn direction(d: Vec2) -> (Direction, f32, f32) {
+    let (ax, ay) = (d.x.abs(), d.y.abs());
+    if ax > ay {
+        let dir = if d.x < 0.0 {
+            Direction::Left
+        } else {
+            Direction::Right
+        };
+        (dir, ax, ay)
+    } else {
+        let dir = if d.y < 0.0 {
+            Direction::Up
+        } else {
+            Direction::Down
+        };
+        (dir, ay, ax)
+    }
 }
 
 /// Discrete directional swipe recognizer. Priority 60, accepts 3 and 4 fingers.
@@ -43,6 +93,10 @@ pub struct SwipeRecognizer {
     state: SwipeState,
     /// Finger count on the previous frame. Tells a promoted thumb (count up) from a lift.
     last_count: u8,
+    /// Where the fingers were on the previous frame, and when.
+    last: Option<(Micros, Vec2)>,
+    /// Their speed, averaged a little, mm/ms.
+    speed: Vec2,
 }
 
 impl SwipeRecognizer {
@@ -51,7 +105,74 @@ impl SwipeRecognizer {
         SwipeRecognizer {
             state: SwipeState::Waiting,
             last_count: 0,
+            last: None,
+            speed: Vec2::ZERO,
         }
+    }
+
+    /// Keeps the speed of the fingers. Another set of fingers has another centre, so that starts anew.
+    fn measure(&mut self, s: &TouchState) {
+        if s.ids_changed || s.count == 0 {
+            // The speed stays: this is the frame on which a finger lifts. A pad that was silent until
+            // now had nothing to report: the fingers were at rest.
+            if let Some((t, _)) = self.last.take() {
+                if s.t.saturating_sub(t) > AT_REST {
+                    self.speed = Vec2::ZERO;
+                }
+            }
+            return;
+        }
+        if let Some((t, at)) = self.last {
+            let ms = s.t.saturating_sub(t).as_ms_f32();
+            let now = (s.centroid - at).scale(1.0 / ms);
+            if ms > 0.0 && now.x.is_finite() && now.y.is_finite() {
+                self.speed = (self.speed + now).scale(0.5);
+            }
+        } else {
+            self.speed = Vec2::ZERO;
+        }
+        self.last = Some((s.t, s.centroid));
+    }
+
+    /// The next frame of a followed swipe.
+    fn follow(&mut self, s: &TouchState, cfg: &EngineConfig) -> Proposal {
+        let SwipeState::Following {
+            fingers,
+            anchor,
+            dir,
+            mm,
+        } = self.state
+        else {
+            return Proposal::Idle;
+        };
+        let event = |phase, mm| {
+            EventBuf::one(GestureEvent {
+                t: s.t,
+                phase,
+                kind: GestureKind::Follow { fingers, dir, mm },
+            })
+        };
+        if s.count == fingers && !s.ids_changed && !s.button {
+            let now = along(s.centroid - anchor, dir);
+            // A pinch with the thumb shows itself only after a few millimetres.
+            let pinches = cfg.thumb_pinch && now < cfg.swipe_min_distance_mm && hand_opposes(s);
+            if now.is_finite() && !pinches {
+                self.state = SwipeState::Following {
+                    fingers,
+                    anchor,
+                    dir,
+                    mm: now,
+                };
+                return Proposal::Continue(event(Phase::Change, now));
+            }
+        }
+        self.state = SwipeState::Done;
+        let speed = along(self.speed, dir);
+        let far = mm >= cfg.swipe_min_distance_mm;
+        let lifted = s.count < fingers && !s.button;
+        let counts = lifted && mm > 0.0 && (speed >= FLICK || (far && speed > -FLICK));
+        let phase = if counts { Phase::End } else { Phase::Cancel };
+        Proposal::End(event(phase, mm))
     }
 
     fn fail(&mut self) -> Proposal {
@@ -87,27 +208,42 @@ impl SwipeRecognizer {
             return self.fail();
         }
 
-        let (ax, ay) = (d.x.abs(), d.y.abs());
-        let (major, minor) = if ax > ay { (ax, ay) } else { (ay, ax) };
+        let (dir, major, minor) = direction(d);
+        let follows = Some(fingers)
+            == match dir {
+                Direction::Left | Direction::Right => cfg.follow_sideways,
+                Direction::Up => cfg.follow_up,
+                Direction::Down => None,
+            };
+        let start = if follows && cfg.swipe_min_distance_mm > FOLLOW_START_MM {
+            FOLLOW_START_MM
+        } else {
+            cfg.swipe_min_distance_mm
+        };
         // Positive form: a NaN threshold fails every comparison and never emits.
-        if !(major > 0.0
-            && major >= cfg.swipe_min_distance_mm
-            && major >= cfg.swipe_direction_ratio * minor)
+        if !(major > 0.0 && major >= start && major >= cfg.swipe_direction_ratio * minor)
+            || (cfg.thumb_pinch && hand_opposes(s))
         {
             return Proposal::Possible;
         }
 
-        let dir = if ax > ay {
-            if d.x < 0.0 {
-                Direction::Left
-            } else {
-                Direction::Right
-            }
-        } else if d.y < 0.0 {
-            Direction::Up
-        } else {
-            Direction::Down
-        };
+        if follows {
+            self.state = SwipeState::Following {
+                fingers,
+                anchor,
+                dir,
+                mm: major,
+            };
+            return Proposal::Begin(EventBuf::one(GestureEvent {
+                t: s.t,
+                phase: Phase::Begin,
+                kind: GestureKind::Follow {
+                    fingers,
+                    dir,
+                    mm: major,
+                },
+            }));
+        }
         self.state = SwipeState::Done;
         Proposal::Begin(EventBuf::one(GestureEvent {
             t: s.t,
@@ -139,12 +275,16 @@ impl Recognizer for SwipeRecognizer {
     fn update(&mut self, s: &TouchState, cfg: &EngineConfig) -> Proposal {
         let rose = s.count > self.last_count;
         self.last_count = s.count;
+        self.measure(s);
+        if matches!(self.state, SwipeState::Following { .. }) {
+            return self.follow(s, cfg);
+        }
         if s.count == 0 {
             self.state = SwipeState::Waiting;
             return Proposal::Idle;
         }
         match self.state {
-            SwipeState::Done => Proposal::Idle,
+            SwipeState::Done | SwipeState::Following { .. } => Proposal::Idle,
             SwipeState::Tracking { fingers, anchor } => self.track(s, cfg, fingers, anchor),
             SwipeState::Waiting => {
                 if s.button || s.count > MAX_SWIPE_FINGERS {
@@ -180,13 +320,16 @@ mod tests {
     use super::*;
     use crate::tracker::{ContactClass, TrackedContact};
     use mp_config::Settings;
-    use mp_core::{DeviceInfo, Micros};
+    use mp_core::DeviceInfo;
 
     fn cfg() -> EngineConfig {
         let mut c = EngineConfig::compile(&Settings::default(), &DeviceInfo::mock());
         c.swipe_fingers = vec![3, 4];
         c.swipe_min_distance_mm = 12.0;
         c.swipe_direction_ratio = 1.6;
+        // The followed ones have their own tests below.
+        c.follow_sideways = None;
+        c.follow_up = None;
         c
     }
 
@@ -206,6 +349,7 @@ mod tests {
             class: ContactClass::Finger,
             settled,
             lifted: false,
+            pressure: None,
         }
     }
 
@@ -946,5 +1090,166 @@ mod tests {
             r.update(&at(8, 4, Vec2::new(-30.0, 0.0), true), &c),
             Proposal::Idle
         );
+    }
+
+    // Followed swipes, through the whole engine.
+
+    use crate::recognizers::testing::{nothing, play, v};
+    use crate::testkit::Script;
+
+    fn following() -> EngineConfig {
+        EngineConfig {
+            swipe_fingers: vec![4],
+            thumb_pinch: true,
+            ..nothing()
+        }
+    }
+
+    fn four() -> Script {
+        let hand = [v(30.0, 32.0), v(40.0, 30.0), v(50.0, 30.0), v(60.0, 32.0)];
+        Script::new().down(&hand).hold_ms(60)
+    }
+
+    /// What a swipe came to: its direction, how it ended and how far it was then.
+    fn outcome(script: Script) -> Option<(Direction, Phase, f32)> {
+        let events = play(&following(), script);
+        let mut now = None;
+        for (i, e) in events.iter().enumerate() {
+            let GestureKind::Follow { fingers, dir, mm } = e.kind else {
+                panic!("only a followed swipe: {events:?}");
+            };
+            assert_eq!(fingers, 4);
+            let want = match i {
+                0 => Phase::Begin,
+                _ if i + 1 == events.len() => e.phase,
+                _ => Phase::Change,
+            };
+            assert_eq!(e.phase, want, "one swipe: {events:?}");
+            now = Some((dir, e.phase, mm));
+        }
+        assert!(now.is_none_or(|(_, p, _)| matches!(p, Phase::End | Phase::Cancel)));
+        now
+    }
+
+    #[test]
+    fn a_followed_swipe_counts_when_it_is_far_or_fast() {
+        for (to, dir) in [
+            (v(-1.0, 0.0), Direction::Left),
+            (v(1.0, 0.1), Direction::Right),
+            (v(0.1, -1.0), Direction::Up),
+        ] {
+            let slow = |mm: f32| {
+                let ms = (mm * 25.0) as u64;
+                outcome(four().move_all(to.scale(mm), ms).hold_ms(100).up_all())
+            };
+            assert_eq!(slow(4.0), None);
+            assert!(matches!(slow(9.0), Some((d, Phase::Cancel, _)) if d == dir));
+            assert!(matches!(slow(14.0), Some((d, Phase::End, _)) if d == dir));
+            let flick = outcome(four().move_all(to.scale(8.0), 40).up_all());
+            assert!(
+                matches!(flick, Some((d, Phase::End, _)) if d == dir),
+                "{flick:?}"
+            );
+        }
+    }
+
+    /// Some touchpads say nothing while the fingers rest: how fast they were before does not count.
+    #[test]
+    fn fingers_that_rested_unheard_have_no_speed() {
+        for (rest, ends) in [(8, Phase::End), (100, Phase::Cancel)] {
+            let c = following();
+            let mut r = SwipeRecognizer::new();
+            run(&mut r, &c, 4, &line(Vec2::new(-9.0, 0.0), 6));
+            let mut lifted = none(48 + rest);
+            lifted.ids_changed = true;
+            let Proposal::End(ev) = r.update(&lifted, &c) else {
+                panic!("it ends");
+            };
+            assert_eq!(ev[0].phase, ends, "after {rest} ms");
+        }
+    }
+
+    #[test]
+    fn a_followed_swipe_that_goes_back_does_not_count() {
+        let out = || four().move_all(v(-25.0, 0.0), 200);
+        let flung = outcome(out().move_all(v(10.0, 0.0), 40).up_all());
+        assert!(
+            matches!(flung, Some((_, Phase::Cancel, mm)) if mm > 12.0),
+            "{flung:?}"
+        );
+        let slow = outcome(out().move_all(v(20.0, 0.0), 800).hold_ms(80).up_all());
+        assert!(matches!(slow, Some((_, Phase::Cancel, _))), "{slow:?}");
+        // Back a little, but still far.
+        let far = outcome(out().move_all(v(5.0, 0.0), 400).hold_ms(80).up_all());
+        assert!(matches!(far, Some((_, Phase::End, _))), "{far:?}");
+        // Past the start: it keeps its direction and does nothing in the other one.
+        let other = outcome(out().move_all(v(50.0, 0.0), 300).up_all());
+        assert!(matches!(other, Some((Direction::Left, Phase::Cancel, mm)) if mm < 0.0));
+    }
+
+    /// The touch is over with it: neither the fingers that stay nor more of them swipe again.
+    #[test]
+    fn a_followed_swipe_ends_with_the_first_finger_and_once() {
+        let away = v(-20.0, 0.0);
+        let one_left = outcome(
+            four()
+                .move_all(away, 200)
+                .up(1)
+                .move_all(away, 200)
+                .up_all(),
+        );
+        assert!(matches!(one_left, Some((_, Phase::End, _))));
+        let more = four().move_all(v(-8.0, 0.0), 100).down(&[v(80.0, 30.0)]);
+        let more = outcome(more.move_all(away, 200).up_all());
+        assert!(matches!(more, Some((_, Phase::Cancel, _))), "{more:?}");
+        let click = four().move_all(v(-8.0, 0.0), 100).press(true);
+        let click = outcome(click.move_all(away, 200).press(false).up_all());
+        assert!(matches!(click, Some((_, Phase::Cancel, _))), "{click:?}");
+    }
+
+    #[test]
+    fn two_followed_swipes_in_a_row_both_count() {
+        let hand = [v(30.0, 32.0), v(40.0, 30.0), v(50.0, 30.0), v(60.0, 32.0)];
+        let one = four().move_all(v(-15.0, 0.0), 60).up_all().hold_ms(60);
+        let both = one
+            .down(&hand)
+            .hold_ms(30)
+            .move_all(v(-15.0, 0.0), 60)
+            .up_all();
+        let events = play(&following(), both);
+        let ends = events.iter().filter(|e| e.phase == Phase::End).count();
+        assert_eq!(ends, 2, "{events:?}");
+    }
+
+    /// Three fingers go to a thumb that stays, so the whole hand moves some way too. Whichever it is
+    /// taken for first, it is one thing in the end.
+    #[test]
+    fn a_hand_closing_on_a_resting_thumb_is_a_pinch() {
+        for (down, up_first) in [(16.0, false), (20.0, true)] {
+            let hand = [v(34.0, 14.0), v(46.0, 10.0), v(58.0, 14.0), v(44.0, 46.0)];
+            let mut script = Script::new().down(&hand).hold_ms(60);
+            if up_first {
+                // Everything goes up first, and then the fingers come back down.
+                script = script.move_all(v(0.0, -6.0), 60);
+                script = script.move_each(
+                    &[v(0.0, 16.0), v(0.0, 16.0), v(0.0, 16.0), v(0.0, -2.0)],
+                    200,
+                );
+            } else {
+                let to = |x| v(x, down);
+                script = script.move_each(&[to(4.0), to(0.0), to(-4.0), v(0.0, -4.0)], 200);
+            }
+            let events = play(&following(), script.up_all());
+            let done: Vec<_> = events
+                .iter()
+                .filter(|e| matches!(e.phase, Phase::End | Phase::Discrete))
+                .map(|e| e.kind)
+                .collect();
+            assert_eq!(
+                done,
+                [GestureKind::ThumbPinch { inward: true }],
+                "{events:?}"
+            );
+        }
     }
 }

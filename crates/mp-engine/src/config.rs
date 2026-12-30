@@ -31,6 +31,9 @@ pub struct EngineConfig {
     pub tap_four_finger: bool,
     /// Two-finger double tap for smart zoom.
     pub smart_zoom: bool,
+    /// Two-finger tap for the secondary click, made here instead of by Windows
+    /// (`mp_config::owns_two_finger_tap`).
+    pub secondary_tap: bool,
     /// Secondary click by clicking in the bottom-left corner.
     pub secondary_click_bottom_left: bool,
     /// Physical click with three fingers (a `click_three` binding).
@@ -41,6 +44,8 @@ pub struct EngineConfig {
     pub scroll: bool,
     /// Two-finger pinch zoom (MacPadify scroll engine with zoom on).
     pub pinch: bool,
+    /// Windows pinches: a scroll keeps out of it.
+    pub windows_pinch: bool,
     /// Two-finger rotate.
     pub rotate: bool,
     /// Two-finger horizontal page swipe.
@@ -49,12 +54,18 @@ pub struct EngineConfig {
     pub page_swipe_three: bool,
     /// Finger counts on which `Swipe` listens (3 and/or 4).
     pub swipe_fingers: Vec<u8>,
+    /// Swipes left and right with this many fingers are followed: desktops move with them.
+    pub follow_sideways: Option<u8>,
+    /// Swipes up with this many fingers are followed: going back closes what they opened.
+    pub follow_up: Option<u8>,
     /// Two-finger swipe in from the right edge (Notification Center).
     pub edge_swipe: bool,
     /// Thumb and three fingers pinch or spread (Launchpad, Show Desktop).
     pub thumb_pinch: bool,
     /// Three-finger drag.
     pub three_finger_drag: bool,
+    /// Tap and drag with drag lock.
+    pub tap_drag_lock: bool,
 
     // Thresholds
     /// Longest touch that still counts as a tap.
@@ -125,6 +136,7 @@ fn custom_swipe_fingers(s: &Settings, drag: bool) -> impl Iterator<Item = u8> {
 impl EngineConfig {
     /// Compiles `s` for `device`. Pure; call it again whenever settings or the device change.
     pub fn compile(s: &Settings, device: &DeviceInfo) -> EngineConfig {
+        let s = &s.in_effect();
         let a = &s.advanced;
         let g = &s.gestures;
         let mut swipe_fingers: Vec<u8> =
@@ -162,7 +174,8 @@ impl EngineConfig {
             pointer: mp_config::runs_macpadify_pointer(s),
             tap_three_finger: mp_config::uses_tap_three(s),
             tap_four_finger: mp_config::uses_tap_four(s),
-            smart_zoom: s.scroll_zoom.smart_zoom,
+            smart_zoom: mp_config::uses_smart_zoom(s),
+            secondary_tap: mp_config::owns_two_finger_tap(s),
             secondary_click_bottom_left: s.point_click.secondary_click
                 == SecondaryClick::BottomLeft,
             middle_click_three: mp_config::binding_in_use(
@@ -172,7 +185,8 @@ impl EngineConfig {
             ),
             force_click_look_up: s.point_click.look_up == LookUp::ForceClick,
             scroll: macpadify_scroll,
-            pinch: macpadify_scroll && s.scroll_zoom.zoom_in_out,
+            pinch: s.scroll_zoom.zoom_in_out && !mp_config::windows_takes_pinch(s),
+            windows_pinch: mp_config::windows_takes_pinch(s),
             rotate: s.scroll_zoom.rotate,
             page_swipe_two: macpadify_scroll
                 && matches!(
@@ -184,9 +198,12 @@ impl EngineConfig {
                 PageSwipe::Three | PageSwipe::TwoOrThree
             ),
             swipe_fingers,
+            follow_sideways: g.swipe_between_desktops.fingers(),
+            follow_up: g.mission_control.fingers(),
             edge_swipe: g.notification_center,
             thumb_pinch: g.launchpad || g.show_desktop,
             three_finger_drag,
+            tap_drag_lock: s.dragging.style == DragStyle::DoubleTapLock,
 
             tap_max_duration: Micros::from_ms(a.tap_max_duration_ms.into()),
             tap_max_travel_mm: a.tap_max_travel_mm,
@@ -212,6 +229,29 @@ impl EngineConfig {
             drag_max_jump_mm: s.dragging.max_jump_mm,
         }
     }
+
+    /// Only what Windows was told to leave to MacPadify and a user cannot do without: pointer,
+    /// scrolling, pinch zoom and the secondary click. For a pause, and for a touchpad whose
+    /// gestures are off, while Windows' own settings stay as they are.
+    pub fn basics(self) -> EngineConfig {
+        EngineConfig {
+            tap_three_finger: false,
+            tap_four_finger: false,
+            // Without smart zoom the two-finger tap need not wait for a second one.
+            smart_zoom: false,
+            middle_click_three: false,
+            force_click_look_up: false,
+            rotate: false,
+            page_swipe_two: false,
+            page_swipe_three: false,
+            swipe_fingers: Vec::new(),
+            edge_swipe: false,
+            thumb_pinch: false,
+            three_finger_drag: false,
+            tap_drag_lock: false,
+            ..self
+        }
+    }
 }
 
 #[cfg(test)]
@@ -223,15 +263,58 @@ mod tests {
         let c = EngineConfig::compile(&Settings::default(), &DeviceInfo::mock());
         assert!(c.three_finger_drag);
         assert_eq!(c.swipe_fingers, vec![4]);
-        assert!(
-            !c.tap_three_finger,
-            "look up has no Windows equivalent yet, so the tap stays with Windows"
-        );
+        assert!(c.tap_three_finger, "look up");
+        assert!(c.smart_zoom && c.secondary_tap);
         assert!(
             !c.scroll && !c.pointer,
             "Windows owns pointer and scroll by default"
         );
         assert!(c.edge_swipe && c.thumb_pinch);
+    }
+
+    /// With only the Dragging group on, three fingers drag and nothing else is recognized.
+    #[test]
+    fn dragging_alone_recognizes_only_the_drag() {
+        let mut s = Settings::default();
+        s.point_click.pointer_engine = mp_config::Engine::Macpadify;
+        s.scroll_zoom.scroll_engine = mp_config::Engine::Macpadify;
+        s.scroll_zoom.pinch_engine = mp_config::Engine::Macpadify;
+        s.scroll_zoom.rotate = true;
+        s.point_click.enabled = false;
+        s.scroll_zoom.enabled = false;
+        s.gestures.enabled = false;
+        let c = EngineConfig::compile(&s, &DeviceInfo::mock());
+        assert!(c.three_finger_drag && !c.drag_one_finger_moves);
+        assert!(!c.pointer && !c.scroll && !c.pinch && !c.secondary_tap);
+        assert_eq!(
+            c.clone().basics(),
+            EngineConfig {
+                three_finger_drag: false,
+                ..c
+            },
+            "nothing besides"
+        );
+        s.dragging.enabled = false;
+        assert!(!EngineConfig::compile(&s, &DeviceInfo::mock()).three_finger_drag);
+    }
+
+    /// What a pause leaves running is exactly what the plan keeps from Windows meanwhile.
+    #[test]
+    fn the_basics_are_what_windows_no_longer_does() {
+        let mut s = Settings::default();
+        s.point_click.pointer_engine = mp_config::Engine::Macpadify;
+        s.scroll_zoom.scroll_engine = mp_config::Engine::Macpadify;
+        s.scroll_zoom.pinch_engine = mp_config::Engine::Macpadify;
+        s.scroll_zoom.rotate = true;
+        let c = EngineConfig::compile(&s, &DeviceInfo::mock()).basics();
+        assert!(c.pointer && c.scroll && c.pinch && c.secondary_tap);
+        assert!(!c.smart_zoom && !c.tap_three_finger && !c.tap_four_finger);
+        assert!(!c.three_finger_drag && !c.tap_drag_lock && !c.edge_swipe);
+        assert!(!c.thumb_pinch && !c.rotate && !c.page_swipe_two);
+        assert!(!c.middle_click_three && !c.force_click_look_up);
+        assert!(c.swipe_fingers.is_empty());
+        let c = EngineConfig::compile(&Settings::default(), &DeviceInfo::mock()).basics();
+        assert!(!c.pointer && !c.scroll && !c.pinch, "Windows does these");
     }
 
     /// MP-11: the engine recognizes a tap exactly when the system plan takes it from Windows,

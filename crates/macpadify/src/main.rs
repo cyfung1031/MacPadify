@@ -64,6 +64,8 @@ fn main() {
     };
 
     let paths = Paths::resolve();
+    // The settings are read only once the user is known to be the right one.
+    mp_agent::use_language(None);
     // Before the log is opened: for another user even that would be in the wrong data folder.
     let refused = match &run.mode {
         Mode::ApplyElevation { user, .. } => mp_agent::check_elevation_user(user)
@@ -79,17 +81,17 @@ fn main() {
         Mode::Uninstall => mp_agent::check_maintenance_user()
             .err()
             .map(|message| (message, 1)),
-        Mode::Agent | Mode::Settings => None,
+        Mode::Agent | Mode::Settings | Mode::Guard(_) => None,
     };
     if let Some((message, code)) = refused {
         notify::fatal(None, &message, dialog);
         std::process::exit(code);
     }
 
-    let log_name = if run.mode == Mode::Settings {
-        "settings"
-    } else {
-        "agent"
+    let log_name = match run.mode {
+        Mode::Settings => "settings",
+        Mode::Guard(_) => "guard",
+        _ => "agent",
     };
     logging::init(paths.as_ref().map(|p| p.logs()), log_name);
     install_panic_hook(&run);
@@ -102,6 +104,9 @@ fn main() {
         );
         std::process::exit(1);
     };
+    if !matches!(run.mode, Mode::Agent | Mode::Settings) {
+        mp_agent::use_language(Some(&paths));
+    }
     let done = |result: Result<(), String>| match result {
         Ok(()) => 0,
         Err(message) => {
@@ -124,6 +129,7 @@ fn main() {
             paths.clone(),
         ),
         Mode::Settings => mp_settings::run(),
+        Mode::Guard(pid) => done(mp_agent::guard(pid, &paths)),
         Mode::RestoreWindows => done(mp_agent::restore_windows(&paths)),
         Mode::Uninstall => done(mp_agent::uninstall(&paths)),
         Mode::ApplyElevation { on, .. } => done(mp_agent::apply_elevation(on, &paths)),

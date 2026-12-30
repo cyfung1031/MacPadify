@@ -21,7 +21,7 @@ use mp_core::{
     DeviceId, DeviceInfo, Frame, FrameAssembler, Micros, OutputCommand, RawContact, RawContacts,
     RawReport,
 };
-use mp_engine::{Engine, EngineConfig, GestureEvent, Phase};
+use mp_engine::{Engine, EngineConfig, GestureEvent, GestureKind, Phase};
 
 /// Counts heap allocations made by the current thread.
 mod counting {
@@ -106,6 +106,9 @@ struct Rig {
     moves: usize,
     buttons: usize,
     keys: usize,
+    wheels: usize,
+    zooms: usize,
+    desktop_steps: usize,
 }
 
 impl Rig {
@@ -134,6 +137,9 @@ impl Rig {
             moves: 0,
             buttons: 0,
             keys: 0,
+            wheels: 0,
+            zooms: 0,
+            desktop_steps: 0,
         }
     }
 
@@ -165,7 +171,9 @@ impl Rig {
     /// Maps every engine event of the step. Only counts; nothing is collected.
     fn map_events(&mut self) {
         for ev in self.events.drain(..) {
-            if ev.phase == Phase::Discrete {
+            // A followed swipe looks up its binding when it begins.
+            let begins = matches!(ev.kind, GestureKind::Follow { .. }) && ev.phase == Phase::Begin;
+            if ev.phase == Phase::Discrete || begins {
                 self.saw_discrete = true;
             }
             let before = counting::allocations();
@@ -176,6 +184,9 @@ impl Rig {
                     OutputCommand::Move { .. } => self.moves += 1,
                     OutputCommand::Button { .. } => self.buttons += 1,
                     OutputCommand::Keys(_) => self.keys += 1,
+                    OutputCommand::Wheel { .. } => self.wheels += 1,
+                    OutputCommand::Zoom { .. } => self.zooms += 1,
+                    OutputCommand::DesktopSwipe(_) => self.desktop_steps += 1,
                     _ => {}
                 }
             }
@@ -244,6 +255,7 @@ impl Rig {
                 confidence: true,
                 width: None,
                 height: None,
+                pressure: None,
             });
             self.next_id += 1;
         }
@@ -262,6 +274,15 @@ impl Rig {
                 c.x += dx / steps;
                 c.y += dy / steps;
             }
+            self.report_hand();
+        }
+    }
+
+    /// The first finger goes left and the second right, by `step` each per report.
+    fn spread(&mut self, step: i32, steps: i32) {
+        for _ in 0..steps {
+            self.hand[0].x -= step;
+            self.hand[1].x += step;
             self.report_hand();
         }
     }
@@ -300,6 +321,35 @@ fn three_finger_drag_does_not_allocate_per_frame() {
     assert_eq!(r.buttons, 2, "one press and one release");
 }
 
+/// Pointing, scrolling with momentum and pinching run on every report, so none may allocate.
+#[test]
+fn macpadifys_own_pointer_scroll_and_pinch_do_not_allocate() {
+    assert_counter_is_live();
+    let mut s = Settings::default();
+    s.point_click.pointer_engine = mp_config::Engine::Macpadify;
+    s.scroll_zoom.scroll_engine = mp_config::Engine::Macpadify;
+    s.scroll_zoom.pinch_engine = mp_config::Engine::Macpadify;
+    let mut r = Rig::new(s);
+    r.place(&[(400, 300)]);
+    r.slide(200, 50, 50);
+    r.lift_all();
+    assert!(r.moves > 0, "the pointer moved");
+    r.idle(1_000);
+    r.place(&[(400, 200), (600, 200)]);
+    r.slide(0, 200, 25);
+    r.lift_all();
+    r.idle(3_000);
+    let scrolled = r.wheels;
+    assert!(scrolled > 25, "it scrolled and coasted: {scrolled}");
+    r.place(&[(450, 300), (550, 300)]);
+    r.hold(40);
+    r.spread(2, 100);
+    r.lift_all();
+    r.idle(1_000);
+    assert!(r.zooms > 0, "it zoomed");
+    assert_eq!(r.discrete_steps, 0);
+}
+
 /// Four-finger swipe left (desktop switch by default). The touch frames before and after the
 /// gesture is recognized are allocation-free. The one step that emits the Discrete swipe may
 /// allocate in the mapper (see the module docs).
@@ -312,7 +362,19 @@ fn four_finger_swipe_allocates_only_for_its_one_shot_chord() {
     r.slide(-240, 0, 80);
     r.lift_all();
     r.idle(600);
+    assert!(r.desktop_steps > 50, "the desktops follow every report");
+    assert_eq!(r.discrete_mapper_allocs, 0, "no shortcut");
 
+    let mut s = Settings::default();
+    s.bindings.app_expose = mp_config::Action::Keys {
+        chord: mp_config::KeyChord::new("Win+Tab"),
+    };
+    let mut r = Rig::new(s);
+    r.place(&[(400, 320), (500, 320), (600, 320), (700, 320)]);
+    r.hold(60);
+    r.slide(0, 240, 80);
+    r.lift_all();
+    r.idle(600);
     assert_eq!(r.discrete_steps, 1, "exactly one swipe");
     assert_eq!(r.keys, 1, "the swipe sent its bound chord");
     assert!(

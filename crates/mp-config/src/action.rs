@@ -37,16 +37,11 @@ pub enum Action {
 }
 
 impl Action {
-    /// Whether this action does anything when its gesture fires: not `None`, and not a system
-    /// action Windows has no equivalent for ([`SystemAction::is_available`]). The system plan,
-    /// the engine configuration and the mapper all use this, so a gesture is taken from Windows
-    /// only when MacPadify has something to do with it.
+    /// Whether this action does anything when its gesture fires. The system plan, the engine
+    /// configuration and the mapper all use this, so a gesture is taken from Windows only when
+    /// MacPadify has something to do with it.
     pub fn is_effective(&self) -> bool {
-        match self {
-            Action::None => false,
-            Action::System { name } => name.is_available(),
-            _ => true,
-        }
+        *self != Action::None
     }
 
     /// `Action::System` for `name`.
@@ -65,7 +60,7 @@ pub enum SystemAction {
     ShowDesktop,
     /// Open Start (Win).
     StartMenu,
-    /// Open the notification centre (Win+N).
+    /// Open the notification centre (Win+N; Win+A on Windows 10).
     NotificationCenter,
     /// Open quick settings (Win+A).
     QuickSettings,
@@ -83,6 +78,8 @@ pub enum SystemAction {
     ZoomOut,
     /// Reset zoom (Ctrl+0).
     ZoomReset,
+    /// Zoom in at the pointer, and the next time out again. MacPadify does this itself.
+    SmartZoom,
     /// Sticky app switcher (Ctrl+Alt+Tab).
     AppSwitcher,
     /// Search (Win+S).
@@ -103,7 +100,8 @@ pub enum SystemAction {
     Paste,
     /// Undo (Ctrl+Z).
     Undo,
-    /// Look up the word under the pointer. No Windows equivalent yet, so it sends nothing.
+    /// Look up the word under the pointer: a small window shows its meaning. MacPadify does this
+    /// itself, Windows has no shortcut for it.
     LookUp,
     /// Media play or pause.
     MediaPlayPause,
@@ -117,10 +115,33 @@ pub enum SystemAction {
     VolumeDown,
     /// Mute or unmute.
     Mute,
-    /// The app's windows. Windows has no per-app overview, so this opens Task View.
+    /// The windows of the app in front, side by side. MacPadify does this itself, Windows has no
+    /// shortcut for it.
     ShowAppWindows,
     /// Magnifier on (Win+Plus).
     MagnifierToggle,
+}
+
+/// The Windows shell, as far as shortcuts differ.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Shell {
+    /// Windows 10: notifications and quick actions share the Action Center (Win+A). Win+N does
+    /// nothing.
+    Windows10,
+    /// Windows 11: Win+N opens the notification centre, Win+A quick settings.
+    #[default]
+    Windows11,
+}
+
+impl Shell {
+    /// The shell of a Windows build number (`"19045"`, `"22631"`). Windows 11 starts at 22000. Text
+    /// that is no number counts as the current Windows.
+    pub fn from_build(build: &str) -> Shell {
+        match build.trim().parse::<u32>() {
+            Ok(n) if n < 22_000 => Shell::Windows10,
+            _ => Shell::Windows11,
+        }
+    }
 }
 
 impl SystemAction {
@@ -138,6 +159,7 @@ impl SystemAction {
         Self::ZoomIn,
         Self::ZoomOut,
         Self::ZoomReset,
+        Self::SmartZoom,
         Self::AppSwitcher,
         Self::Search,
         Self::SnapLeft,
@@ -159,8 +181,16 @@ impl SystemAction {
         Self::MagnifierToggle,
     ];
 
-    /// The Windows shortcut implementing this action, or `None` when Windows has no
-    /// equivalent yet (ROADMAP.md "Open questions"). Shown in the UI as "Task View (Win+Tab)".
+    /// [`SystemAction::chord`] in `shell`.
+    pub fn chord_in(self, shell: Shell) -> Option<&'static str> {
+        match (self, shell) {
+            (Self::NotificationCenter, Shell::Windows10) => Some("Win+A"),
+            _ => self.chord(),
+        }
+    }
+
+    /// The Windows 11 shortcut implementing this action, or `None` for `LookUp`,
+    /// `ShowAppWindows` and `SmartZoom`, which MacPadify does itself. Shown in the UI as "Task View (Win+Tab)".
     pub fn chord(self) -> Option<&'static str> {
         use SystemAction::*;
         Some(match self {
@@ -193,16 +223,9 @@ impl SystemAction {
             VolumeDown => "VolumeDown",
             Mute => "VolumeMute",
             // Windows has no per-app window overview; Task View is the closest.
-            ShowAppWindows => "Win+Tab",
             MagnifierToggle => "Win+Plus",
-            LookUp => return None,
+            LookUp | ShowAppWindows | SmartZoom => return None,
         })
-    }
-
-    /// Whether running this action sends anything. `LookUp` has no Windows equivalent yet, so a
-    /// gesture bound to it must stay with Windows.
-    pub fn is_available(self) -> bool {
-        self.chord().is_some()
     }
 
     /// Actions that change focus/desktop. The Try-it sandbox only logs these (UI_DESIGN.md §5).
@@ -219,6 +242,7 @@ impl SystemAction {
                 | Self::AppSwitcher
                 | Self::Search
                 | Self::ShowAppWindows
+                | Self::LookUp
         )
     }
 }

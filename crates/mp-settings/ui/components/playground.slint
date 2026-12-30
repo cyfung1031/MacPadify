@@ -1,0 +1,124 @@
+// Things to try gestures on: a card to drag, text to select and scroll, a picture to zoom —
+// UI_DESIGN.md §5. Everything reacts to ordinary mouse input, so what works here works in apps.
+import { Palette, ScrollView } from "std-widgets.slint";
+
+component Hint inherits Text {
+    font-size: 11px;
+    color: Palette.foreground.with-alpha(0.6);
+}
+
+component Frame inherits Rectangle {
+    border-radius: 12px;
+    border-width: 1px;
+    border-color: Palette.border;
+    clip: true;
+}
+
+component DragArea inherits Frame {
+    in-out property <length> card-x: 16px;
+    in-out property <length> card-y: 34px;
+    Hint { x: 12px; y: 8px; width: parent.width - 24px; wrap: word-wrap; text: @tr("Drag the card"); }
+    card := Rectangle {
+        // Kept inside when the window gets smaller.
+        x: max(0px, min(root.card-x, root.width - self.width));
+        y: max(0px, min(root.card-y, root.height - self.height));
+        width: 84px;
+        height: 52px;
+        border-radius: 8px;
+        background: Palette.accent-background.with-alpha(touch.pressed ? 1 : 0.8);
+        drop-shadow-blur: touch.pressed ? 12px : 0px;
+        drop-shadow-color: #00000055;
+        Text { text: touch.pressed ? @tr("Held") : @tr("Card"); color: Palette.accent-foreground; }
+        touch := TouchArea {
+            mouse-cursor: self.pressed ? grabbing : grab;
+            moved => {
+                if self.pressed {
+                    root.card-x = max(0px, min(card.x + self.mouse-x - self.pressed-x, root.width - card.width));
+                    root.card-y = max(0px, min(card.y + self.mouse-y - self.pressed-y, root.height - card.height));
+                }
+            }
+        }
+    }
+}
+
+component TextArea inherits Frame {
+    VerticalLayout {
+        padding: 8px;
+        spacing: 4px;
+        Hint { text: @tr("Select a sentence, or scroll"); }
+        ScrollView {
+            content-width: self.visible-width;
+            content-height: sample.preferred-height;
+            sample := TextInput {
+                width: parent.visible-width - 10px;
+                read-only: true;
+                single-line: false;
+                wrap: word-wrap;
+                accessible-role: text;
+                color: Palette.foreground;
+                selection-background-color: Palette.selection-background;
+                selection-foreground-color: Palette.selection-foreground;
+                text: @tr("Put three fingers on a word and move them to select it. Lift and set them down again soon to go on.")
+                    + "\n\n" + @tr("Scroll with two fingers. With Mac-style scrolling the text glides on after a flick, and stops as soon as you touch the pad.")
+                    + "\n\n" + @tr("Tap a word with three fingers to look it up. Tap twice with two fingers for smart zoom.")
+                    + "\n\n" + @tr("A tap with two fingers is a right click. Swipe with four fingers to change the desktop or to see every window.")
+                    + "\n\n" + @tr("The list below shows each gesture as MacPadify sees it, and what it does.")
+                    + "\n\n" + @tr("This is the end of the text.");
+            }
+        }
+    }
+}
+
+component ZoomArea inherits Frame {
+    in-out property <float> zoom: 1;
+    Hint { x: 12px; y: 8px; width: parent.width - 24px; wrap: word-wrap; text: @tr("Pinch or Ctrl + scroll: {} %", round(root.zoom * 100)); }
+    Rectangle {
+        width: 56px * root.zoom;
+        height: self.width;
+        border-radius: self.width / 2;
+        background: @radial-gradient(circle, #ffd166, #ef476f);
+        Rectangle {
+            width: parent.width / 3;
+            height: self.width;
+            border-radius: self.width / 2;
+            background: #ffffffaa;
+        }
+    }
+    TouchArea {
+        scroll-event(event) => {
+            if !event.modifiers.control {
+                return reject;
+            }
+            root.zoom = clamp(root.zoom * pow(1.2, event.delta-y / 60px), 0.3, 4);
+            return accept;
+        }
+        // The keys of the zoom actions work once it was clicked.
+        clicked => { keys.focus(); }
+    }
+    keys := FocusScope {
+        width: 0px;
+        focus-on-click: false;
+        key-pressed(event) => {
+            if !event.modifiers.control {
+                return reject;
+            }
+            if event.text == "0" {
+                root.zoom = 1;
+            } else if event.text == "+" || event.text == "=" {
+                root.zoom = min(4, root.zoom * 1.2);
+            } else if event.text == "-" {
+                root.zoom = max(0.3, root.zoom / 1.2);
+            } else {
+                return reject;
+            }
+            return accept;
+        }
+    }
+}
+
+export component Playground inherits HorizontalLayout {
+    spacing: 12px;
+    DragArea { horizontal-stretch: 1; min-width: 130px; }
+    TextArea { horizontal-stretch: 1; min-width: 150px; }
+    ZoomArea { horizontal-stretch: 1; min-width: 130px; }
+}

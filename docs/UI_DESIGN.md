@@ -62,16 +62,29 @@ document wins; update the mockup in the same change.
 └──────────────────────────────────────────────────────────────────────────┘
 ```
 
+### 2.1 First start
+
+Until the user has chosen what MacPadify should do (SETTINGS_SPEC.md §1.2), one question takes the place of the
+header, the tabs and the status bar: "Three-finger drag only" or "Full Mac-style trackpad", each a card with what
+it does and a button. Neither is preselected. The second has a checkbox for the
+Mac-style pointer and gliding scroll, on at first. The page says that nothing in Windows has changed, that General can
+change the choice, that MacPadify will start at sign-in, and what closing the window means.
+
 ## 3. Tabs and rows (bind 1:1 to `SETTINGS_SPEC.md` keys)
 
-**Point & Click**: Look up & data detectors (dropdown + action), Secondary click (dropdown),
-Tap to click (toggle), Tracking speed (slider 10 ticks), Click pressure (slider 3 stops, CAP),
-Force Click & haptic feedback (toggle, CAP), Haptic intensity (CAP), ▸ Fine tuning: Pointer
-engine (Windows / MacPadify), Acceleration, Ignore when a mouse is connected, tap timings.
+The first four tabs begin with a switch for all that the tab is about (`Feature`). Off, the tab shows only that
+switch and says that Windows does this now. General begins with a picker for the presets ("Features") and
+the same four switches, so that somebody who wants only the three-finger drag gets there in one place.
+"Custom" in the picker says that the switches fit no preset; picking it changes nothing. The switch in the header is for all of MacPadify.
 
-**Scroll & Zoom**: Natural scrolling, Zoom in or out, Smart zoom, Rotate,
-▸ Fine tuning: Scroll engine (Windows / MacPadify), Scrolling speed, Momentum
-(Off/Short/Natural/Long), pinch/rotate thresholds.
+**Point & Click**: Look up & data detectors (dropdown + action), Secondary click (dropdown),
+Tap to click (toggle), Tracking speed (slider 10 ticks), Pointer feel (Windows / Mac-style; Acceleration), Click pressure (slider 3 stops, CAP),
+Force Click & haptic feedback (toggle, CAP), Haptic intensity (CAP), ▸ Fine tuning:
+Ignore when a mouse is connected, tap timings.
+
+**Scroll & Zoom**: Natural scrolling, Scrolling feel (Windows / Mac-style; with it Scrolling speed and
+Momentum: Off/Short/Natural/Long), Zoom in or out, Pinch feel (Windows / MacPadify), Smart zoom, Rotate,
+▸ Fine tuning: pinch/rotate thresholds.
 
 **More Gestures**: Swipe between pages, Swipe between desktops, Notification Center, Mission
 Control (Task View), App Exposé, Launchpad (Start), Show Desktop. Each row: dropdown/toggle +
@@ -79,34 +92,37 @@ a small "Action: Task View ▾" link that opens the action picker (bindings).
 ▸ Fine tuning: swipe distance, direction ratio, edge zone, cooldown, extra gestures
 (4-finger tap, 3-finger click …).
 
-**Dragging**: Dragging style (Off / Three Finger Drag / Double-tap drag / Double-tap with
-drag lock) shown as 3 illustrated cards, Drag button, Release delay ("Keep holding for …"),
+**Dragging**: Dragging style, as three illustrated cards (Three Finger Drag / Double-tap drag / Double-tap with
+drag lock), Drag button, Release delay ("Keep holding for …"),
 Drag speed, Drag acceleration, Continue with two fingers, ▸ Fine tuning: start distance,
 max jump, smoothing.
 
-**General**: Enabled, Launch at login, Work with administrator apps (shows UAC shield),
+**General**: What MacPadify does (four switches), Launch at login, Work with administrator apps (shows UAC shield),
 Manage Windows gestures, Restore on exit, Tray icon, Language, Pause shortcut, Devices list
-(rename, enable, per-device speed), App rules list (add process, disable / override actions),
+(rename, enable, per-device drag speed, and tracking speed with the MacPadify pointer engine), App rules (add a
+program, turn its gestures off, or give it actions of its own),
 Diagnostics: open logs folder, record a gesture (writes `.mprec` from the touchpad picked at the top;
 the result says when it is empty or incomplete), version.
 
 ## 4. Components
 
 Files: `ui/components/row.slint` (Row, Disclosure, Heading), `ui/panes/common.slint`
-(Toggle, Choice, TickSlider, Number), `ui/components/preview.slint` (GesturePreview,
-TouchpadLive), `ui/components/gesture_log.slint`, `ui/app.slint` (Header, StatusBar, Sandbox),
-`ui/panes/gestures.slint` (BindingPicker = ActionPicker v0). ShortcutRecorder is TODO [P3].
+(Toggle, Feature, Choice, TickSlider, Number, BindingPicker, ShortcutField), `ui/components/preview.slint` (GesturePreview,
+TouchpadLive), `ui/components/gesture_log.slint`, `ui/components/playground.slint` (Try it),
+`ui/components/action_editor.slint` (ActionEditor), `ui/app.slint` (Header, StatusBar, Sandbox).
 
 | Component | Purpose |
 |---|---|
 | `Row` | title, subtitle, trailing control slot, warning line, hover → preview id |
 | `Toggle` | macOS-style switch |
+| `Feature` | row with the switch for a whole group of features |
 | `Choice` | dropdown with optional per-item illustration id |
 | `TickSlider` | slider with labelled ends and n ticks |
 | `Disclosure` | "▸ Fine tuning" expander |
 | `GesturePreview` | animated trackpad: draws finger dots from a `PreviewScript` (keyframes) |
-| `ActionPicker` | popup: system actions grouped, "Keyboard shortcut…", "Open app…", "None" |
-| `ShortcutRecorder` | captures a chord |
+| `BindingPicker` | dropdown: "None", the system actions, "Custom…"; for an app also "Same as everywhere". A custom action has "Edit…" beside it and its text under the title |
+| `ActionEditor` | sheet over the window for a custom action: keyboard shortcut, mouse click, or a program, file or link with arguments. It is saved only when it would do something; otherwise it says what is missing |
+| `ShortcutField` | a shortcut, recorded or typed. Windows keeps most shortcuts with the Windows key for itself, so those are typed |
 | `TouchpadLive` | live contacts (dots sized by contact size, colored by class finger/thumb/palm) |
 | `GestureLog` | last 20 recognized gestures with phase, fingers, resulting action |
 | `StatusBar` | agent connection, touchpad presence, elevation, warnings |
@@ -128,7 +144,8 @@ Previews are data, not videos: `crates/mp-settings/src/previews.rs` holds a `Pre
 (`tap3`, `twofinger-tap`, `scroll-v`, `pinch`, `rotate`, `smart-zoom`, `swipe2-h`, `swipe3-h`,
 `swipe4-h`, `swipe4-up`, `swipe4-down`, `edge-right`, `thumb-pinch-in`, `thumb-spread`,
 `drag3`, `double-tap-drag`). A spec = finger count, thumb, motion (dx/dy/spread/rotate in pad
-fractions), taps, pressed, start-at-right-edge, caption. Looping 2.4 s. Respect "reduce motion" (static first frame).
+fractions), taps, pressed, start-at-right-edge, caption. Looping 2.4 s. When Windows' animation effects are off, the preview stands
+still on its first frame.
 
 ## 7. State flow (MVVM)
 
@@ -174,6 +191,8 @@ The UI never computes conflicts itself; it renders `warnings` returned by the ag
   connection is another one by then, however long the window took.
 - **Settings file not usable** (`AgentStatus.settings_held`): the panes show defaults, disabled, and a
   banner above them says why, with "Try again" (`RetrySettings`) and "Start over" (`ResetSettings`).
+- **First start** (`AgentStatus.setup_pending`): §2.1. The answer is `ChooseSetup`; edits are refused until then.
+  A window that is closed first sends the three-finger drag and stays until the agent has taken it, 2 s at most.
 - **Settings not in effect.** The agent adds notes about Windows to the warnings of the rows: touchpad
   settings or autostart not (fully) changed yet, a hotkey that is taken, administrator mode without
   the rights, or rights without the mode. They disappear when it works.
@@ -225,9 +244,18 @@ The UI never computes conflicts itself; it renders `warnings` returned by the ag
   - A row warning and the status line are polite live regions, so a screen reader reads them out
     when they appear.
   - The gesture preview and the live touchpad are images named by their caption.
-- Strings in `crates/mp-settings/i18n/<lang>.ftl` (Fluent) — keys mirror setting keys
-  (`point_click-tap_to_click-title`, `…-subtitle`).
-- Agent errors are shown as sentences (`vm::error_text`), never as a raw `err-…` id. Each id the
-  agent sends has an `en-US.ftl` entry; `{ $detail }` stands for the error's detail, and
-  templates leave out details that are developer text (a panic message). A unit test keeps
-  `vm.rs` and `en-US.ftl` in step.
+- Languages: English, French, Japanese, Simplified and Traditional Chinese. `general.language` picks
+  one; "Same as Windows" follows the language Windows shows itself in, and falls back to English. The
+  window and the tray menu change at once.
+- One catalogue for all text: `crates/mp-i18n/lang/<tag>/LC_MESSAGES/mp-settings.po` (gettext). The
+  English text is the key. Markup uses `@tr("…")`, for which Slint bundles the files; Rust uses
+  `mp_i18n::t` and `tf`, which read the same files. To change a text, change it in the source and in the four
+  files; to add a language, add a file, and the tag in `mp-i18n` (`build.rs` and `Lang`).
+- Chinese and Japanese characters come from the fonts that Windows has for them, in an order that depends on
+  the language (`mp-settings/src/fonts.rs`). A test on Windows checks that no character is left blank.
+- Tests fail when a text of the sources lacks a translation, when placeholders do not match, and when a
+  file has a text that the others do not have (`mp-i18n/tests/coverage.rs`, `vm.rs`).
+- Agent errors are shown as sentences (`vm::error_text`), never as a raw `err-…` id. Templates leave out
+  details that are developer text (a panic message). What Windows or the file system answered
+  stays English, as do the log, `--help` and command-line errors, so that they can be searched for.
+- The Try it log gets ids from the agent (`swipe:4:up`) and names them in the window's language.

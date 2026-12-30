@@ -1,10 +1,20 @@
 // Shared control wrappers: every edit calls Bridge.edited() so vm.rs can push SetSettings.
 import { Bridge } from "../bridge.slint";
-import { ComboBox, Slider, SpinBox, Switch } from "std-widgets.slint";
+import { Button, ComboBox, LineEdit, Slider, SpinBox, Switch } from "std-widgets.slint";
+import { Row } from "../components/row.slint";
 
 export component Toggle inherits Switch {
     enabled: Bridge.loaded;
     toggled => { Bridge.edited(); }
+}
+
+// Whether MacPadify does what a pane is about. Off, the pane shows nothing else.
+export component Feature inherits Row {
+    in-out property <bool> on;
+    subtitle: root.on
+        ? @tr("Off: Windows does this, with its own settings")
+        : @tr("Windows does this now, with its own settings. Your choices here are kept");
+    Toggle { accessible-label: root.title; checked <=> root.on; }
 }
 
 export component Choice inherits ComboBox {
@@ -21,14 +31,14 @@ export component TickSlider inherits HorizontalLayout {
     in property <float> minimum: 0;
     in property <float> maximum: 1;
     in-out property <float> value;
-    /// Off while the gesture this tunes is not recognized yet.
+    /// Off while what this tunes is not in use.
     in property <bool> ready: true;
     spacing: 8px;
     min-width: 260px;
     Text { text: root.low; font-size: 11px; vertical-alignment: center; accessible-role: none; }
     Slider {
         accessible-label: root.label;
-        accessible-description: root.low + " to " + root.high;
+        accessible-description: @tr("{} to {}", root.low, root.high);
         enabled: Bridge.loaded && root.ready;
         minimum: root.minimum;
         maximum: root.maximum;
@@ -42,4 +52,83 @@ export component Number inherits SpinBox {
     width: 120px;
     enabled: Bridge.loaded;
     edited => { Bridge.edited(); }
+}
+
+// Picks what a gesture does, everywhere or in the picked app. "Edit…" opens the action editor.
+export component BindingPicker inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> binding-key;
+    in property <int> action;
+    in property <bool> custom;
+    in property <bool> app;
+    spacing: 8px;
+    if root.custom: Button {
+        text: @tr("Edit…");
+        accessible-label: @tr("Edit the action for {}", root.label);
+        enabled: Bridge.loaded;
+        clicked => { Bridge.edit-action(root.app, root.binding-key); }
+    }
+    ComboBox {
+        accessible-label: root.label;
+        model: root.app ? Bridge.app-action-options : Bridge.action-options;
+        current-index: root.action;
+        min-width: 220px;
+        enabled: Bridge.loaded;
+        selected => {
+            if root.app {
+                Bridge.set-app-binding(root.binding-key, self.current-index);
+            } else {
+                Bridge.set-binding(root.binding-key, self.current-index);
+            }
+        }
+    }
+}
+
+// A shortcut, typed or recorded. Windows keeps most shortcuts with the Windows key for itself, so
+// those are typed.
+export component ShortcutField inherits HorizontalLayout {
+    in property <string> label;
+    in property <bool> ready: true;
+    in-out property <string> chord;
+    callback accepted();
+    private property <bool> recording;
+    spacing: 8px;
+    LineEdit {
+        accessible-label: root.label;
+        width: 170px;
+        enabled: root.ready && !root.recording;
+        placeholder-text: root.recording ? @tr("Press the keys…") : "Ctrl+Shift+K";
+        text <=> root.chord;
+        accepted => { root.accepted(); }
+    }
+    Button {
+        text: root.recording ? @tr("Cancel") : @tr("Record");
+        accessible-label: root.recording ? @tr("Stop recording") : @tr("Record {}", root.label);
+        enabled: root.ready;
+        clicked => {
+            root.recording = !root.recording;
+            if root.recording {
+                keys.focus();
+            }
+        }
+    }
+    keys := FocusScope {
+        width: 0px;
+        changed has-focus => {
+            if !self.has-focus {
+                root.recording = false;
+            }
+        }
+        key-pressed(event) => {
+            if !root.recording {
+                return reject;
+            }
+            if Bridge.record-key(event.text, event.modifiers.control, event.modifiers.alt, event.modifiers.shift, event.modifiers.meta) != "" {
+                root.chord = Bridge.record-key(event.text, event.modifiers.control, event.modifiers.alt, event.modifiers.shift, event.modifiers.meta);
+                root.recording = false;
+                root.accepted();
+            }
+            return accept;
+        }
+    }
 }

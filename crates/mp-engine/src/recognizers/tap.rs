@@ -7,9 +7,13 @@
 //!   the arbiter cooldown for that finger count.
 //! - `DoubleTap{2}` when a second two-finger tap starts within `double_tap_window` of a first
 //!   two-finger tap and `cfg.smart_zoom` is on. The first tap stays `Pending` until the window
-//!   closes (`next_deadline` / `tick`); nothing is emitted for it on its own.
-//! - Single-finger taps and lone two-finger taps emit nothing: tap-to-click and two-finger
-//!   right-click belong to Windows, and the mapper binds neither.
+//!   closes (`next_deadline` / `tick`).
+//! - `Tap{2}`, the secondary click, only with `cfg.secondary_tap`: MacPadify then makes it instead
+//!   of Windows, which would open a menu on the first tap of every smart zoom. Without smart zoom
+//!   it is emitted at once. With it, as soon as no second tap can follow: when the window closes,
+//!   or when the next touch turns out to be something else. It is then a [`Proposal::Late`],
+//!   because the next touch may already be scrolling or pointing.
+//! - Single-finger taps emit nothing: tap to click belongs to Windows.
 
 use mp_core::Micros;
 
@@ -42,6 +46,8 @@ enum TapState {
 /// Discrete tap and double-tap recognizer. Priority 40, accepts 1–4 fingers.
 pub struct TapRecognizer {
     state: TapState,
+    /// A finished two-finger tap is a secondary click unless a second tap follows.
+    owed: bool,
 }
 
 impl TapRecognizer {
@@ -49,6 +55,7 @@ impl TapRecognizer {
     pub fn new() -> Self {
         TapRecognizer {
             state: TapState::Idle,
+            owed: false,
         }
     }
 
@@ -58,6 +65,43 @@ impl TapRecognizer {
             phase: Phase::Discrete,
             kind,
         }))
+    }
+
+    /// The secondary click of a two-finger tap that stayed alone.
+    fn secondary(t: Micros) -> GestureEvent {
+        GestureEvent {
+            t,
+            phase: Phase::Discrete,
+            kind: GestureKind::Tap { fingers: 2 },
+        }
+    }
+
+    /// Adds the secondary click owed for an earlier tap to `p`, once no second tap can follow.
+    fn settle(&mut self, p: Proposal, t: Micros) -> Proposal {
+        let undecided = matches!(
+            self.state,
+            TapState::Pending { .. } | TapState::Touching { second: true, .. }
+        );
+        if !self.owed || undecided {
+            return p;
+        }
+        self.owed = false;
+        let mut events = EventBuf::one(Self::secondary(t));
+        match p {
+            Proposal::Begin(e)
+                if e.iter()
+                    .any(|e| matches!(e.kind, GestureKind::DoubleTap { .. })) =>
+            {
+                Proposal::Begin(e)
+            }
+            Proposal::Begin(e) => {
+                for e in e {
+                    events.push(e);
+                }
+                Proposal::Begin(events)
+            }
+            _ => Proposal::Late(events),
+        }
     }
 
     /// Start a new attempt at this frame.
@@ -96,6 +140,10 @@ impl TapRecognizer {
         }
 
         let fingers = fingers.max(s.count);
+        // One finger that has settled is alone, and three are no second two-finger tap.
+        let second = second
+            && fingers <= 2
+            && !(fingers == 1 && s.count == 1 && s.fingers().all(|c| c.settled));
         if s.count > 0 {
             self.state = TapState::Touching {
                 since,
@@ -115,8 +163,10 @@ impl TapRecognizer {
                 self.state = TapState::Pending {
                     deadline: Micros(s.t.0.saturating_add(cfg.double_tap_window.0)),
                 };
+                self.owed = cfg.secondary_tap;
                 Proposal::Possible
             }
+            2 if cfg.secondary_tap => Proposal::Begin(EventBuf::one(Self::secondary(s.t))),
             3 if cfg.tap_three_finger => Self::discrete(s.t, GestureKind::Tap { fingers: 3 }),
             4 if cfg.tap_four_finger => Self::discrete(s.t, GestureKind::Tap { fingers: 4 }),
             _ => Proposal::Idle,
@@ -144,6 +194,45 @@ impl Recognizer for TapRecognizer {
     }
 
     fn update(&mut self, s: &TouchState, cfg: &EngineConfig) -> Proposal {
+        let p = self.judge(s, cfg);
+        self.settle(p, s.t)
+    }
+
+    /// Closes the double-tap window.
+    fn tick(&mut self, now: Micros, _cfg: &EngineConfig) -> Proposal {
+        let TapState::Pending { deadline } = self.state else {
+            return Proposal::Idle;
+        };
+        if now < deadline {
+            return Proposal::Idle;
+        }
+        self.state = TapState::Idle;
+        self.settle(Proposal::Idle, deadline)
+    }
+
+    fn next_deadline(&self) -> Option<Micros> {
+        match self.state {
+            TapState::Pending { deadline } => Some(deadline),
+            _ => None,
+        }
+    }
+
+    fn overtaken(&mut self, now: Micros) -> EventBuf {
+        if std::mem::take(&mut self.owed) {
+            EventBuf::one(Self::secondary(now))
+        } else {
+            EventBuf::new()
+        }
+    }
+
+    fn reset(&mut self) {
+        *self = Self::new();
+    }
+}
+
+impl TapRecognizer {
+    /// One frame, without what is owed for an earlier tap.
+    fn judge(&mut self, s: &TouchState, cfg: &EngineConfig) -> Proposal {
         // A window that closed before this frame (late tick) ends the pending tap.
         if matches!(self.state, TapState::Pending { deadline } if s.t >= deadline) {
             self.state = TapState::Idle;
@@ -173,25 +262,6 @@ impl Recognizer for TapRecognizer {
             }
         }
     }
-
-    /// Closes the double-tap window. Emits nothing: a lone two-finger tap is not an event.
-    fn tick(&mut self, now: Micros, _cfg: &EngineConfig) -> Proposal {
-        if matches!(self.state, TapState::Pending { deadline } if now >= deadline) {
-            self.state = TapState::Idle;
-        }
-        Proposal::Idle
-    }
-
-    fn next_deadline(&self) -> Option<Micros> {
-        match self.state {
-            TapState::Pending { deadline } => Some(deadline),
-            _ => None,
-        }
-    }
-
-    fn reset(&mut self) {
-        self.state = TapState::Idle;
-    }
 }
 
 #[cfg(test)]
@@ -205,9 +275,11 @@ mod tests {
         EngineConfig::compile(&Settings::default(), &DeviceInfo::mock())
     }
 
-    /// Tap-capable config: 3- and 4-finger taps on, smart zoom off, default thresholds.
+    /// Tap-capable config: 3- and 4-finger taps on, smart zoom off, default thresholds. The
+    /// secondary click of a two-finger tap is left to Windows.
     fn tap_cfg() -> EngineConfig {
         let mut c = cfg();
+        c.secondary_tap = false;
         c.tap_three_finger = true;
         c.tap_four_finger = true;
         c.smart_zoom = false;
@@ -232,6 +304,7 @@ mod tests {
             class: ContactClass::Finger,
             settled: true,
             lifted,
+            pressure: None,
         }
     }
 
@@ -889,6 +962,130 @@ mod tests {
         assert_eq!(
             expect_discrete(r.update(&up_all(40, 2), &c)),
             GestureKind::DoubleTap { fingers: 2 }
+        );
+    }
+
+    // ───────────── the secondary click of a two-finger tap ─────────────
+
+    use crate::recognizers::testing::{nothing, play, play_frames, two, v};
+    use crate::testkit::Script;
+
+    fn both() -> EngineConfig {
+        EngineConfig {
+            smart_zoom: true,
+            secondary_tap: true,
+            scroll: true,
+            pointer: true,
+            ..nothing()
+        }
+    }
+
+    const SECONDARY: GestureKind = GestureKind::Tap { fingers: 2 };
+
+    fn discrete(ev: &[GestureEvent]) -> Vec<GestureKind> {
+        ev.iter()
+            .filter(|e| e.phase == Phase::Discrete)
+            .map(|e| e.kind)
+            .collect()
+    }
+
+    fn pair() -> [Vec2; 2] {
+        [v(40.0, 30.0), v(60.0, 30.0)]
+    }
+
+    /// Review finding 1: Windows clicked on the first tap of every double tap.
+    #[test]
+    fn a_double_tap_makes_no_secondary_click_and_a_single_tap_exactly_one() {
+        let once = two().hold_ms(56).up_all();
+        let frames = once.frames();
+        let lifted = frames.last().unwrap().t;
+        let ev = play_frames(&both(), &frames);
+        assert_eq!(discrete(&ev), [SECONDARY]);
+        assert_eq!(
+            ev[0].t,
+            Micros(lifted.0 + both().double_tap_window.0),
+            "at the end of the window"
+        );
+        let twice = two()
+            .hold_ms(56)
+            .up_all()
+            .hold_ms(100)
+            .down(&pair())
+            .hold_ms(56)
+            .up_all();
+        assert_eq!(
+            discrete(&play(&both(), twice)),
+            [GestureKind::DoubleTap { fingers: 2 }]
+        );
+    }
+
+    #[test]
+    fn without_smart_zoom_the_secondary_click_does_not_wait() {
+        let c = both().basics();
+        let frames = two().hold_ms(56).up_all().frames();
+        let ev = play_frames(&c, &frames);
+        assert_eq!(discrete(&ev), [SECONDARY]);
+        assert_eq!(ev[0].t, frames.last().unwrap().t);
+    }
+
+    /// Whatever the hand does next, the click of the first tap is neither lost nor doubled, and
+    /// it comes before what follows.
+    #[test]
+    fn the_secondary_click_survives_every_next_touch() {
+        let first = || two().hold_ms(56).up_all().hold_ms(60);
+        let next: [(&str, Script); 5] = [
+            (
+                "pointing",
+                first()
+                    .down(&[v(40.0, 30.0)])
+                    .hold_ms(8)
+                    .move_all(v(20.0, 0.0), 160)
+                    .up_all(),
+            ),
+            (
+                "scrolling",
+                first()
+                    .down(&pair())
+                    .hold_ms(48)
+                    .move_all(v(0.0, 20.0), 160)
+                    .up_all(),
+            ),
+            (
+                "one-finger tap",
+                first().down(&[v(40.0, 30.0)]).hold_ms(56).up_all(),
+            ),
+            (
+                "resting two fingers",
+                first().down(&pair()).hold_ms(600).up_all(),
+            ),
+            (
+                "press",
+                first().down(&pair()).press(true).press(false).up_all(),
+            ),
+        ];
+        for (case, script) in next {
+            let ev = play(&both(), script);
+            assert_eq!(discrete(&ev), [SECONDARY], "{case}");
+            assert_eq!(ev[0].kind, SECONDARY, "{case}: first of all");
+        }
+    }
+
+    #[test]
+    fn a_three_finger_tap_after_a_two_finger_tap_runs_both() {
+        let c = EngineConfig {
+            tap_three_finger: true,
+            ..both()
+        };
+        let script = two()
+            .hold_ms(56)
+            .up_all()
+            .hold_ms(60)
+            .down(&[v(30.0, 30.0), v(45.0, 30.0), v(60.0, 30.0)])
+            .hold_ms(56)
+            .up_all();
+        assert_eq!(
+            discrete(&play(&c, script)),
+            [SECONDARY, GestureKind::Tap { fingers: 3 }]
         );
     }
 }

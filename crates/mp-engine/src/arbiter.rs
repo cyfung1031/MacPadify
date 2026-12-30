@@ -4,8 +4,14 @@ use mp_core::{Micros, Vec2};
 
 use crate::config::EngineConfig;
 use crate::event::{EventBuf, GestureEvent, GestureKind, Phase};
+use crate::recognizers::click::ClickRecognizer;
+use crate::recognizers::thumb_pinch::hand_opposes;
 use crate::recognizers::{self, Proposal, Recognizer};
 use crate::tracker::TouchState;
+
+/// How long the click of the tap that ended a drag stays claimed: Windows makes it after the tap,
+/// at the latest once its own double-tap time has passed.
+const CLAIM_TAIL: Micros = Micros::from_ms(400);
 
 /// Feeds every recognizer and grants exclusive ownership of the touch to one of them.
 pub struct Arbiter {
@@ -23,6 +29,10 @@ pub struct Arbiter {
     spent: bool,
     /// Finger count of the most recent touch frame. Used when a cooldown starts from a tick.
     count: u8,
+    /// Physical clicks. They go on beside the owner, so they are not arbitrated.
+    clicks: ClickRecognizer,
+    /// A gesture that claimed clicks has ended, and Windows' click for it may still come.
+    claim_until: Option<Micros>,
 }
 
 /// What a recognizer is fed this round.
@@ -46,6 +56,8 @@ impl Arbiter {
             cooldown: None,
             spent: false,
             count: 0,
+            clicks: ClickRecognizer::new(),
+            claim_until: None,
         }
     }
 
@@ -74,6 +86,9 @@ impl Arbiter {
             self.spent = false;
         }
         self.expire_cooldown(s.t);
+        let dragging = matches!(self.owner_kind, Some(GestureKind::Drag { .. }));
+        self.clicks.update(s, cfg, !dragging, out);
+        let claimed = self.owner_claims();
         match self.owner {
             Some(i) => {
                 self.feed_owner(i, Input::Touch(s), s.t, cfg, out);
@@ -89,6 +104,19 @@ impl Arbiter {
         if s.count == 0 {
             self.spent = false;
         }
+        if claimed && !self.owner_claims() {
+            self.claim_until = Some(Micros(s.t.0.saturating_add(CLAIM_TAIL.0)));
+        }
+    }
+
+    fn owner_claims(&self) -> bool {
+        self.owner
+            .is_some_and(|i| self.recognizers[i].claims_click())
+    }
+
+    /// Whether the next press of the pad's button, or the one in progress, is MacPadify's.
+    pub fn claims_click(&self) -> bool {
+        self.clicks.claims() || self.owner_claims() || self.claim_until.is_some()
     }
 
     /// Deliver a deadline. Only recognizers whose `next_deadline` has passed are ticked.
@@ -123,7 +151,7 @@ impl Arbiter {
             .filter_map(|r| r.next_deadline())
             .min();
         let cool = self.cooldown.map(|(_, until)| until);
-        rec.into_iter().chain(cool).min()
+        rec.into_iter().chain(cool).chain(self.claim_until).min()
     }
 
     /// Cancels the owner (emitting its `Cancel` into `out`), resets every recognizer and clears
@@ -139,6 +167,8 @@ impl Arbiter {
         }
         self.cooldown = None;
         self.spent = false;
+        self.clicks.reset();
+        self.claim_until = None;
     }
 
     /// Number of constructed recognizers (disabled ones are not built).
@@ -160,10 +190,23 @@ impl Arbiter {
         };
         match proposal {
             Proposal::Idle | Proposal::Possible => {}
-            Proposal::Continue(events) => out.extend(events),
+            Proposal::Continue(events) | Proposal::Late(events) => out.extend(events),
             Proposal::End(events) => {
+                let followed = events.iter().find_map(|e| match e.kind {
+                    GestureKind::Follow { fingers, .. } => Some((fingers, e.phase)),
+                    _ => None,
+                });
                 out.extend(events);
                 self.release();
+                if let Some((fingers, phase)) = followed {
+                    // The touch has had its gesture, also when the fingers went back. Only a hand that
+                    // turned out to close or open may still do that.
+                    self.spent =
+                        !matches!(input, Input::Touch(s) if cfg.thumb_pinch && hand_opposes(s));
+                    if phase == Phase::End {
+                        self.cool(fingers, now, cfg);
+                    }
+                }
             }
             Proposal::Fail => {
                 self.terminate_owner(i, now, out);
@@ -219,8 +262,13 @@ impl Arbiter {
             let Some(proposal) = poll(self.recognizers[i].as_mut(), input, now, cfg) else {
                 continue;
             };
-            let Proposal::Begin(events) = proposal else {
-                continue;
+            let events = match proposal {
+                Proposal::Begin(events) => events,
+                Proposal::Late(events) => {
+                    out.extend(events);
+                    continue;
+                }
+                _ => continue,
             };
             if self.suppressed(&events, input) {
                 self.recognizers[i].reset();
@@ -238,6 +286,7 @@ impl Arbiter {
         let Some((w, events)) = winner else { return };
         for (k, r) in self.recognizers.iter_mut().enumerate() {
             if k != w {
+                out.extend(r.overtaken(now));
                 r.reset();
             }
         }
@@ -255,15 +304,19 @@ impl Arbiter {
                 // touch; only a discrete fired from touch frames spends the current session.
                 self.spent = true;
             }
-            if cfg.cooldown > Micros::ZERO {
-                // Saturating: `now` comes from device timestamps and must not overflow.
-                let until = Micros(now.0.saturating_add(cfg.cooldown.0));
-                let fingers = gesture_fingers(&d.kind).unwrap_or(self.count);
-                self.cooldown = Some((fingers, until));
-            }
+            let fingers = gesture_fingers(&d.kind).unwrap_or(self.count);
+            self.cool(fingers, now, cfg);
         } else {
             self.owner = Some(w);
             self.owner_kind = begin;
+        }
+    }
+
+    fn cool(&mut self, fingers: u8, now: Micros, cfg: &EngineConfig) {
+        if cfg.cooldown > Micros::ZERO {
+            // Saturating: `now` comes from device timestamps and must not overflow.
+            let until = Micros(now.0.saturating_add(cfg.cooldown.0));
+            self.cooldown = Some((fingers, until));
         }
     }
 
@@ -274,13 +327,24 @@ impl Arbiter {
     }
 
     /// A discrete begin is ignored when the touch session is already spent (touch input only),
-    /// or when it is a swipe of the cooldown's finger count.
+    /// or when it is a swipe of the cooldown's finger count. In a spent session the fingers that
+    /// are still down do not start to scroll or zoom, or a followed swipe, either. The next touch may
+    /// be a followed swipe at once: desktops are often switched twice in a row.
     fn suppressed(&self, events: &[GestureEvent], input: Input<'_>) -> bool {
+        let spent = self.spent && matches!(input, Input::Touch(_));
+        let scrolls = |e: &GestureEvent| {
+            matches!(
+                e.kind,
+                GestureKind::Scroll { .. } | GestureKind::Pinch { .. } | GestureKind::Follow { .. }
+            )
+        };
+        if spent && events.iter().any(scrolls) {
+            return true;
+        }
         events
             .iter()
             .filter(|e| e.phase == Phase::Discrete)
             .any(|e| {
-                let spent = self.spent && matches!(input, Input::Touch(_));
                 let cooling = is_swipe(&e.kind)
                     && matches!(self.cooldown, Some((c, _))
                     if c == gesture_fingers(&e.kind).unwrap_or(self.count));
@@ -289,6 +353,9 @@ impl Arbiter {
     }
 
     fn expire_cooldown(&mut self, now: Micros) {
+        if self.claim_until.is_some_and(|until| now >= until) {
+            self.claim_until = None;
+        }
         if let Some((_, until)) = self.cooldown {
             if now >= until {
                 self.cooldown = None;
@@ -303,7 +370,8 @@ fn gesture_fingers(kind: &GestureKind) -> Option<u8> {
         GestureKind::Tap { fingers }
         | GestureKind::DoubleTap { fingers }
         | GestureKind::PageSwipe { fingers, .. }
-        | GestureKind::Swipe { fingers, .. } => Some(fingers),
+        | GestureKind::Swipe { fingers, .. }
+        | GestureKind::Follow { fingers, .. } => Some(fingers),
         GestureKind::EdgeSwipeFromRight => Some(2),
         // Thumb + three fingers. The thumb is not a finger (GESTURE_ENGINE.md §3), so the count is
         // three, the unit `Swipe { fingers }` uses.
@@ -575,7 +643,7 @@ mod tests {
     fn highest_priority_begin_wins_and_others_are_reset() {
         let cfg = cfg();
         let (lo, hlo) = Fake::boxed(RecognizerId::Pointer, 10, any_count);
-        let (hi, hhi) = Fake::boxed(RecognizerId::Click, 90, any_count);
+        let (hi, hhi) = Fake::boxed(RecognizerId::EdgeSwipe, 90, any_count);
         let (mid, hmid) = Fake::boxed(RecognizerId::Scroll, 50, any_count);
         let (mut arb, _) = arbiter(vec![
             (lo, hlo.clone()),

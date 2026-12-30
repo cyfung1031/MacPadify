@@ -54,6 +54,131 @@ impl Default for Settings {
     }
 }
 
+impl Settings {
+    /// The settings MacPadify goes by: these, with every group of features that is off reduced to
+    /// nothing. What acts on settings goes by this; the file and the window keep the user's choices
+    /// for when the group is on again (SETTINGS_SPEC.md §1.1). Idempotent.
+    pub fn in_effect(&self) -> Settings {
+        let mut s = self.clone();
+        if !s.point_click.enabled {
+            let p = &mut s.point_click;
+            p.pointer_engine = Engine::Windows;
+            p.look_up = LookUp::Off;
+            p.secondary_click = SecondaryClick::Off;
+            // Windows clicks at the first of two taps then, so each smart zoom would open a menu.
+            s.scroll_zoom.smart_zoom = false;
+        }
+        if !s.scroll_zoom.enabled {
+            let z = &mut s.scroll_zoom;
+            z.scroll_engine = Engine::Windows;
+            z.pinch_engine = Engine::Windows;
+            z.zoom_in_out = false;
+            z.smart_zoom = false;
+            z.rotate = false;
+        }
+        if !s.gestures.enabled {
+            s.gestures = Gestures {
+                enabled: false,
+                swipe_between_pages: PageSwipe::Off,
+                swipe_between_desktops: FingerChoice::Off,
+                notification_center: false,
+                mission_control: FingerChoice::Off,
+                app_expose: FingerChoice::Off,
+                launchpad: false,
+                show_desktop: false,
+            };
+            let b = &mut s.bindings;
+            for action in [
+                &mut b.tap_three,
+                &mut b.tap_four,
+                &mut b.click_three,
+                &mut b.swipe_up_three,
+                &mut b.swipe_down_three,
+                &mut b.swipe_left_three,
+                &mut b.swipe_right_three,
+                &mut b.swipe_up_four,
+                &mut b.swipe_down_four,
+                &mut b.swipe_left_four,
+                &mut b.swipe_right_four,
+            ] {
+                *action = Action::None;
+            }
+            for rule in &mut s.app_rules {
+                rule.bindings.retain(|key, _| !is_more_gesture(key));
+            }
+        }
+        if !s.dragging.enabled {
+            s.dragging.style = DragStyle::Off;
+        }
+        s
+    }
+
+    /// Whether some group of features is left to Windows.
+    pub fn leaves_features_to_windows(&self) -> bool {
+        !(self.point_click.enabled
+            && self.scroll_zoom.enabled
+            && self.gestures.enabled
+            && self.dragging.enabled)
+    }
+}
+
+/// A ready-made choice of groups (SETTINGS_SPEC.md §1.2). Not stored: the switches of the groups are
+/// the setting, and a preset is a name for how they stand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Preset {
+    /// The three-finger drag and nothing else.
+    DragOnly,
+    /// Everything but More Gestures.
+    Essentials,
+    /// Everything.
+    Full,
+}
+
+impl Preset {
+    const ALL: [Preset; 3] = [Preset::DragOnly, Preset::Essentials, Preset::Full];
+
+    /// Sets the switches of the groups. The user's choices in them stay, except a dragging style
+    /// that would make the name of the preset untrue.
+    pub fn apply(self, s: &mut Settings) {
+        s.point_click.enabled = self != Preset::DragOnly;
+        s.scroll_zoom.enabled = self != Preset::DragOnly;
+        s.gestures.enabled = self == Preset::Full;
+        s.dragging.enabled = true;
+        if self == Preset::DragOnly || s.dragging.style == DragStyle::Off {
+            s.dragging.style = DragStyle::ThreeFinger;
+        }
+    }
+
+    /// The answer to the first start: `apply`, and the feel of pointer and scrolling. Pinch zoom stays
+    /// Windows', which is the smoother one. With the drag alone the feel waits for its groups.
+    pub fn choose(self, mac_feel: bool, s: &mut Settings) {
+        self.apply(s);
+        let engine = if mac_feel {
+            Engine::Macpadify
+        } else {
+            Engine::Windows
+        };
+        s.point_click.pointer_engine = engine;
+        s.scroll_zoom.scroll_engine = engine;
+    }
+
+    /// The preset that `s` stands at. `None`: the user made a choice of their own.
+    pub fn of(s: &Settings) -> Option<Preset> {
+        Preset::ALL.into_iter().find(|preset| {
+            let mut applied = s.clone();
+            preset.apply(&mut applied);
+            applied == *s
+        })
+    }
+}
+
+/// Whether the binding `key` belongs to More Gestures. The others belong to the group that has the
+/// option for their gesture: Look up to Point & Click, smart zoom and rotate to Scroll & Zoom.
+pub fn is_more_gesture(key: &str) -> bool {
+    !matches!(key, "look_up" | "smart_zoom" | "rotate_cw" | "rotate_ccw")
+}
+
 // ───────────────────────────── §1 general ─────────────────────────────
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -122,6 +247,9 @@ pub enum LogLevel {
 #[serde(default)]
 /// Point & Click (SETTINGS_SPEC.md §2).
 pub struct PointClick {
+    /// This group of features is MacPadify's. Off: Windows does it, with the user's own settings
+    /// ([`Settings::in_effect`]).
+    pub enabled: bool,
     /// 0.0‥1.0
     pub tracking_speed: f32,
     /// Who moves the pointer: Windows, or MacPadify's macOS-like curve.
@@ -147,6 +275,7 @@ pub struct PointClick {
 impl Default for PointClick {
     fn default() -> Self {
         PointClick {
+            enabled: true,
             tracking_speed: 0.5,
             pointer_engine: Engine::Windows,
             acceleration: 0.5,
@@ -219,6 +348,9 @@ pub enum SecondaryClick {
 #[serde(default)]
 /// Scroll & Zoom (SETTINGS_SPEC.md §3).
 pub struct ScrollZoom {
+    /// This group of features is MacPadify's. Off: Windows does it, with the user's own settings
+    /// ([`Settings::in_effect`]).
+    pub enabled: bool,
     /// Content follows the fingers (macOS natural scrolling).
     pub natural_scrolling: bool,
     /// Who scrolls: Windows, or MacPadify's pan with macOS inertia.
@@ -229,6 +361,8 @@ pub struct ScrollZoom {
     pub momentum: Momentum,
     /// Pinch to zoom.
     pub zoom_in_out: bool,
+    /// Who zooms: Windows, or MacPadify in steps of the wheel with Ctrl.
+    pub pinch_engine: Engine,
     /// Smart zoom: double-tap with two fingers.
     pub smart_zoom: bool,
     /// Rotate with two fingers.
@@ -238,11 +372,13 @@ pub struct ScrollZoom {
 impl Default for ScrollZoom {
     fn default() -> Self {
         ScrollZoom {
+            enabled: true,
             natural_scrolling: true,
             scroll_engine: Engine::Windows,
             scroll_speed: 0.5,
             momentum: Momentum::Natural,
             zoom_in_out: true,
+            pinch_engine: Engine::Windows,
             smart_zoom: true,
             rotate: false,
         }
@@ -307,6 +443,9 @@ pub enum PageSwipe {
 #[serde(default)]
 /// More Gestures (SETTINGS_SPEC.md §4).
 pub struct Gestures {
+    /// This group of features is MacPadify's. Off: Windows does it, with the user's own settings
+    /// ([`Settings::in_effect`]).
+    pub enabled: bool,
     /// Swipe between pages.
     pub swipe_between_pages: PageSwipe,
     /// Swipe between desktops (macOS: full-screen apps).
@@ -327,6 +466,7 @@ impl Default for Gestures {
     /// Four-finger defaults because three-finger drag is on by default (SETTINGS_SPEC.md §4 ¹).
     fn default() -> Self {
         Gestures {
+            enabled: true,
             swipe_between_pages: PageSwipe::TwoFingerScroll,
             swipe_between_desktops: FingerChoice::Four,
             notification_center: true,
@@ -359,6 +499,9 @@ pub enum DragStyle {
 #[serde(default)]
 /// Dragging (SETTINGS_SPEC.md §5).
 pub struct Dragging {
+    /// This group of features is MacPadify's. Off: Windows does it, with the user's own settings
+    /// ([`Settings::in_effect`]).
+    pub enabled: bool,
     /// Dragging style.
     pub style: DragStyle,
     /// Logical button. On disk it is written `"primary" | "secondary" | "middle"` (`primary`
@@ -391,6 +534,7 @@ pub struct Dragging {
 impl Default for Dragging {
     fn default() -> Self {
         Dragging {
+            enabled: true,
             style: DragStyle::ThreeFinger,
             button: MouseButton::Left,
             release_delay_ms: 500,
@@ -468,7 +612,7 @@ impl Default for Bindings {
         use SystemAction as S;
         Bindings {
             look_up: Action::system(S::LookUp),
-            smart_zoom: Action::system(S::ZoomReset),
+            smart_zoom: Action::system(S::SmartZoom),
             rotate_cw: Action::None,
             rotate_ccw: Action::None,
             // Two-finger swipe right = go back (content follows fingers, macOS semantics).
@@ -701,5 +845,42 @@ mod tests {
                 rule.disable_all
             );
         }
+    }
+
+    #[test]
+    fn a_preset_is_recognized_until_a_group_is_switched() {
+        for preset in Preset::ALL {
+            // From every choice of groups and every dragging style.
+            for bits in 0..16 {
+                for style in [
+                    DragStyle::Off,
+                    DragStyle::ThreeFinger,
+                    DragStyle::DoubleTap,
+                    DragStyle::DoubleTapLock,
+                ] {
+                    let mut s = Settings::default();
+                    s.point_click.enabled = bits & 1 != 0;
+                    s.scroll_zoom.enabled = bits & 2 != 0;
+                    s.gestures.enabled = bits & 4 != 0;
+                    s.dragging.enabled = bits & 8 != 0;
+                    s.dragging.style = style;
+                    s.scroll_zoom.rotate = false;
+                    preset.apply(&mut s);
+                    assert_eq!(Preset::of(&s), Some(preset));
+                    assert!(!s.scroll_zoom.rotate, "choices in a group stay");
+                    assert_ne!(s.dragging.style, DragStyle::Off);
+                    if preset == Preset::DragOnly {
+                        assert_eq!(s.dragging.style, DragStyle::ThreeFinger);
+                    }
+                }
+            }
+        }
+        let mut s = Settings::default();
+        assert_eq!(Preset::of(&s), Some(Preset::Full));
+        s.scroll_zoom.enabled = false;
+        assert_eq!(Preset::of(&s), None);
+        Preset::DragOnly.apply(&mut s);
+        s.dragging.style = DragStyle::DoubleTap;
+        assert_eq!(Preset::of(&s), None, "not a three-finger drag");
     }
 }

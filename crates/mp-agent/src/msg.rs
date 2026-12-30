@@ -3,12 +3,13 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use crossbeam_channel::Sender;
+use crossbeam_channel::{Receiver, Sender};
 use mp_config::Settings;
 use mp_core::{DeviceInfo, Frame};
 use mp_ipc::{AgentToUi, GestureLogEntry, UiToAgent};
-use mp_platform::TrayCommand;
+use mp_platform::{InputEvent, TrayCommand};
 
+use crate::handover::Fallback;
 use crate::ipc_server::Closer;
 
 pub type ClientId = u64;
@@ -36,6 +37,8 @@ pub enum AgentMsg {
     Devices(Vec<DeviceInfo>),
     /// Whether a possible touchpad is connected but cannot be read (it is retried).
     DeviceUnavailable(bool),
+    /// The input source ended by itself: no touchpad is heard until it is started again.
+    InputStopped,
     Frame(Frame),
     Gesture(GestureLogEntry),
     EnginePanicked(String),
@@ -47,10 +50,26 @@ pub enum AgentMsg {
     },
 }
 
+/// What the engine thread does with touchpad input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunMode {
+    /// Nothing: Windows has all its gestures.
+    Off,
+    /// Paused by the user. Windows' settings stay as they are, so MacPadify goes on with what
+    /// Windows leaves to it: pointer, scrolling, pinch zoom and the secondary click
+    /// (`EngineConfig::basics`).
+    Basics,
+    /// Everything.
+    Full,
+}
+
 /// Main thread → engine thread.
 pub enum EngineCtl {
-    Settings(Arc<Settings>),
-    Paused(bool),
+    /// What to go by, and what to do besides.
+    Settings(Arc<Settings>, Fallback),
+    Run(RunMode),
+    /// Read touchpad input from here from now on: the source was started again.
+    Input(Receiver<InputEvent>),
     /// Lift everything and release held buttons (lock screen, sleep, resume).
     Reset,
     Sandbox {

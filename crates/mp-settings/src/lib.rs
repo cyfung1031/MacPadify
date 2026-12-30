@@ -4,6 +4,7 @@
 #![warn(missing_docs)]
 
 mod edit_gate;
+mod fonts;
 mod ipc_client;
 mod previews;
 mod vm;
@@ -17,6 +18,7 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::Sender;
 use edit_gate::{EditGate, Reply};
 use mp_config::{Settings, Warning};
+use mp_i18n::{t, tf, Lang};
 use mp_ipc::{AgentToUi, StartupAction, UiToAgent};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
@@ -51,11 +53,57 @@ struct State {
     devices: Vec<mp_core::DeviceInfo>,
     /// The change at sign-in that General offers (`StartupConflict::id`), and since when.
     startup_conflict: Option<(u64, Instant)>,
+    /// What the action editor edits, while it is open.
+    editing: Option<EditTarget>,
+    /// What the agent said last, to say it again in another language.
+    status: Option<mp_ipc::AgentStatus>,
     /// The agent records the touchpad it is told to (`Capabilities::record_device`).
     record_device: bool,
+    /// The window was closed at the question of the first start and waits for the agent.
+    closing: bool,
     /// Bound once to the Bridge and updated in place (no new model per frame).
     live_contacts: Rc<VecModel<LiveContact>>,
     gesture_log: Rc<VecModel<LogRow>>,
+}
+
+/// The binding the action editor is open for.
+#[derive(Debug, Clone, PartialEq)]
+struct EditTarget {
+    /// `Bindings` field name.
+    key: String,
+    /// The app whose rule holds it; `None` for the binding used everywhere.
+    app: Option<String>,
+}
+
+impl EditTarget {
+    /// The action it has now.
+    fn action(&self, s: &Settings) -> mp_config::Action {
+        let own = self.app.as_deref().and_then(|app| {
+            mp_config::matching_rule(&s.app_rules, app).and_then(|r| r.bindings.get(&self.key))
+        });
+        own.cloned().unwrap_or_else(|| {
+            vm::binding_mut(&mut s.bindings.clone(), &self.key)
+                .cloned()
+                .unwrap_or_default()
+        })
+    }
+
+    /// Stores `action` in `s`. Does nothing when the app's rule is gone.
+    fn store(&self, s: &mut Settings, action: mp_config::Action) {
+        match &self.app {
+            Some(app) => {
+                let same = |r: &&mut mp_config::AppRule| r.process.eq_ignore_ascii_case(app);
+                if let Some(rule) = s.app_rules.iter_mut().find(same) {
+                    rule.bindings.insert(self.key.clone(), action);
+                }
+            }
+            None => {
+                if let Some(slot) = vm::binding_mut(&mut s.bindings, &self.key) {
+                    *slot = action;
+                }
+            }
+        }
+    }
 }
 
 impl State {
@@ -76,6 +124,8 @@ fn send(msg: UiToAgent) {
     STATE.with(|s| s.borrow().send(msg));
 }
 
+/// How long a closing window waits for the agent to take its answer.
+const CLOSE_WAIT: Duration = Duration::from_secs(2);
 const GESTURE_LOG_LEN: usize = 20;
 /// `message_id` the agent sends when a second settings window is refused (mp-agent `app.rs`).
 const SETTINGS_OPEN_ERROR: &str = "err-settings-open";
@@ -94,7 +144,10 @@ pub fn run() -> i32 {
 fn run_window() -> Result<(), slint::PlatformError> {
     let ui = AppWindow::new()?;
     let bridge = ui.global::<Bridge<'_>>();
+    // Until the settings arrive, the language of Windows.
+    use_language(Lang::resolve("system", &mp_platform::ui_language()));
     vm::install_options(&bridge);
+    bridge.set_reduce_motion(mp_platform::reduce_motion());
     STATE.with(|s| {
         let s = s.borrow();
         bridge.set_live_contacts(ModelRc::from(s.live_contacts.clone()));
@@ -130,27 +183,8 @@ fn run_window() -> Result<(), slint::PlatformError> {
             });
         });
     }
-    {
-        let weak = ui.as_weak();
-        bridge.on_set_binding(move |key, index| {
-            let Some(ui) = weak.upgrade() else { return };
-            let Some(action) = vm::action_from_index(index) else {
-                // There is no editor yet [P3]: the picker shows the stored action again.
-                STATE.with(|s| refresh(&ui.global::<Bridge<'_>>(), &s.borrow()));
-                return;
-            };
-            STATE.with(|s| {
-                let st = &mut *s.borrow_mut();
-                // Read the window's values too: a slider moved just before the pick is not in
-                // `st.settings` until the agent replies.
-                let mut settings = read_window(&ui.global::<Bridge<'_>>(), st);
-                if let Some(slot) = vm::binding_mut(&mut settings.bindings, &key) {
-                    *slot = action;
-                }
-                send_edit(&ui, st, settings);
-            });
-        });
-    }
+    connect_actions(&ui, &bridge);
+    connect_app_rules(&ui, &bridge);
     bridge.on_warning_for(|key, _serial| {
         STATE.with(|s| {
             s.borrow()
@@ -161,7 +195,7 @@ fn run_window() -> Result<(), slint::PlatformError> {
                 .unwrap_or_default()
         })
     });
-    bridge.on_preview_spec(|id| previews::spec(&id));
+    bridge.on_preview_spec(|id, _serial| previews::spec(&id));
     {
         let weak = ui.as_weak();
         bridge.on_open_sandbox(move |open| {
@@ -208,6 +242,41 @@ fn run_window() -> Result<(), slint::PlatformError> {
             }
         });
     });
+    bridge.on_choose_setup(|index, mac_feel| {
+        if let Some(preset) = vm::value_at(vm::PRESET, index, None) {
+            send(UiToAgent::ChooseSetup { preset, mac_feel });
+        }
+    });
+    {
+        let weak = ui.as_weak();
+        bridge.on_pick_preset(move |index| {
+            if let Some(ui) = weak.upgrade() {
+                edit(&ui, |s| {
+                    if let Some(preset) = vm::value_at(vm::PRESET, index, None) {
+                        preset.apply(s);
+                    }
+                });
+            }
+        });
+    }
+    ui.window().on_close_requested(|| {
+        STATE.with(|s| {
+            let st = &mut *s.borrow_mut();
+            if !closing_decides(st) {
+                return slint::CloseRequestResponse::HideWindow;
+            }
+            // The window goes once the agent has the answer (`apply_status`), or soon without one.
+            st.closing = true;
+            st.send(UiToAgent::ChooseSetup {
+                preset: mp_config::Preset::DragOnly,
+                mac_feel: true,
+            });
+            slint::Timer::single_shot(CLOSE_WAIT, || {
+                let _ = slint::quit_event_loop();
+            });
+            slint::CloseRequestResponse::KeepWindowShown
+        })
+    });
     bridge.on_retry_settings(|| send(UiToAgent::RetrySettings));
     bridge.on_reset_settings(|| send(UiToAgent::ResetSettings));
     bridge.on_open_logs(|| send(UiToAgent::OpenLogsFolder));
@@ -236,6 +305,178 @@ fn run_window() -> Result<(), slint::PlatformError> {
     bridge.on_start_agent(start_agent);
 
     ui.run()
+}
+
+/// Closing the window answers the question of the first start with the least MacPadify can do. Not
+/// without an agent to tell, and a second click on the close button just closes.
+fn closing_decides(st: &State) -> bool {
+    let asked = st.status.as_ref().is_some_and(|s| s.setup_pending);
+    asked && st.connection != ipc_client::NO_LINK && !st.closing
+}
+
+/// Sends the window's settings after `change`. The other controls are read too: a slider moved
+/// just before is not in `st.settings` until the agent replies.
+fn edit(ui: &AppWindow, change: impl FnOnce(&mut Settings)) {
+    STATE.with(|s| {
+        let st = &mut *s.borrow_mut();
+        let b = ui.global::<Bridge<'_>>();
+        let mut settings = read_window(&b, st);
+        change(&mut settings);
+        send_edit(ui, st, settings);
+        // Rows whose number or text depends on what changed.
+        refresh(&b, st);
+    });
+}
+
+/// The rule picked in General, by its app.
+fn picked_app(b: &Bridge<'_>) -> Option<String> {
+    let i = usize::try_from(b.get_app_rule_index()).ok()?;
+    b.get_app_rules().row_data(i).map(Into::into)
+}
+
+/// Opens the action editor for binding `key`, of the picked app when `app` is set.
+fn open_editor(ui: &AppWindow, app: bool, key: &str) {
+    let b = ui.global::<Bridge<'_>>();
+    let target = EditTarget {
+        key: key.to_owned(),
+        app: if app { picked_app(&b) } else { None },
+    };
+    let title = vm::MAIN_BINDINGS
+        .iter()
+        .chain(vm::EXTRA_BINDINGS)
+        .find(|(k, _)| *k == key)
+        .map_or("", |(_, title)| *title);
+    b.set_editor_title(match &target.app {
+        Some(app) => tf("{} in {}", &[t(title), app]).into(),
+        None => t(title).into(),
+    });
+    b.set_editor_error("".into());
+    STATE.with(|s| {
+        let st = &mut *s.borrow_mut();
+        vm::write_editor(&b, &vm::EditorView::of(&target.action(&st.settings)));
+        st.editing = Some(target);
+        // The picker says "Custom…"; until something is saved the stored action stands.
+        refresh(&b, st);
+    });
+    b.set_editor_open(true);
+}
+
+/// The action pickers, the action editor and the shortcut recorder.
+fn connect_actions(ui: &AppWindow, bridge: &Bridge<'_>) {
+    let weak = ui.as_weak();
+    bridge.on_set_binding(move |key, index| {
+        let Some(ui) = weak.upgrade() else { return };
+        match vm::action_from_index(index) {
+            Some(action) => edit(&ui, |s| {
+                if let Some(slot) = vm::binding_mut(&mut s.bindings, &key) {
+                    *slot = action;
+                }
+            }),
+            None => open_editor(&ui, false, &key),
+        }
+    });
+    let weak = ui.as_weak();
+    bridge.on_edit_action(move |app, key| {
+        if let Some(ui) = weak.upgrade() {
+            open_editor(&ui, app, &key);
+        }
+    });
+    let weak = ui.as_weak();
+    bridge.on_editor_save(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        let b = ui.global::<Bridge<'_>>();
+        match vm::read_editor(&b).action() {
+            Ok(action) => {
+                b.set_editor_open(false);
+                if let Some(target) = STATE.with(|s| s.borrow_mut().editing.take()) {
+                    edit(&ui, |s| target.store(s, action));
+                }
+            }
+            Err(why) => b.set_editor_error(why.into()),
+        }
+    });
+    let weak = ui.as_weak();
+    bridge.on_editor_cancel(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        ui.global::<Bridge<'_>>().set_editor_open(false);
+        STATE.with(|s| s.borrow_mut().editing = None);
+    });
+    bridge.on_record_key(|text, ctrl, alt, shift, win| {
+        let held = vm::Held {
+            ctrl,
+            alt,
+            shift,
+            win,
+        };
+        vm::recorded_chord(&text, held).unwrap_or_default().into()
+    });
+}
+
+/// The app rules in General.
+fn connect_app_rules(ui: &AppWindow, bridge: &Bridge<'_>) {
+    let weak = ui.as_weak();
+    bridge.on_add_app_rule(move |text| {
+        let Some(ui) = weak.upgrade() else {
+            return false;
+        };
+        let Some(process) = vm::process_name(&text) else {
+            return false;
+        };
+        let b = ui.global::<Bridge<'_>>();
+        edit(&ui, |s| {
+            let i = vm::add_app_rule(&mut s.app_rules, &process);
+            b.set_app_rule_index(i as i32);
+        });
+        true
+    });
+    // Each change names its rule by the app, not by its place: the list may have changed.
+    let weak = ui.as_weak();
+    bridge.on_remove_app_rule(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        if let Some(app) = picked_app(&ui.global::<Bridge<'_>>()) {
+            edit(&ui, |s| s.app_rules.retain(|r| r.process != app));
+        }
+    });
+    let weak = ui.as_weak();
+    bridge.on_pick_app_rule(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        STATE.with(|s| {
+            vm::write_app_rules(&ui.global::<Bridge<'_>>(), &s.borrow().settings.app_rules)
+        });
+    });
+    let weak = ui.as_weak();
+    bridge.on_set_app_disabled(move |off| {
+        let Some(ui) = weak.upgrade() else { return };
+        if let Some(app) = picked_app(&ui.global::<Bridge<'_>>()) {
+            edit(&ui, |s| {
+                for r in s.app_rules.iter_mut().filter(|r| r.process == app) {
+                    r.disable_all = off;
+                }
+            });
+        }
+    });
+    let weak = ui.as_weak();
+    bridge.on_set_app_binding(move |key, index| {
+        let Some(ui) = weak.upgrade() else { return };
+        let pick = vm::AppPick::from_index(index);
+        if pick == vm::AppPick::Custom {
+            return open_editor(&ui, true, &key);
+        }
+        if let Some(app) = picked_app(&ui.global::<Bridge<'_>>()) {
+            edit(&ui, |s| {
+                for r in s.app_rules.iter_mut().filter(|r| r.process == app) {
+                    match &pick {
+                        vm::AppPick::Own(a) => {
+                            r.bindings.insert(key.to_string(), a.clone());
+                        }
+                        _ => {
+                            r.bindings.remove(key.as_str());
+                        }
+                    }
+                }
+            });
+        }
+    });
 }
 
 /// Whether an agent `Error` closes this window. The agent sends `SETTINGS_OPEN_ERROR` when it
@@ -325,6 +566,9 @@ fn on_incoming(ui: &AppWindow, st: &mut State, incoming: Incoming) {
             st.loaded_on = ipc_client::NO_LINK;
             b.set_connected(false);
             b.set_loaded(false);
+            // Nobody takes the answer; the window with its "Start" button shows instead. The next
+            // agent asks again.
+            b.set_setup_pending(false);
             // The sheet's mode belonged to that connection. A new agent does not know of it and
             // would really perform what the user tries out.
             b.set_sandbox_open(false);
@@ -364,6 +608,11 @@ fn on_incoming(ui: &AppWindow, st: &mut State, incoming: Incoming) {
                 set_devices(&b, st, devices);
                 refresh_devices(&b, st);
             }
+            AgentToUi::Capabilities { capabilities } => {
+                st.record_device = capabilities.record_device;
+                b.set_cap_haptics(capabilities.haptics);
+                b.set_cap_click_force(capabilities.click_force);
+            }
             AgentToUi::Frame { frame } => {
                 let size = st
                     .devices
@@ -386,8 +635,13 @@ fn on_incoming(ui: &AppWindow, st: &mut State, incoming: Incoming) {
                 st.gesture_log.insert(
                     0,
                     LogRow {
-                        gesture: entry.gesture.into(),
-                        action: entry.action.unwrap_or_default().into(),
+                        gesture: vm::gesture_text(&entry.gesture).into(),
+                        action: entry
+                            .action
+                            .as_ref()
+                            .map(vm::action_text)
+                            .unwrap_or_default()
+                            .into(),
                         skipped: entry.skipped_in_sandbox,
                     },
                 );
@@ -436,12 +690,36 @@ fn on_incoming(ui: &AppWindow, st: &mut State, incoming: Incoming) {
     }
 }
 
+/// Shows this window in `lang` from now on.
+fn use_language(lang: Lang) {
+    mp_i18n::set_language(lang);
+    fonts::use_fonts_for(lang);
+    // The markup's own text is English.
+    let tag = if lang == Lang::English {
+        ""
+    } else {
+        lang.tag()
+    };
+    if let Err(e) = slint::select_bundled_translation(tag) {
+        log::error!("the window has no text in {lang:?}: {e}");
+    }
+}
+
 fn refresh(b: &Bridge<'_>, st: &State) {
+    let lang = Lang::resolve(&st.settings.general.language, &mp_platform::ui_language());
+    if lang != mp_i18n::language() {
+        use_language(lang);
+        vm::install_options(b);
+        if let Some(status) = &st.status {
+            write_status(b, status, st.settings.general.enabled);
+        }
+    }
     vm::write(b, &st.settings);
     if b.get_held() {
         // Stand-in settings say "on", but the agent is off until the file is sorted out.
         b.set_enabled(false);
     }
+    vm::write_app_rules(b, &st.settings.app_rules);
     refresh_devices(b, st);
     b.set_banner(banner_text(&st.warnings).into());
     b.set_warnings_serial(b.get_warnings_serial().wrapping_add(1));
@@ -467,7 +745,7 @@ fn record_request(
 ) -> Result<UiToAgent, &'static str> {
     if on && !can_pick && picked != devices.first().map(|d| d.id) {
         return Err(
-            "The MacPadify that runs is older and records only the first touchpad. Restart MacPadify",
+            t("The MacPadify that runs is older and records only the first touchpad. Restart MacPadify"),
         );
     }
     Ok(UiToAgent::Record {
@@ -487,19 +765,20 @@ fn recording_text(
 ) -> String {
     let mut problems = Vec::new();
     if disconnected {
-        problems.push("the touchpad was disconnected".to_owned());
+        problems.push(t("the touchpad was disconnected").to_owned());
     }
     if let Some(n @ 1..) = dropped {
-        problems.push(format!("{n} reports were lost"));
+        problems.push(tf("{} reports were lost", &[&n.to_string()]));
     }
-    match (reports, problems.join(" and ")) {
-        (Some(0), why) if why.is_empty() => {
-            format!("The recording is empty: no touchpad input arrived ({path})")
-        }
-        (Some(0), why) => format!("The recording is empty: {why} ({path})"),
-        (_, why) if !why.is_empty() => format!("Incomplete recording: {why}. {path}"),
-        (Some(n), _) => format!("Recording saved: {path} ({n} reports)"),
-        (None, _) => format!("Recording saved: {path} (number of reports unknown)"),
+    match (reports, problems.join(t(" and "))) {
+        (Some(0), why) if why.is_empty() => tf(
+            "The recording is empty: no touchpad input arrived ({})",
+            &[path],
+        ),
+        (Some(0), why) => tf("The recording is empty: {} ({})", &[&why, path]),
+        (_, why) if !why.is_empty() => tf("Incomplete recording: {}. {}", &[&why, path]),
+        (Some(n), _) => tf("Recording saved: {} ({} reports)", &[path, &n.to_string()]),
+        (None, _) => tf("Recording saved: {} (number of reports unknown)", &[path]),
     }
 }
 
@@ -507,8 +786,7 @@ fn recording_text(
 fn read_window(b: &Bridge<'_>, st: &State) -> Settings {
     let mut settings = vm::read(b, &st.settings);
     if let Some(key) = picked_device(b, st).map(|d| &d.key) {
-        let base = settings.devices.get(key).cloned();
-        match vm::read_device(b).overrides(base.as_ref()) {
+        match vm::read_device(b).overrides() {
             Some(o) => {
                 settings.devices.insert(key.clone(), o);
             }
@@ -567,14 +845,20 @@ fn refresh_devices(b: &Bridge<'_>, st: &State) {
         })
         .collect();
     b.set_devices(ModelRc::new(VecModel::from(names)));
-    let overrides = picked_device(b, st).and_then(|d| st.settings.devices.get(&d.key));
-    vm::write_device(b, &vm::DeviceView::of(overrides, &st.settings.dragging));
+    let picked = picked_device(b, st);
+    b.set_no_pressure(picked.is_some_and(|d| !d.reports_pressure));
+    let overrides = picked.and_then(|d| st.settings.devices.get(&d.key));
+    vm::write_device(b, &vm::DeviceView::of(overrides, &st.settings));
 }
 
 fn apply_status(b: &Bridge<'_>, st: &mut State, s: &mp_ipc::AgentStatus) {
     b.set_held(s.settings_held);
     // Stand-in settings are shown but cannot be edited.
-    b.set_loaded(st.gate.loaded() && !s.settings_held);
+    b.set_loaded(st.gate.loaded() && !s.settings_held && !s.setup_pending);
+    b.set_setup_pending(s.setup_pending);
+    if st.closing && !s.setup_pending {
+        let _ = slint::quit_event_loop();
+    }
     b.set_paused(s.paused);
     b.set_touchpad_present(s.touchpad_present);
     b.set_elevated(s.elevated);
@@ -585,31 +869,37 @@ fn apply_status(b: &Bridge<'_>, st: &mut State, s: &mp_ipc::AgentStatus) {
         _ => (c.id, Instant::now()),
     });
     b.set_startup_conflict(conflict.map_or("", |c| &c.entry).into());
+    b.set_recording(s.recording);
+    b.set_recording_device(s.recording_device.clone().unwrap_or_default().into());
+    write_status(b, s, st.settings.general.enabled);
+    st.status = Some(s.clone());
+}
+
+/// The parts of the status that are text of this window.
+fn write_status(b: &Bridge<'_>, s: &mp_ipc::AgentStatus, enabled: bool) {
     b.set_startup_conflict_action(
-        match conflict.and_then(|c| c.action) {
-            Some(StartupAction::Replace) => "Replace it",
-            Some(StartupAction::Remove) => "Remove it",
+        match s.startup_conflict.as_ref().and_then(|c| c.action) {
+            Some(StartupAction::Replace) => t("Replace it"),
+            Some(StartupAction::Remove) => t("Remove it"),
             None => "",
         }
         .into(),
     );
-    b.set_recording(s.recording);
-    b.set_recording_device(s.recording_device.clone().unwrap_or_default().into());
-    b.set_status_text(status_text(s, st.settings.general.enabled).into());
+    b.set_status_text(status_text(s, enabled).into());
 }
 
 /// The status line. `enabled` is the master switch: with it off, "Paused" would suggest that
 /// something could resume.
 fn status_text(s: &mp_ipc::AgentStatus, enabled: bool) -> String {
     match s {
-        s if s.settings_held => "Off: the settings file could not be used".into(),
+        s if s.settings_held => t("Off: the settings file could not be used").into(),
         s if s.touchpad_unavailable => {
-            "A touchpad is connected but cannot be read yet. Trying again".into()
+            t("A touchpad is connected but cannot be read yet. Trying again").into()
         }
-        s if !s.touchpad_present => "No precision touchpad found".into(),
-        _ if !enabled => "Off".into(),
-        s if s.paused => "Paused".into(),
-        s => format!("Active · v{}", s.version),
+        s if !s.touchpad_present => t("No precision touchpad found").into(),
+        _ if !enabled => t("Off").into(),
+        s if s.paused => t("Paused").into(),
+        s => tf("Active · v{}", &[&s.version]),
     }
 }
 
@@ -634,6 +924,7 @@ fn start_agent() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mp_config::Preset;
 
     /// Runs `try_send_edit` against a fake channel. Returns whether it sent, and what it sent.
     fn attempt(
@@ -768,6 +1059,31 @@ mod tests {
     }
 
     #[test]
+    fn the_editor_stores_into_the_app_it_was_opened_for() {
+        let custom = mp_config::Action::Keys {
+            chord: mp_config::KeyChord::new("Ctrl+K"),
+        };
+        let target = |app: Option<&str>| EditTarget {
+            key: "tap_four".into(),
+            app: app.map(Into::into),
+        };
+        let mut s = Settings::default();
+        vm::add_app_rule(&mut s.app_rules, "a.exe");
+        vm::add_app_rule(&mut s.app_rules, "b.exe");
+        let everywhere = s.bindings.tap_four.clone();
+        assert_eq!(target(Some("b.exe")).action(&s), everywhere);
+        target(Some("b.exe")).store(&mut s, custom.clone());
+        assert_eq!(target(Some("b.exe")).action(&s), custom);
+        assert!(s.app_rules[0].bindings.is_empty());
+        assert_eq!(s.bindings.tap_four, everywhere);
+        target(None).store(&mut s, custom.clone());
+        assert_eq!(s.bindings.tap_four, custom);
+        let before = s.clone();
+        target(Some("gone.exe")).store(&mut s, custom);
+        assert_eq!(s, before);
+    }
+
+    #[test]
     fn activate_shows_the_window_and_then_answers_with_the_token() {
         let events = RefCell::new(Vec::new());
         handle_activate(
@@ -896,6 +1212,32 @@ mod tests {
         assert_eq!(status_text(&s, false), "Off");
         s.settings_held = true;
         assert!(status_text(&s, true).starts_with("Off:"));
+    }
+
+    #[test]
+    fn closing_answers_only_an_open_question_and_only_once() {
+        let mut st = State::default();
+        assert!(!closing_decides(&st), "no agent yet");
+        st.connection = 1;
+        st.status = Some(mp_ipc::AgentStatus::default());
+        assert!(!closing_decides(&st), "nothing is asked");
+        st.status.as_mut().unwrap().setup_pending = true;
+        assert!(closing_decides(&st));
+        st.closing = true;
+        assert!(!closing_decides(&st), "a second click just closes");
+        st.closing = false;
+        st.connection = ipc_client::NO_LINK;
+        assert!(!closing_decides(&st), "nobody to tell");
+    }
+
+    /// The buttons of the first start name their preset by its place in the list.
+    #[test]
+    fn the_first_start_offers_the_drag_and_everything() {
+        let source = include_str!("../ui/panes/setup.slint");
+        for (index, preset) in [(0, Preset::DragOnly), (2, Preset::Full)] {
+            assert_eq!(vm::value_at(vm::PRESET, index, None), Some(preset));
+            assert!(source.contains(&format!("choose-setup({index}, root.mac-feel)")));
+        }
     }
 
     #[test]

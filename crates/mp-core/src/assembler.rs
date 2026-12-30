@@ -462,6 +462,7 @@ impl FrameAssembler {
             phase,
             confidence: rc.confidence,
             size,
+            pressure: rc.pressure.map(|p| f32::from(p.min(1000)) / 1000.0),
         }
     }
 
@@ -576,6 +577,7 @@ mod tests {
             confidence: true,
             width: None,
             height: None,
+            pressure: None,
         }
     }
 
@@ -1422,6 +1424,7 @@ mod tests {
             confidence: true,
             width: Some(i32::MAX),
             height: Some(i32::MIN),
+            pressure: None,
         };
         let out = feed(
             &mut a,
@@ -1469,6 +1472,7 @@ mod tests {
         let sized = RawContact {
             width: Some(500),
             height: Some(325),
+            pressure: None,
             ..rc(0, 0, 1)
         };
         let half = RawContact {
@@ -1938,6 +1942,7 @@ mod tests {
                 confidence: rng.chance(90),
                 width,
                 height,
+                pressure: rng.chance(30).then(|| rng.next_u64() as u16),
             }
         }
 

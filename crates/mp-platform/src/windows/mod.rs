@@ -1,7 +1,9 @@
 //! Windows implementation. The only place with `unsafe` and the `windows` crate.
 //! Each file names its Win32 APIs; spec: docs/WINDOWS_INTEGRATION.md.
 
+pub mod app_windows;
 pub mod autostart;
+pub mod desktop_swipe;
 pub mod dialog;
 pub mod displays;
 pub mod elevation;
@@ -11,11 +13,16 @@ pub mod hook;
 pub mod hotkeys;
 pub mod instance;
 pub mod keys;
+pub mod lookup;
+pub mod lookup_popup;
+pub mod panel;
 pub mod perf;
 pub mod pipe;
 pub mod rawinput;
 pub mod registry;
 pub mod sendinput;
+pub mod shell;
+pub mod shell_settings;
 pub mod system_touchpad;
 pub mod token;
 pub mod tray;

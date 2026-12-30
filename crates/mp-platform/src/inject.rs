@@ -17,7 +17,7 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
-use mp_core::{Button, KeyStroke, OutputCommand, VirtualKey};
+use mp_core::{Button, DesktopSwipe, KeyStroke, OutputCommand, VirtualKey};
 
 use crate::{OutputSink, Result};
 
@@ -86,7 +86,18 @@ pub trait RawInject: Send {
     fn buttons_swapped(&self) -> bool;
     /// Opens a program, document or link.
     fn launch(&mut self, path: &str, args: &[String]) -> Result<()>;
+    /// Opens the definition of the word under the pointer. Must not wait for other programs.
+    fn look_up(&mut self) -> Result<()>;
+    /// Shows the windows of the app in front, or closes them. Must not wait for other programs.
+    fn app_windows(&mut self) -> Result<()>;
+    /// Does one step of a swipe to another desktop. Must not wait for other programs.
+    fn desktop_swipe(&mut self, step: DesktopSwipe) -> Result<()>;
+    /// Closes Task View if it is open or opening. Must not wait for other programs.
+    fn close_task_view(&mut self) -> Result<()>;
 }
+
+/// The Ctrl key a zoom holds: the right one, which a hand on the touchpad rarely holds itself.
+const ZOOM_CTRL: u16 = 0xA3;
 
 /// The physical buttons held down, one bit per [`Physical`]. Outside the sink so a panic hook can
 /// release them without a lock or an allocation.
@@ -167,6 +178,8 @@ pub struct Injector<R> {
     pressed_as: [Option<Physical>; 5],
     /// Presses of each logical button that were absorbed and whose release must be too.
     absorbed: [u8; 5],
+    /// A swipe to another desktop has begun and not ended.
+    swiping: bool,
 }
 
 impl<R: RawInject> Injector<R> {
@@ -183,10 +196,11 @@ impl<R: RawInject> Injector<R> {
             retry_key_up: Vec::new(),
             pressed_as: [None; 5],
             absorbed: [0; 5],
+            swiping: false,
         }
     }
 
-    /// Queues the events for one command. `Launch` and `ReleaseAll` are handled by `send`.
+    /// Queues the events for one command. What is not a plain input event is handled by `send`.
     fn queue(&mut self, cmd: &OutputCommand, swapped: &mut Option<bool>) {
         match cmd {
             OutputCommand::Button { button, down } => self.queue_logical(*button, *down, swapped),
@@ -206,12 +220,24 @@ impl<R: RawInject> Injector<R> {
                     self.buf.push(RawEvent::HWheel(*horizontal));
                 }
             }
+            OutputCommand::Zoom { delta } => {
+                if *delta != 0 {
+                    self.queue_key(ZOOM_CTRL, true);
+                    self.buf.push(RawEvent::Wheel(*delta));
+                    self.queue_key(ZOOM_CTRL, false);
+                }
+            }
             OutputCommand::Keys(strokes) => {
                 for s in strokes {
                     self.queue_key(s.vk.0, s.down);
                 }
             }
-            OutputCommand::Launch(_) | OutputCommand::ReleaseAll => {}
+            OutputCommand::Launch(_)
+            | OutputCommand::LookUp
+            | OutputCommand::AppWindows
+            | OutputCommand::DesktopSwipe(_)
+            | OutputCommand::CloseTaskView
+            | OutputCommand::ReleaseAll => {}
         }
     }
 
@@ -367,6 +393,17 @@ impl<R: RawInject> OutputSink for Injector<R> {
                             .and_then(|()| self.raw.launch(&l.path, &l.args)),
                     );
                 }
+                OutputCommand::LookUp => note(self.flush().and_then(|()| self.raw.look_up())),
+                OutputCommand::AppWindows => {
+                    note(self.flush().and_then(|()| self.raw.app_windows()));
+                }
+                OutputCommand::DesktopSwipe(step) => {
+                    self.swiping = !matches!(step, DesktopSwipe::End { .. });
+                    note(self.flush().and_then(|()| self.raw.desktop_swipe(*step)));
+                }
+                OutputCommand::CloseTaskView => {
+                    note(self.flush().and_then(|()| self.raw.close_task_view()));
+                }
                 OutputCommand::ReleaseAll => {
                     // Attempted whatever happened to the events before it.
                     note(self.flush());
@@ -381,7 +418,12 @@ impl<R: RawInject> OutputSink for Injector<R> {
 
     fn release_all(&mut self) -> Result<()> {
         self.queue_release_all();
-        self.flush()
+        let released = self.flush();
+        if std::mem::take(&mut self.swiping) {
+            let stay = DesktopSwipe::End { commit: false };
+            return released.and(self.raw.desktop_swipe(stay));
+        }
+        released
     }
 }
 
@@ -399,6 +441,7 @@ mod tests {
         events: Vec<RawEvent>,
         fail: u32,
         swapped: bool,
+        swipes: Vec<DesktopSwipe>,
     }
 
     impl Fake {
@@ -429,6 +472,20 @@ mod tests {
         fn buttons_swapped(&self) -> bool {
             self.0.lock().unwrap().swapped
         }
+        fn desktop_swipe(&mut self, step: DesktopSwipe) -> Result<()> {
+            self.0.lock().unwrap().swipes.push(step);
+            Ok(())
+        }
+        fn close_task_view(&mut self) -> Result<()> {
+            Ok(())
+        }
+        fn look_up(&mut self) -> Result<()> {
+            Ok(())
+        }
+        fn app_windows(&mut self) -> Result<()> {
+            Ok(())
+        }
+
         fn launch(&mut self, _: &str, _: &[String]) -> Result<()> {
             Ok(())
         }
@@ -496,6 +553,28 @@ mod tests {
                 RawEvent::HWheel(30)
             ]
         );
+    }
+
+    /// Ctrl never stays down: not when a zoom fails, and not in the next batch.
+    #[test]
+    fn a_zoom_is_the_wheel_with_ctrl_held() {
+        let (mut s, fake, _) = sink();
+        let ctrl = |down| {
+            RawEvent::Key(KeyStroke {
+                vk: VirtualKey(ZOOM_CTRL),
+                down,
+            })
+        };
+        s.send(&[
+            OutputCommand::Zoom { delta: 0 },
+            OutputCommand::Zoom { delta: 12 },
+        ])
+        .unwrap();
+        assert_eq!(fake.take(), [ctrl(true), RawEvent::Wheel(12), ctrl(false)]);
+        fake.fail(1);
+        assert!(s.send(&[OutputCommand::Zoom { delta: -5 }]).is_err());
+        s.send(&[]).unwrap();
+        assert_eq!(fake.take(), [ctrl(false)]);
     }
 
     #[test]
@@ -618,6 +697,19 @@ mod tests {
             fn buttons_swapped(&self) -> bool {
                 false
             }
+            fn desktop_swipe(&mut self, _: DesktopSwipe) -> Result<()> {
+                Ok(())
+            }
+            fn close_task_view(&mut self) -> Result<()> {
+                Ok(())
+            }
+            fn look_up(&mut self) -> Result<()> {
+                Ok(())
+            }
+            fn app_windows(&mut self) -> Result<()> {
+                Ok(())
+            }
+
             fn launch(&mut self, _: &str, _: &[String]) -> Result<()> {
                 Ok(())
             }
@@ -627,6 +719,32 @@ mod tests {
         let mut s = Injector::new(Racing(fake.clone(), held), held);
         s.send(&[button(Button::Primary, true)]).unwrap();
         assert_eq!(fake.take().last(), Some(&up(Physical::Left)));
+    }
+
+    /// A pause in the middle of a swipe: the desktop stays, and only one swipe is ended.
+    #[test]
+    fn release_all_ends_a_swipe_that_has_not_ended() {
+        let (mut s, fake, _) = sink();
+        let begin = DesktopSwipe::Begin {
+            next: true,
+            mm: 5.0,
+            commit_mm: 12.0,
+        };
+        let stay = DesktopSwipe::End { commit: false };
+        let go = DesktopSwipe::End { commit: true };
+        s.send(&[
+            OutputCommand::DesktopSwipe(begin),
+            OutputCommand::ReleaseAll,
+        ])
+        .unwrap();
+        s.send(&[
+            OutputCommand::DesktopSwipe(begin),
+            OutputCommand::DesktopSwipe(go),
+            OutputCommand::ReleaseAll,
+        ])
+        .unwrap();
+        s.release_all().unwrap();
+        assert_eq!(fake.0.lock().unwrap().swipes, [begin, stay, begin, go]);
     }
 
     /// MP-14: clicks of the dragged button from a second touchpad change nothing.

@@ -53,6 +53,7 @@
 use arrayvec::ArrayVec;
 use mp_core::{Micros, Vec2, MAX_CONTACTS};
 
+use super::thumb_pinch::hand_opposes;
 use super::{Proposal, Recognizer, RecognizerId};
 use crate::config::EngineConfig;
 use crate::event::{EventBuf, GestureEvent, GestureKind, Phase};
@@ -432,7 +433,9 @@ impl ThreeFingerDragRecognizer {
                 && least_finger_motion(s, joint, len) >= promote_threshold_mm(cfg)
                 && thumb_follow(s, joint, len) < 0.5 * len
         };
-        if travel >= cfg.drag_start_mm && hand_moved && !side_grip(s, cfg) {
+        // A closing or opening hand is the thumb pinch, once the thumb has shown it.
+        let pinching = cfg.thumb_pinch && hand_opposes(s);
+        if travel >= cfg.drag_start_mm && hand_moved && !pinching && !side_grip(s, cfg) {
             self.state = DragState::Dragging;
             self.origin = DragOrigin::at_begin(s);
             return Proposal::Begin(EventBuf::one(Self::event(s.t, Phase::Begin, Vec2::ZERO)));
@@ -677,6 +680,7 @@ mod tests {
             class: ContactClass::Finger,
             settled,
             lifted: false,
+            pressure: None,
         }
     }
 
@@ -1053,6 +1057,7 @@ mod tests {
         let mut contacts = three_at(offset, step);
         contacts.push(TrackedContact {
             class: ContactClass::Thumb,
+            start_pos: thumb_pos,
             ..finger_at(9, thumb_pos, Vec2::ZERO, thumb_settled)
         });
         TouchState {
@@ -2139,6 +2144,7 @@ mod tests {
                     phase,
                     confidence: true,
                     size: None,
+                    pressure: None,
                 })
                 .collect(),
             button: false,

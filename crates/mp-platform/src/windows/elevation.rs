@@ -6,7 +6,10 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 
 use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{ERROR_CANCELLED, HANDLE, WAIT_OBJECT_0};
-use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject, INFINITE};
+use windows::Win32::System::Threading::{
+    GetExitCodeProcess, OpenProcess, WaitForSingleObject, INFINITE,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+};
 use windows::Win32::UI::Shell::{
     ShellExecuteExW, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
 };
@@ -71,6 +74,16 @@ fn exit_code(process: &OwnedHandle) -> Result<u32> {
     Ok(code)
 }
 
+/// See `crate::wait_for_process`.
+pub fn wait_for_process(pid: u32) -> Result<u32> {
+    let access = PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION;
+    // SAFETY: plain call; the handle is owned below.
+    let handle =
+        unsafe { OpenProcess(access, false, pid) }.map_err(|e| os_error("OpenProcess", &e))?;
+    // SAFETY: a handle this process just opened and nobody else closes.
+    exit_code(&unsafe { OwnedHandle::from_raw_handle(handle.0) })
+}
+
 impl Elevation for WindowsElevation {
     fn is_elevated(&self) -> bool {
         is_elevated()
@@ -121,6 +134,16 @@ impl Elevation for WindowsElevation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_exit_code_of_another_process_is_waited_for() {
+        let mut child = std::process::Command::new("cmd")
+            .args(["/c", "ping -n 2 127.0.0.1 >nul & exit 7"])
+            .spawn()
+            .unwrap();
+        assert_eq!(wait_for_process(child.id()).unwrap(), 7);
+        child.wait().unwrap();
+    }
 
     #[test]
     fn the_exit_code_of_a_process_is_read_after_it_ended() {

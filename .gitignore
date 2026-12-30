@@ -2,3 +2,9 @@
 .DS_Store
 # Local agent worktrees (git worktree checkouts, not project files).
 .claude/worktrees/
+
+# Built by the gesture check (e2e/).
+/e2e/*.exe
+/e2e/*.obj
+/e2e/app/
+/e2e/pictures/

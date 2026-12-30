@@ -53,28 +53,22 @@ Status: implemented, awaiting the manual checks below. The logon task is created
   elevated Task Manager when "Work with administrator apps" is on.
 
 ## P5 — Advanced engines
-Status: `Scroll`, `Pinch`, `Rotate`, `ThumbPinch`, `Pointer` and `Click` exist as inert
-`stub_recognizer!`s that propose nothing; the tracker already classifies pinch thumbs.
-- `Scroll` (macpadify engine + momentum), `Pinch`, `Rotate`, `ThumbPinch`, `Pointer`,
-  bottom-left secondary click (the `hook.rs` suppressor already swallows touchpad motion and
-  wheel), the app rules editor, per-device tracking speed (per-device name, on/off,
-  three-finger drag on/off and drag speed/acceleration are done).
-- Exit item: when `Click`, `Rotate` or `ThumbPinch` work, set `ENGINE_CLICK_READY`,
-  `ENGINE_ROTATE_READY` or `ENGINE_THUMB_PINCH_READY` (`mp-config::system_plan`). Until then
-  the settings window marks their rows "later version" (SETTINGS_SPEC §9), and
-  `secondary_click = bottom_left` keeps Windows' two-finger tap right-click on.
-- Exit item: when `Pointer` / `Scroll` work, set `ENGINE_POINTER_READY` / `ENGINE_SCROLL_READY`
-  (`mp-config::system_plan`); until then choosing the MacPadify engines changes nothing and
-  the settings window shows them as unavailable.
-- Exit item: when `Pinch` and the mapper emit zoom, set `ENGINE_PINCH_READY` to `true`
-  (`mp-config::system_plan`). Then re-check the zoom gate, the `warn-zoom-macpadify-pinch`
-  advisory and its text (`en-US.ftl`, `vm.rs`), SETTINGS_SPEC §3 and §9 rule 4, and the two
-  shipped-state tests (`shipped_plan_keeps_windows_pinch_zoom_under_macpadify`,
-  `shipped_build_stays_silent_about_pinch`), which fail on purpose at that flip.
+Status: implemented and covered by unit, pipeline and fuzz tests; not run on a touchpad yet.
+- `Scroll` (macpadify engine + momentum), `Pinch`, `Rotate`, `ThumbPinch`, `Pointer`, `Click` (corner,
+  three fingers, force click), drag lock, strict palm rejection, Look up, smart zoom without a stray
+  menu, the action editor, the app rules editor, the Try-it playground, per-device tracking speed.
+- Every option in the settings window has an effect. The numbers of the new recognizers and curves
+  are judgements from the references, named constants to calibrate later.
 
 ## P6 — Polish
-- Gesture previews, i18n (5 languages), exe icon + version info, code signing, Windows CI
-  (x64 + ARM64 release builds: the manual `Pre-release` workflow builds both, size budget gate, clean-VM run, 24 h soak test; TESTING.md §6).
+Status: implemented. Open: a certificate for signing, and the checks that need a touchpad or days of time.
+- Gesture previews (still when Windows' animations are off), illustrated dragging styles, five languages,
+  exe icon and version info.
+- A switch per group of features, down to the three-finger drag alone (SETTINGS_SPEC.md §1.1), presets for them,
+  and a first start that asks before it changes anything (§1.2).
+- Windows CI: size budget, imports, icon, version and manifest are checked, and the release executable runs
+  (`.github/scripts/smoke.ps1`, TESTING.md §6). The manual `Soak test` workflow does it for up to 5 hours.
+- Code signing: the release workflows sign when the repository has a certificate (WINDOWS_INTEGRATION.md §8).
 - Distribution is the portable `macpadify.exe` (zip with an optional `MacPadifyData` folder).
   An installed edition (uiAccess, Program Files) is optional (open question 6).
 
@@ -82,10 +76,10 @@ Status: `Scroll`, `Pinch`, `Rotate`, `ThumbPinch`, `Pointer` and `Click` exist a
 
 | # | Question | Needed by | Current default |
 |---|---|---|---|
-| 1 | What does "Look up" do on Windows? No system dictionary lookup exists. Options: select word (double-click) + Win+S search; Copilot; user-chosen shortcut only. | P1 | `SystemAction::LookUp.chord()` is `None` → no-op; users can rebind |
+| 1 | What does "Look up" do on Windows? No system dictionary lookup exists. | P1 | Decided: a small window with the meanings from Wiktionary, and a link to a web search (`WINDOWS_INTEGRATION.md` §2). Open: a dictionary in the user's language |
 | 2 | Relative vs absolute `SendInput` moves for drag (relative is affected by Windows pointer speed / "Enhance pointer precision"). | P2 | relative |
-| 3 | Which PrecisionTouchPad registry changes apply live, and exact `*FingerSlideEnabled` semantics. | P4 | write 0 = off, warn "after sign-out" |
-| 4 | Smart zoom requires owning two-finger tap (SETTINGS_SPEC.md §9.7). | P5 | shown as "Preview" |
-| 5 | Slint licence (GPLv3 or royalty-free with attribution) acceptable? Fallback egui. | P3 | Slint |
+| 3 | Which PrecisionTouchPad registry changes apply live, and exact `*FingerSlideEnabled` semantics. | P4 | Measured on Windows 11 25H2: three- and four-finger settings apply once the shell is told (`WINDOWS_INTEGRATION.md` §4). Elsewhere: write 0 = off, broadcast, and say that it may need a sign-out |
+| 4 | Smart zoom requires owning two-finger tap (SETTINGS_SPEC.md §9.7). | P5 | Decided: MacPadify owns it while smart zoom is on |
+| 5 | Slint licence (GPLv3 or royalty-free with attribution) acceptable? Fallback egui. | P3 | Slint, royalty-free; attributed under General, About, and in the README |
 | 6 | Ship an installed edition at all (MSIX for Store/auto-update, or MSI for uiAccess in Program Files) next to the portable exe? | P6 | portable exe only |
 | 7 | Auto-update for the portable exe: none, "new version" notice from a release feed, or self-replace? | P6 | none |

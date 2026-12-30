@@ -2,85 +2,88 @@
 import { Bridge } from "../bridge.slint";
 import { ScrollView, VerticalBox } from "std-widgets.slint";
 import { Row, Disclosure } from "../components/row.slint";
-import { Toggle, Choice, TickSlider, Number } from "common.slint";
+import { Feature, Toggle, Choice, TickSlider, Number } from "common.slint";
 
 export component ScrollZoomPane inherits ScrollView {
     VerticalBox {
         alignment: start;
-        Row {
-            title: "Natural scrolling";
-            subtitle: "Content tracks finger movement";
-            key: "scroll_zoom.natural_scrolling";
-            preview: "scroll-v";
-            Toggle { accessible-label: "Natural scrolling"; checked <=> Bridge.natural-scrolling; }
-        }
-        Row {
-            title: "Zoom in or out";
-            subtitle: "Pinch with two fingers";
-            key: "scroll_zoom.zoom_in_out";
-            preview: "pinch";
-            Toggle { accessible-label: "Zoom in or out"; checked <=> Bridge.zoom-in-out; }
-        }
-        Row {
-            title: "Smart zoom";
-            subtitle: "Double-tap with two fingers (preview)";
-            key: "scroll_zoom.smart_zoom";
-            preview: "smart-zoom";
-            Toggle { accessible-label: "Smart zoom"; checked <=> Bridge.smart-zoom; }
-        }
-        Row {
-            title: "Rotate";
-            subtitle: Bridge.rotate-ready
-                ? "Rotate with two fingers"
-                : "Comes in a later version: MacPadify does not recognize this gesture yet";
-            key: "scroll_zoom.rotate";
-            preview: "rotate";
-            Toggle {
-                accessible-label: "Rotate";
-                enabled: Bridge.loaded && Bridge.rotate-ready;
-                checked <=> Bridge.rotate;
-            }
-        }
-        Disclosure {
+        Feature { title: @tr("Scroll & Zoom"); key: "scroll_zoom.enabled"; on <=> Bridge.use-scroll-zoom; }
+        if Bridge.use-scroll-zoom: VerticalBox {
+            padding: 0px;
             Row {
-                title: "Scroll engine";
-                subtitle: Bridge.scroll-engine-ready
-                    ? "MacPadify adds macOS-style momentum"
-                    : "MacPadify's own scroll engine comes in a later version; Windows scrolls";
+                title: @tr("Natural scrolling");
+                subtitle: @tr("Content tracks finger movement");
+                key: "scroll_zoom.natural_scrolling";
+                preview: "scroll-v";
+                Toggle { accessible-label: @tr("Natural scrolling"); checked <=> Bridge.natural-scrolling; }
+            }
+            Row {
+                title: @tr("Scrolling feel");
+                subtitle: @tr("Mac-style keeps gliding after you lift your fingers");
                 key: "scroll_zoom.scroll_engine";
-                Choice {
-                    accessible-label: "Scroll engine";
-                    enabled: Bridge.loaded && Bridge.scroll-engine-ready;
-                    model: Bridge.engine-options;
-                    current-index <=> Bridge.scroll-engine;
+                preview: "scroll-v";
+                Choice { accessible-label: @tr("Scrolling feel"); model: Bridge.engine-options; current-index <=> Bridge.scroll-engine; }
+            }
+            if Bridge.scroll-engine == 1: Row {
+                title: @tr("Scrolling speed");
+                key: "scroll_zoom.scroll_speed";
+                TickSlider { label: @tr("Scrolling speed"); low: @tr("Slow"); high: @tr("Fast"); value <=> Bridge.scroll-speed; }
+            }
+            if Bridge.scroll-engine == 1: Row {
+                title: @tr("Momentum");
+                key: "scroll_zoom.momentum";
+                Choice { accessible-label: @tr("Momentum"); model: Bridge.momentum-options; current-index <=> Bridge.momentum; }
+            }
+            Row {
+                title: @tr("Zoom in or out");
+                subtitle: @tr("Pinch with two fingers");
+                key: "scroll_zoom.zoom_in_out";
+                preview: "pinch";
+                Toggle { accessible-label: @tr("Zoom in or out"); checked <=> Bridge.zoom-in-out; }
+            }
+            if Bridge.zoom-in-out: Row {
+                title: @tr("Pinch feel");
+                subtitle: @tr("MacPadify zooms in steps, and you can set how soon it starts");
+                key: "scroll_zoom.pinch_engine";
+                preview: "pinch";
+                Choice { accessible-label: @tr("Pinch feel"); model: Bridge.pinch-engine-options; current-index <=> Bridge.pinch-engine; }
+            }
+            Row {
+                title: @tr("Smart zoom");
+                subtitle: Bridge.use-point-click
+                    ? @tr("Double-tap with two fingers")
+                    : @tr("Needs Point & Click, which is off");
+                key: "scroll_zoom.smart_zoom";
+                preview: "smart-zoom";
+                Toggle { accessible-label: @tr("Smart zoom"); checked <=> Bridge.smart-zoom; }
+            }
+            Row {
+                title: @tr("Rotate");
+                subtitle: @tr("Rotate with two fingers");
+                key: "scroll_zoom.rotate";
+                preview: "rotate";
+                Toggle {
+                    accessible-label: @tr("Rotate");
+                    checked <=> Bridge.rotate;
                 }
             }
-            if Bridge.scroll-engine-ready && Bridge.scroll-engine == 1: Row {
-                title: "Scrolling speed";
-                key: "scroll_zoom.scroll_speed";
-                TickSlider { label: "Scrolling speed"; low: "Slow"; high: "Fast"; value <=> Bridge.scroll-speed; }
-            }
-            if Bridge.scroll-engine-ready && Bridge.scroll-engine == 1: Row {
-                title: "Momentum";
-                key: "scroll_zoom.momentum";
-                Choice { accessible-label: "Momentum"; model: Bridge.momentum-options; current-index <=> Bridge.momentum; }
-            }
-            Row {
-                title: "Pinch threshold";
-                subtitle: Bridge.pinch-ready ? "" : "Comes in a later version: Windows recognizes the pinch for now";
-                key: "advanced.pinch_min_scale";
-                TickSlider { ready: Bridge.pinch-ready; label: "Pinch threshold"; low: "Sensitive"; high: "Firm"; minimum: 0.02; maximum: 1; value <=> Bridge.pinch-min-scale; }
-            }
-            Row {
-                title: "Rotate threshold (°)";
-                subtitle: Bridge.rotate-ready ? "" : "Comes in a later version: MacPadify does not recognize this gesture yet";
-                key: "advanced.rotate_min_deg";
-                TickSlider { ready: Bridge.rotate-ready; label: "Rotate threshold (°)"; low: "5°"; high: "90°"; minimum: 5; maximum: 90; value <=> Bridge.rotate-min-deg; }
-            }
-            Row {
-                title: "Double-tap window (ms)";
-                key: "advanced.double_tap_window_ms";
-                Number { accessible-label: "Double-tap window (ms)"; minimum: 100; maximum: 800; value <=> Bridge.double-tap-window-ms; }
+            Disclosure {
+                Row {
+                    title: @tr("Pinch threshold");
+                    subtitle: Bridge.pinch-engine == 1 ? "" : @tr("Only while MacPadify does the pinch zoom");
+                    key: "advanced.pinch_min_scale";
+                    TickSlider { ready: Bridge.pinch-engine == 1 && Bridge.zoom-in-out; label: @tr("Pinch threshold"); low: @tr("Sensitive"); high: @tr("Firm"); minimum: 0.02; maximum: 1; value <=> Bridge.pinch-min-scale; }
+                }
+                Row {
+                    title: @tr("Rotate threshold (°)");
+                    key: "advanced.rotate_min_deg";
+                    TickSlider { ready: Bridge.rotate; label: @tr("Rotate threshold (°)"); low: @tr("5°"); high: @tr("90°"); minimum: 5; maximum: 90; value <=> Bridge.rotate-min-deg; }
+                }
+                Row {
+                    title: @tr("Double-tap window (ms)");
+                    key: "advanced.double_tap_window_ms";
+                    Number { accessible-label: @tr("Double-tap window (ms)"); minimum: 100; maximum: 800; value <=> Bridge.double-tap-window-ms; }
+                }
             }
         }
     }

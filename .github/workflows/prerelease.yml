@@ -2,7 +2,8 @@ name: Pre-release
 
 # Manual only: builds macpadify.exe for Windows x64, arm64 and x86 (32-bit) from the selected branch and, when
 # `publish` is on, publishes them as a GitHub pre-release under the given tag (created on the
-# run's commit). Every build is unsigned and labelled for testing; the release notes say how to
+# run's commit). Every build is labelled for testing, and signed only when the repository has a
+# certificate; the release notes say how to
 # put Windows' own touchpad settings back.
 on:
   workflow_dispatch:
@@ -97,6 +98,21 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: .github/scripts/check-imports.ps1 "target/$env:TARGET/release/macpadify.exe"
 
+      - name: Check size, icon, version and manifest
+        shell: pwsh
+        env:
+          TARGET: ${{ matrix.target }}
+        run: .github/scripts/check-exe.ps1 "target/$env:TARGET/release/macpadify.exe"
+
+      # Does nothing until the repository has a certificate (docs/WINDOWS_INTEGRATION.md §8).
+      - name: Sign
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+          TARGET: ${{ matrix.target }}
+        run: .github/scripts/sign.ps1 "target/$env:TARGET/release/macpadify.exe"
+
       - name: Package
         shell: pwsh
         env:
@@ -148,12 +164,20 @@ jobs:
           TAG: ${{ inputs.tag }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
+          SIGNED: ${{ secrets.WINDOWS_CERTIFICATE != '' }}
         run: |
+          if [ "$SIGNED" = true ]; then
+            signing="The exe is code-signed. Windows SmartScreen can still warn while the file is new."
+          else
+            signing="The exe is not code-signed: Windows SmartScreen warns on first start (More info, Run anyway)."
+          fi
           cat > notes.md <<NOTES
           **Test build, not for everyday use.** MacPadify ${TAG} is an early pre-release for people
           willing to try it on a Precision Touchpad and report problems.
 
-          - The exe is not code-signed: Windows SmartScreen warns on first start (More info, Run anyway).
+          - ${signing}
+          - The first start asks whether you want the three-finger drag only or the full set. Nothing
+            in Windows changes before you choose.
           - It changes some of Windows' own touchpad gesture settings while it runs and puts them
             back when you quit. If anything goes wrong, run \`macpadify --restore-windows\` from a
             terminal in the folder of the exe; \`macpadify --uninstall\` also removes autostart.

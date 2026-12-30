@@ -1,0 +1,11 @@
+<!-- The app icon: the tray icon's touchpad (mp-platform/src/windows/tray.rs). macpadify.ico holds it at
+     16, 20, 24, 32, 40, 48, 64 and 256 pixels; macpadify.png is the settings window's icon. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <rect x="2" y="4.5" width="28" height="23" rx="5.5" fill="#2f6fed"/>
+  <g fill="#fff">
+    <circle cx="9.5" cy="13" r="2.5"/>
+    <circle cx="16" cy="13" r="2.5"/>
+    <circle cx="22.5" cy="13" r="2.5"/>
+    <rect x="6" y="20.75" width="20" height="1.75" rx="0.875"/>
+  </g>
+</svg>

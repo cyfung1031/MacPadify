@@ -6,14 +6,13 @@ Touchpad. Thank you: what you report decides what the first real release can pro
 ## What this build does
 
 - **Three-finger drag** (move windows, select text, drag files) is the feature under test.
-- Three- and four-finger swipes and taps, mapped to Windows actions (desktops, Task View).
-- Windows keeps doing the pointer, two-finger scrolling and pinch zoom. MacPadify's own
-  pointer and scroll engines come later; their choices in Settings are shown as unavailable.
-- Not recognized yet, and marked "later version" in Settings: Launchpad and Show Desktop
-  (thumb pinch), rotate, the three-finger click, force click for look up, and the bottom-left
-  right-click corner, drag lock and strict palm rejection. A three-finger tap stays with Windows
-  until you give **Look up** or **Three-finger tap** an action. If you pick the bottom-left corner, Windows' two-finger tap still
-  right-clicks.
+- Four fingers left and right move the desktops, which follow the fingers on Windows 11. Other three- and
+  four-finger swipes and taps start Windows actions, such as Task View.
+- Windows keeps doing the pointer, two-finger scrolling and pinch zoom by default. MacPadify's own
+  engines can be chosen under **Fine tuning**.
+- Also in: smart zoom, Look up (a three-finger tap shows what the word under the pointer means),
+  Launchpad and Show Desktop (thumb pinch), rotate, the three-finger click, force click, the
+  bottom-left right-click corner, drag lock, strict palm rejection, actions of your own and per app.
 - While it runs, MacPadify turns off the Windows gestures that would clash with it (for example
   Windows' own three-finger swipes) and puts them back when you quit.
 
@@ -26,12 +25,13 @@ Touchpad. Thank you: what you report decides what the first real release can pro
 3. Unzip it into a folder of its own, for example `C:\Tools\MacPadify`. For a fully portable
    test, create an empty `MacPadifyData` folder next to `macpadify.exe`; settings and logs then
    stay in that folder instead of `%APPDATA%\MacPadify`.
-4. The exe is not code-signed: Windows SmartScreen warns on the first start. Choose
+4. Unless the release notes say that the exe is code-signed, Windows SmartScreen warns on the first start. Choose
    **More info**, then **Run anyway**.
 
 ## First run
 
-1. Start `macpadify.exe`. A tray icon appears and the settings window opens.
+1. Start `macpadify.exe`. A tray icon appears and the window asks what MacPadify should do. Choose **Three-finger
+   drag only** to begin with little, or **Full Mac-style trackpad**. **General → Features** changes it later.
 2. In **General**, turn **Launch at login** off for the first sessions. Turn it on later to
    test autostart.
 3. To get a detailed log for a report, set **General → Diagnostics → Log level** to **Debug** (or start it
@@ -80,12 +80,68 @@ started and after some use.
 - [ ] Start a drag as fast as you can, many times, left and right: the pointer never jumps.
 - [ ] Drag with your fingers close together: the pointer does not shake.
 - [ ] Scroll with two fingers and let your palm or thumb touch the pad: nothing is dragged.
+- [ ] **General → Features → Three-finger drag only**: three fingers drag, and taps, scrolling and four-finger
+      swipes are as they were before MacPadify.
 - [ ] Bluetooth touchpad, if you have one: a long drag is never dropped.
 
-**Gestures**
-- [ ] Three- and four-finger swipes and taps as configured in Settings.
-- [ ] Pointer movement and two-finger scrolling still work normally (Windows does them).
-- [ ] Pinch zoom in a browser still works.
+- [ ] **Dragging style → Double-tap and drag**, then the same with drag lock: with the lock, lifting the finger
+      does not drop the item; a tap does.
+
+**First start and features**
+- [ ] The first start asks what MacPadify should do. Before you answer, Windows' own gestures all still work.
+- [ ] Close the window without choosing: the three-finger drag works and nothing else has changed.
+- [ ] Switch between the presets under **General → Features**. Each time a group is turned off, Windows does that
+      part again as before; if that takes a sign-out, the row says so.
+
+**Gestures** (with **Full Mac-style trackpad**)
+- [ ] Pointer movement, two-finger scrolling and pinch zoom in a browser work as before (Windows does them).
+- [ ] Tap to click, and a two-finger tap for the context menu. The menu comes a moment later than before,
+      because MacPadify waits for the second tap of smart zoom. Is that delay acceptable?
+- [ ] **Smart zoom**: double-tap with two fingers in a browser. It zooms in at the pointer, the next
+      time back out, and no menu opens. The same in Word.
+- [ ] **Look up**: tap a word with three fingers. A small window beside it says what it means (needs the
+      internet; the meanings are in English). Typing still goes to the app. A click elsewhere or Esc closes it.
+- [ ] **App Exposé**: open three windows of one app and swipe down with four fingers. Only those windows show,
+      side by side. A click, or the arrow keys and Enter, brings one forward; the same swipe or Esc closes them.
+      It has the keyboard at once: the arrow keys work without a click first.
+- [ ] **Desktops**: with two or more desktops, swipe left and right with four fingers.
+  - The next desktop comes in with your fingers, in the same direction as on a Mac.
+  - Stop half-way, go back and lift: you stay where you were.
+  - A short, quick flick is enough. Several in a row each count once.
+  - Break a swipe off by putting a fifth finger down: you stay where you were.
+  - Does it move as far as your fingers do? Say if it runs ahead or lags.
+  - With a second monitor, if you have one, and with a full-screen video or game.
+- [ ] Right after the first start, before any sign-out: every four-finger swipe does one thing.
+- [ ] **Mission Control**: swipe up with four fingers. Task View opens in one go. Without lifting, go back down:
+      it closes. Then up, lift, and down: it closes too.
+- [ ] Drag with three fingers and let your thumb touch the pad, before and during the drag: the desktop stays.
+- [ ] End MacPadify in Task Manager with everything switched on: within a few seconds two-finger scrolling and
+      the two-finger right-click work as before MacPadify.
+- [ ] Set the dragging style to **Double-tap and drag** and pick three fingers for these swipes: they work with
+      three fingers as well.
+- [ ] Swipe in from the right edge with two fingers: notifications open. Scrolling near the edge does not do it.
+- [ ] Pinch with the thumb and three fingers: Start opens. Spread them: the desktop shows.
+- [ ] Turn **Rotate** on and give it a shortcut under **Actions**, such as one that turns a picture. Rotate two
+      fingers both ways. It is off, and without an action, until you do.
+- [ ] Secondary click in the bottom right corner, then in the bottom left one.
+- [ ] Nothing happens that you did not mean: rest your palm, type, and scroll fast for a few minutes.
+
+**Mac-style feel** (under **Point & Click** and **Scroll & Zoom**; each is a choice of its own)
+- [ ] **Pointer feel → Mac-style**: slow movement is precise, fast movement crosses the screen, and the pointer
+      never stops or jumps. Say how it compares with a Mac if you have one.
+- [ ] **Scrolling feel → Mac-style**: scrolling follows the fingers, runs on after a flick and stops when you touch
+      the pad. Try a browser, Explorer and Office. A two-finger swipe goes back a page, and pinch zoom works
+      as before, without scrolling along.
+- [ ] **Pinch feel → MacPadify**: say which of the two you like better.
+- [ ] Set all three back to **Windows**: everything is as before.
+
+**Actions, apps and the window**
+- [ ] Give a gesture a shortcut of your own with **Record**, and another one a program to start.
+- [ ] Add a rule for an app under **General**: turn gestures off there, or change one. Other apps keep theirs.
+- [ ] **Try it**: the live touchpad shows your fingers, and the log names each gesture.
+- [ ] Change the language. Tell us about wrong or odd wording: no native speaker has read the translations.
+- [ ] Use Windows' dark theme and 150 % or 200 % scaling: everything is readable and nothing is cut off.
+- [ ] If your touchpad has haptic feedback: click pressure, intensity and force click.
 
 **Safety**
 - [ ] Pause and resume from the tray and the hotkey.
