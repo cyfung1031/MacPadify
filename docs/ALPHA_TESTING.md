@@ -6,7 +6,8 @@ Touchpad. Thank you: what you report decides what the first real release can pro
 ## What this build does
 
 - **Three-finger drag** (move windows, select text, drag files) is the feature under test.
-- Three- and four-finger swipes and taps, mapped to Windows actions (desktops, Task View).
+- Four fingers left and right move the desktops, which follow the fingers on Windows 11. Other three- and
+  four-finger swipes and taps start Windows actions, such as Task View.
 - Windows keeps doing the pointer, two-finger scrolling and pinch zoom by default. MacPadify's own
   engines can be chosen under **Fine tuning**.
 - Also in: smart zoom, Look up (a three-finger tap shows what the word under the pointer means),
@@ -107,6 +108,7 @@ started and after some use.
   - The next desktop comes in with your fingers, in the same direction as on a Mac.
   - Stop half-way, go back and lift: you stay where you were.
   - A short, quick flick is enough. Several in a row each count once.
+  - Break a swipe off by putting a fifth finger down: you stay where you were.
   - Does it move as far as your fingers do? Say if it runs ahead or lags.
   - With a second monitor, if you have one, and with a full-screen video or game.
 - [ ] Right after the first start, before any sign-out: every four-finger swipe does one thing.
