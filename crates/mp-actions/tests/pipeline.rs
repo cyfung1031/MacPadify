@@ -15,8 +15,8 @@ use std::sync::Arc;
 use mp_actions::{ActionMapper, MapContext};
 use mp_config::{Action, DragStyle, FingerChoice, KeyChord, LookUp, PageSwipe, Settings};
 use mp_core::{
-    Button, DeviceId, DeviceInfo, Direction, Frame, KeyStroke, Micros, OutputCommand, RawContact,
-    RawContacts, RawReport, Vec2, VirtualKey, MM_PER_INCH,
+    Button, DesktopSwipe, DeviceId, DeviceInfo, Direction, Frame, KeyStroke, Micros, OutputCommand,
+    RawContact, RawContacts, RawReport, Vec2, VirtualKey, MM_PER_INCH,
 };
 use mp_engine::{DevicePipeline, EngineConfig, GestureEvent, GestureKind, Phase, MAX_DUE_STEPS};
 
@@ -262,8 +262,46 @@ impl Pipeline {
         self.advance_to(self.now);
     }
 
+    /// Every output command. A swipe that moved the desktops counts as the shortcut for it, at its
+    /// end; one that left the desktop as it was, as nothing.
     fn commands(&self) -> Vec<OutputCommand> {
-        self.out.iter().map(|(_, c)| c.clone()).collect()
+        let mut to_next = None;
+        let seen = self.out.iter().filter_map(|(_, c)| match c {
+            OutputCommand::DesktopSwipe(DesktopSwipe::Begin { next, .. }) => {
+                assert_eq!(to_next.replace(*next), None, "the one before has ended");
+                None
+            }
+            OutputCommand::DesktopSwipe(DesktopSwipe::Move { .. }) => {
+                assert!(to_next.is_some());
+                None
+            }
+            OutputCommand::DesktopSwipe(DesktopSwipe::End { commit }) => {
+                let key = if to_next.take().expect("begun") {
+                    VK_RIGHT
+                } else {
+                    VK_LEFT
+                };
+                commit.then(|| chord(&[VK_CTRL, VK_WIN, key]))
+            }
+            c => Some(c.clone()),
+        });
+        let seen = seen.collect();
+        assert_eq!(to_next, None, "every swipe ends");
+        seen
+    }
+
+    /// Every event, a followed swipe as one [`GestureKind::Swipe`] at its end, if it counted.
+    fn gestures(&self) -> Vec<GestureEvent> {
+        let one = |e: &GestureEvent| match (e.kind, e.phase) {
+            (GestureKind::Follow { fingers, dir, .. }, Phase::End) => Some(GestureEvent {
+                t: e.t,
+                phase: Phase::Discrete,
+                kind: GestureKind::Swipe { fingers, dir },
+            }),
+            (GestureKind::Follow { .. }, _) => None,
+            _ => Some(*e),
+        };
+        self.events.iter().filter_map(one).collect()
     }
 
     /// Sum of every `Move` command.
@@ -572,10 +610,11 @@ fn swipe(fingers: usize, dx: i32, dy: i32, settings: Settings) -> Pipeline {
 }
 
 fn assert_single_swipe(p: &Pipeline, fingers: u8, dir: Direction) {
-    assert_eq!(p.events.len(), 1, "exactly one gesture: {:?}", p.events);
-    assert_eq!(p.events[0].phase, Phase::Discrete);
+    let gestures = p.gestures();
+    assert_eq!(gestures.len(), 1, "exactly one gesture: {gestures:?}");
+    assert_eq!(gestures[0].phase, Phase::Discrete);
     assert_eq!(
-        p.events[0].kind,
+        gestures[0].kind,
         GestureKind::Swipe { fingers, dir },
         "swipe event"
     );
@@ -737,7 +776,7 @@ fn count_change_on_an_anchored_swipe_cancels_it_for_the_whole_touch() {
             })
             .into_iter()
             .collect();
-        let got = swipes_of(&p.events);
+        let got = swipes_of(&p.gestures());
         if got != want {
             failures.push(format!("{what}: got {got:?}, want {want:?}"));
         }
@@ -760,7 +799,7 @@ fn committed_swipe_is_not_switched_by_a_later_count_change() {
     p.lift_all();
     p.idle(600);
     assert_eq!(
-        swipes_of(&p.events),
+        swipes_of(&p.gestures()),
         vec![GestureKind::Swipe {
             fingers: 4,
             dir: Direction::Left
@@ -785,7 +824,7 @@ fn one_touch_fires_one_swipe_even_with_no_cooldown() {
     p.lift_all();
     p.idle(600);
     assert_eq!(
-        swipes_of(&p.events),
+        swipes_of(&p.gestures()),
         vec![GestureKind::Swipe {
             fingers: 3,
             dir: Direction::Left
@@ -935,7 +974,7 @@ fn long_swipe_on_one_touch_fires_once_across_the_cooldown() {
         p.slide(-130, 0, 26);
         p.lift_all();
         p.idle(600);
-        assert_eq!(p.events.len(), 2, "cooldown {cooldown_ms}: {:?}", p.events);
+        assert_eq!(p.gestures().len(), 2, "cooldown {cooldown_ms}");
     }
 }
 

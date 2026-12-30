@@ -396,6 +396,8 @@ fn track_button(label: &str, held: &mut [bool; BUTTONS], cmd: &OutputCommand) ->
         | OutputCommand::Zoom { .. }
         | OutputCommand::LookUp
         | OutputCommand::AppWindows
+        | OutputCommand::DesktopSwipe(_)
+        | OutputCommand::CloseTaskView
         | OutputCommand::Keys(_)
         | OutputCommand::Launch(_) => false,
     }
@@ -441,6 +443,7 @@ fn assert_event_finite(label: &str, ev: &GestureEvent) {
         | GestureKind::Scroll { delta, .. }
         | GestureKind::Drag { delta } => delta.x.is_finite() && delta.y.is_finite(),
         GestureKind::Pinch { scale } => scale.is_finite(),
+        GestureKind::Follow { mm, .. } => mm.is_finite(),
         GestureKind::Tap { .. }
         | GestureKind::DoubleTap { .. }
         | GestureKind::Click { .. }

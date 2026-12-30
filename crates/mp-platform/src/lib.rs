@@ -11,6 +11,7 @@ use mp_core::{DeviceId, DeviceInfo, OutputCommand, RawReport};
 
 pub mod backoff;
 pub mod click_gate;
+pub mod desktop_swipe;
 pub mod hid;
 pub mod hotkey_slot;
 pub mod inject;
@@ -289,7 +290,8 @@ pub trait SystemTouchpad: Send {
     /// there, when `backend` is unavailable, or a live value is outside its documented range. A
     /// registry value that cannot be written does not keep the others from it; the first error is
     /// returned. `changed` gets what was changed in a way that may need a sign-out to take effect,
-    /// with the value before, also when this fails.
+    /// with the value before, also when this fails. What Windows confirmed is in effect, and is
+    /// neither there nor in [`SystemTouchpad::at_sign_in`].
     fn apply(
         &mut self,
         backend: TouchpadBackend,

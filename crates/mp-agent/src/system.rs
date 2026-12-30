@@ -410,6 +410,7 @@ impl Originals {
     ) -> mp_platform::Result<()> {
         let mut changed = Changes::new();
         let result = touchpad.apply(backend, part, &mut changed);
+        self.confirmed(touchpad, part.0.keys(), &changed);
         // Also after an error: a retry does not change these again, so it would not report them.
         self.track(changed, |key| part.0.get(&key).copied());
         if result.is_ok() {
@@ -425,6 +426,28 @@ impl Originals {
             );
         }
         result
+    }
+
+    /// Forgets what waited for a sign-out and has been confirmed by Windows since: that is no longer
+    /// recorded, and not among the `changed`.
+    fn confirmed<'a>(
+        &mut self,
+        touchpad: &dyn SystemTouchpad,
+        keys: impl Iterator<Item = &'a SystemTouchpadKey>,
+        changed: &Changes,
+    ) {
+        if self.after_signout.is_empty() {
+            return;
+        }
+        let Ok(waiting) = touchpad.at_sign_in() else {
+            return;
+        };
+        for key in keys {
+            if !waiting.contains_key(key) && !changed.iter().any(|(k, _)| k == key) {
+                self.after_signout.remove(key);
+                self.in_effect.remove(key);
+            }
+        }
     }
 
     /// Remembers what was `changed`, each key to the value `now` gives.
@@ -642,6 +665,7 @@ impl Originals {
         if !absent.is_empty() {
             let mut changed = Changes::new();
             let removed = touchpad.remove(&absent, &mut changed);
+            self.confirmed(touchpad, absent.iter(), &changed);
             self.track(changed, |_| None);
             if removed.is_ok() {
                 for key in &absent {

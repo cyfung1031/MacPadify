@@ -54,6 +54,10 @@ pub struct EngineConfig {
     pub page_swipe_three: bool,
     /// Finger counts on which `Swipe` listens (3 and/or 4).
     pub swipe_fingers: Vec<u8>,
+    /// Swipes left and right with this many fingers are followed: desktops move with them.
+    pub follow_sideways: Option<u8>,
+    /// Swipes up with this many fingers are followed: going back closes what they opened.
+    pub follow_up: Option<u8>,
     /// Two-finger swipe in from the right edge (Notification Center).
     pub edge_swipe: bool,
     /// Thumb and three fingers pinch or spread (Launchpad, Show Desktop).
@@ -194,6 +198,8 @@ impl EngineConfig {
                 PageSwipe::Three | PageSwipe::TwoOrThree
             ),
             swipe_fingers,
+            follow_sideways: g.swipe_between_desktops.fingers(),
+            follow_up: g.mission_control.fingers(),
             edge_swipe: g.notification_center,
             thumb_pinch: g.launchpad || g.show_desktop,
             three_finger_drag,

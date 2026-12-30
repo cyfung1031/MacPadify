@@ -22,7 +22,7 @@ pub use frame::{
 };
 pub use geom::{Direction, Vec2, MM_PER_INCH};
 pub use output::{
-    Button, CommandBatch, KeyStroke, LaunchCommand, OutputCommand, VirtualKey,
+    Button, CommandBatch, DesktopSwipe, KeyStroke, LaunchCommand, OutputCommand, VirtualKey,
     MAX_COMMANDS_PER_EVENT,
 };
 pub use time::Micros;

@@ -38,6 +38,9 @@ pub struct Handover {
     kept: BTreeSet<K>,
     /// Windows does not do these yet, though it was to.
     missing: BTreeSet<K>,
+    /// The three-finger drag does not wait for the sign-out that takes the three-finger swipes from
+    /// Windows: people have MacPadify for it.
+    drags: bool,
 }
 
 /// What the engine does for Windows besides what the settings say. Separate from them, because no
@@ -84,9 +87,10 @@ fn does(key: K, known: Does, wanted: bool, hook: bool) -> bool {
 
 impl Handover {
     /// Compares Windows with `plan`. `placed`: everything is written, but some of it may wait for a
-    /// sign-out. MacPadify then does its gestures at once, and only keeps up what Windows may not do
-    /// yet. `restoring`: a key that left the plan goes back as well. `hook`: the mouse hook can be
-    /// used.
+    /// sign-out. MacPadify then takes at once what it can hold back when Windows does it too, and
+    /// keeps up what Windows may not do yet. A swipe or a tap stays with Windows until then, or one
+    /// would do two things; only the three-finger drag starts at once. `restoring`: a key that left
+    /// the plan goes back as well. `hook`: the mouse hook can be used.
     pub fn find(
         plan: &SystemPlan,
         placed: bool,
@@ -103,11 +107,12 @@ impl Handover {
                 None => continue,
             };
             match (wanted, does(key, known, wanted, hook)) {
-                (false, true) if !placed => h.kept.insert(key),
+                (false, true) if !placed || !BASICS.contains(&key) => h.kept.insert(key),
                 (true, false) => h.missing.insert(key),
                 _ => continue,
             };
         }
+        h.drags = placed && h.kept.contains(&K::ThreeFingerSlideEnabled);
         h
     }
 
@@ -132,6 +137,9 @@ impl Handover {
                 K::TapAndDragEnabled if s.dragging.style == DragStyle::DoubleTapLock => {
                     s.dragging.style = DragStyle::DoubleTap;
                 }
+                // The drag has all three-finger swipes to itself.
+                K::ThreeFingerSlideEnabled
+                    if self.drags && s.dragging.style == DragStyle::ThreeFinger => {}
                 K::ThreeFingerSlideEnabled => leave_slides(&mut s, FingerChoice::Three),
                 K::FourFingerSlideEnabled => leave_slides(&mut s, FingerChoice::Four),
                 K::ThreeFingerTapEnabled => {

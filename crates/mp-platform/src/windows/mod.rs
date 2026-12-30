@@ -3,6 +3,7 @@
 
 pub mod app_windows;
 pub mod autostart;
+pub mod desktop_swipe;
 pub mod dialog;
 pub mod displays;
 pub mod elevation;
@@ -21,6 +22,7 @@ pub mod rawinput;
 pub mod registry;
 pub mod sendinput;
 pub mod shell;
+pub mod shell_settings;
 pub mod system_touchpad;
 pub mod token;
 pub mod tray;

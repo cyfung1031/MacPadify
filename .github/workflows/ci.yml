@@ -190,6 +190,63 @@ jobs:
             echo "Commit: \`$GITHUB_SHA\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
+  gestures:
+    name: Gestures on Windows 11 (simulated touchpad)
+    # The only hosted runner with a client Windows: Server has no simulated touchpads.
+    runs-on: windows-11-arm
+    timeout-minutes: 45
+    steps:
+      - name: Check out (SHA-256 repository)
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ github.sha }}
+        run: |
+          git init --quiet --object-format=sha256 .
+          git remote add origin "https://github.com/${{ github.repository }}"
+          git fetch --no-tags --depth=1 origin "${{ github.ref }}"
+          # The ref can move between the event and this fetch (a push, or a new PR merge ref).
+          # Refuse to certify a different snapshot than the one this run was triggered for.
+          actual="$(git rev-parse FETCH_HEAD)"
+          if [ "$actual" != "$EXPECTED_SHA" ]; then
+            echo "::error::${{ github.ref }} moved: expected $EXPECTED_SHA, fetched $actual. Re-run on the new commit."
+            exit 1
+          fi
+          git checkout --quiet --detach FETCH_HEAD
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # Also the only place where the ARM64 build runs.
+      - run: cargo test -p mp-platform --locked
+      - run: cargo build --release --locked -p macpadify
+      - name: Build the simulated hand
+        shell: cmd
+        working-directory: e2e
+        run: |
+          for /f "usebackq delims=" %%i in (`"C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe" -latest -prerelease -products * -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvarsarm64.bat"
+          cl /nologo /std:c++17 /EHsc /W3 touchpad.cpp
+      - name: Swipe, drag and pinch
+        shell: pwsh
+        working-directory: e2e
+        run: |
+          # The first-run screen of a new account covers the desktop.
+          Get-Process WWAHost, UserOOBEBroker, CloudExperienceHostBroker -ErrorAction Ignore | Stop-Process -Force
+          New-Item -ItemType Directory app/MacPadifyData | Out-Null
+          Copy-Item ../target/release/macpadify.exe app
+          "version = 1`n[general]`nlanguage = `"en`"`nlog_level = `"debug`"`n" | Set-Content -NoNewline app/MacPadifyData/settings.toml
+          ./touchpad.exe "$PWD/app/macpadify.exe"
+          $result = $LASTEXITCODE
+          Get-ChildItem app -Recurse -Filter *.log* | Get-Content | Select-Object -Last 400
+          exit $result
+      - name: Upload the pictures
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gesture-pictures
+          path: e2e/pictures/
+          if-no-files-found: ignore
+          retention-days: 14
+
   msrv:
     name: Minimum supported Rust version (1.95)
     runs-on: ubuntu-latest

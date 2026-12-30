@@ -72,6 +72,7 @@ fn is_continuous(kind: &GestureKind) -> bool {
             | GestureKind::PointerMove { .. }
             | GestureKind::Scroll { .. }
             | GestureKind::Pinch { .. }
+            | GestureKind::Follow { .. }
     )
 }
 

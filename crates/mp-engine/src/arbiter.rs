@@ -5,6 +5,7 @@ use mp_core::{Micros, Vec2};
 use crate::config::EngineConfig;
 use crate::event::{EventBuf, GestureEvent, GestureKind, Phase};
 use crate::recognizers::click::ClickRecognizer;
+use crate::recognizers::thumb_pinch::hand_opposes;
 use crate::recognizers::{self, Proposal, Recognizer};
 use crate::tracker::TouchState;
 
@@ -191,8 +192,21 @@ impl Arbiter {
             Proposal::Idle | Proposal::Possible => {}
             Proposal::Continue(events) | Proposal::Late(events) => out.extend(events),
             Proposal::End(events) => {
+                let followed = events.iter().find_map(|e| match e.kind {
+                    GestureKind::Follow { fingers, .. } => Some((fingers, e.phase)),
+                    _ => None,
+                });
                 out.extend(events);
                 self.release();
+                if let Some((fingers, phase)) = followed {
+                    // The touch has had its gesture, also when the fingers went back. Only a hand that
+                    // turned out to close or open may still do that.
+                    self.spent =
+                        !matches!(input, Input::Touch(s) if cfg.thumb_pinch && hand_opposes(s));
+                    if phase == Phase::End {
+                        self.cool(fingers, now, cfg);
+                    }
+                }
             }
             Proposal::Fail => {
                 self.terminate_owner(i, now, out);
@@ -290,15 +304,19 @@ impl Arbiter {
                 // touch; only a discrete fired from touch frames spends the current session.
                 self.spent = true;
             }
-            if cfg.cooldown > Micros::ZERO {
-                // Saturating: `now` comes from device timestamps and must not overflow.
-                let until = Micros(now.0.saturating_add(cfg.cooldown.0));
-                let fingers = gesture_fingers(&d.kind).unwrap_or(self.count);
-                self.cooldown = Some((fingers, until));
-            }
+            let fingers = gesture_fingers(&d.kind).unwrap_or(self.count);
+            self.cool(fingers, now, cfg);
         } else {
             self.owner = Some(w);
             self.owner_kind = begin;
+        }
+    }
+
+    fn cool(&mut self, fingers: u8, now: Micros, cfg: &EngineConfig) {
+        if cfg.cooldown > Micros::ZERO {
+            // Saturating: `now` comes from device timestamps and must not overflow.
+            let until = Micros(now.0.saturating_add(cfg.cooldown.0));
+            self.cooldown = Some((fingers, until));
         }
     }
 
@@ -310,13 +328,14 @@ impl Arbiter {
 
     /// A discrete begin is ignored when the touch session is already spent (touch input only),
     /// or when it is a swipe of the cooldown's finger count. In a spent session the fingers that
-    /// are still down do not start to scroll or zoom either.
+    /// are still down do not start to scroll or zoom, or a followed swipe, either. The next touch may
+    /// be a followed swipe at once: desktops are often switched twice in a row.
     fn suppressed(&self, events: &[GestureEvent], input: Input<'_>) -> bool {
         let spent = self.spent && matches!(input, Input::Touch(_));
         let scrolls = |e: &GestureEvent| {
             matches!(
                 e.kind,
-                GestureKind::Scroll { .. } | GestureKind::Pinch { .. }
+                GestureKind::Scroll { .. } | GestureKind::Pinch { .. } | GestureKind::Follow { .. }
             )
         };
         if spent && events.iter().any(scrolls) {
@@ -351,7 +370,8 @@ fn gesture_fingers(kind: &GestureKind) -> Option<u8> {
         GestureKind::Tap { fingers }
         | GestureKind::DoubleTap { fingers }
         | GestureKind::PageSwipe { fingers, .. }
-        | GestureKind::Swipe { fingers, .. } => Some(fingers),
+        | GestureKind::Swipe { fingers, .. }
+        | GestureKind::Follow { fingers, .. } => Some(fingers),
         GestureKind::EdgeSwipeFromRight => Some(2),
         // Thumb + three fingers. The thumb is not a finger (GESTURE_ENGINE.md §3), so the count is
         // three, the unit `Swipe { fingers }` uses.

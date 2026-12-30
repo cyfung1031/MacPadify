@@ -2643,9 +2643,55 @@ mod tests {
             state.lock().unwrap().no_records = false;
             app.tick(app.retry_due.unwrap());
             assert_eq!(state.lock().unwrap().values[&swipe], 0);
-            assert_eq!(*used(&app), Settings::default().in_effect());
             assert!(!pending(&app));
+            // Windows may do these until the sign-out, so they stay with it. The drag does not wait.
+            let choice = used(&app).gestures.mission_control;
+            assert_eq!(choice, mp_config::FingerChoice::Off);
+            assert!(!mp_config::uses_tap_three(&used(&app)));
+            let drag = used(&app).dragging.style;
+            let off = mp_config::DragStyle::Off;
+            assert_eq!(drag, Settings::default().dragging.style);
+            assert_ne!(drag, off);
+            assert!(app
+                .effect_warnings
+                .values()
+                .any(|w| *w == "warn-windows-signout"));
+
+            // Windows says that it goes by the new values: nothing waits.
+            state.lock().unwrap().shell_listens = true;
+            app.applied = Applied::default();
+            app.apply_side_effects();
+            assert_eq!(*used(&app), Settings::default().in_effect());
+            assert!(app.effect_warnings.is_empty());
         }
+    }
+
+    /// Three-finger swipes that MacPadify does, not a drag, wait like the four-finger ones.
+    #[test]
+    fn three_finger_swipes_wait_for_the_signout() {
+        let touchpad = MemorySystemTouchpad::default();
+        let state = touchpad.shared();
+        let (mut app, _) = app_with_hook("three-swipes-signout", touchpad);
+        app.originals = Originals::load(&scratch_paths("three-swipes-signout-new"));
+        app.applied = Applied::default();
+        {
+            let mut s = state.lock().unwrap();
+            s.values.clear();
+            s.registry_needs_signout = true;
+        }
+        let mut wanted = Settings::default();
+        wanted.dragging.style = mp_config::DragStyle::Off;
+        wanted.gestures.swipe_between_desktops = mp_config::FingerChoice::Three;
+        app.set_settings(wanted, None);
+        let desktops = |app: &App| {
+            let used = &app.applied.engine.as_ref().unwrap().0;
+            used.gestures.swipe_between_desktops
+        };
+        assert_eq!(desktops(&app), mp_config::FingerChoice::Off);
+        state.lock().unwrap().shell_listens = true;
+        app.applied = Applied::default();
+        app.apply_side_effects();
+        assert_eq!(desktops(&app), mp_config::FingerChoice::Three);
     }
 
     /// Quitting restores Windows' settings even without that record: nobody would do it later.

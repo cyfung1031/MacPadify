@@ -226,6 +226,9 @@ pub struct TouchpadState {
     /// a sign-out.
     #[cfg(feature = "test-support")]
     pub at_sign_in: BTreeMap<SystemTouchpadKey, Option<u32>>,
+    /// Windows follows such a change at once, and says so.
+    #[cfg(feature = "test-support")]
+    pub shell_listens: bool,
     /// `at_sign_in` cannot be read or added to.
     #[cfg(feature = "test-support")]
     pub no_records: bool,
@@ -250,6 +253,10 @@ impl TouchpadState {
         changed: &mut Changes,
     ) -> bool {
         let before = self.values.get(&key).copied();
+        if self.shell_listens {
+            self.at_sign_in.remove(&key);
+            return true;
+        }
         if !self.registry_needs_signout || before == value {
             return true;
         }

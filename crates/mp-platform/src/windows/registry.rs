@@ -7,7 +7,7 @@ use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, WIN32_ERRO
 use windows::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyExW, RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW, HKEY,
     HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, REG_DWORD, REG_OPTION_VOLATILE, REG_SZ,
-    RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
+    RRF_RT_REG_BINARY, RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
 };
 
 use crate::{Error, Result};
@@ -127,6 +127,32 @@ pub fn write_string(subkey: &str, name: &str, value: &str) -> Result<()> {
         )
     };
     check("RegSetKeyValueW", status)
+}
+
+/// A binary value, or `None` when the key or value does not exist.
+pub fn read_binary(subkey: &str, name: &str) -> Result<Option<Vec<u8>>> {
+    let (sub, value) = (HSTRING::from(subkey), HSTRING::from(name));
+    // Room for 64 desktops; one that needs more is an error.
+    let mut buf = vec![0u8; 1024];
+    let mut size = buf.len() as u32;
+    // SAFETY: owned strings, and `buf` holds `size` bytes.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            &sub,
+            &value,
+            RRF_RT_REG_BINARY,
+            None,
+            Some(buf.as_mut_ptr().cast()),
+            Some(&mut size),
+        )
+    };
+    if status == ERROR_FILE_NOT_FOUND {
+        return Ok(None);
+    }
+    check("RegGetValueW", status)?;
+    buf.truncate(size as usize);
+    Ok(Some(buf))
 }
 
 /// Creates `subkey` so that it lasts until the user signs out, when Windows unloads the user's

@@ -7,7 +7,9 @@ use mp_config::{
     Action, AppRule, DeviceOverrides, DragStyle, FingerChoice, MouseButton, MouseClickKind,
     PageSwipe, Settings, Shell, SystemAction,
 };
-use mp_core::{Button, CommandBatch, Direction, LaunchCommand, Micros, OutputCommand, Vec2};
+use mp_core::{
+    Button, CommandBatch, DesktopSwipe, Direction, LaunchCommand, Micros, OutputCommand, Vec2,
+};
 use mp_engine::{ClickKind, GestureEvent, GestureKind, Phase, RotateDir};
 
 use crate::keys;
@@ -85,6 +87,23 @@ impl SpeedMeter {
     }
 }
 
+/// What the followed swipe in progress ([`GestureKind::Follow`]) does. Settled when it begins: the
+/// app in front may change while the desktops move.
+#[derive(Debug, Clone, PartialEq)]
+enum Following {
+    /// Moves the desktops.
+    Desktops,
+    /// Runs this action once, when the swipe has gone far enough.
+    Waiting(Action),
+    /// Opened Task View. The farthest the fingers were, mm.
+    TaskView(f32),
+    /// Nothing more.
+    Done,
+}
+
+/// Fingers that go back this far close the Task View they opened, mm.
+const TASK_VIEW_BACK_MM: f32 = 6.0;
+
 /// Three notches of the wheel with Ctrl held: 150 % in a browser.
 const SMART_ZOOM: i32 = 360;
 /// Programs in which Ctrl+0 resets the zoom of the page.
@@ -117,6 +136,7 @@ pub struct ActionMapper {
     drag_moving: bool,
     /// The apps (lower case) in which the last smart zoom was one in.
     smart_zoomed: HashSet<String>,
+    following: Following,
 }
 
 impl ActionMapper {
@@ -134,6 +154,7 @@ impl ActionMapper {
             drag_button: None,
             drag_moving: false,
             smart_zoomed: HashSet::new(),
+            following: Following::Done,
         }
     }
 
@@ -165,6 +186,12 @@ impl ActionMapper {
     /// not moved into the app. The drag stays released for the rest of that gesture, even if
     /// the app changes back; only a new `Begin` presses again.
     pub fn map(&mut self, ev: &GestureEvent, ctx: &MapContext<'_>) -> Mapped {
+        if let GestureKind::Follow { fingers, dir, mm } = ev.kind {
+            if ev.phase != Phase::Begin {
+                return self.go_on_following(ev.phase, mm, ctx);
+            }
+            return self.start_following(&GestureKind::Swipe { fingers, dir }, mm, ctx);
+        }
         if let Some(rule) = matching_rule(&self.settings.app_rules, ctx) {
             if rule.disable_all && !replaces_windows(&ev.kind) {
                 return if matches!(ev.kind, GestureKind::Drag { .. }) {
@@ -194,41 +221,122 @@ impl ActionMapper {
                 }
             }
             _ => {
-                let Some(mut key) = binding_key(&ev.kind, &self.settings) else {
-                    return Mapped::default();
-                };
-                let mut action = resolve_action(key, &self.settings, ctx);
-                // Look up owns the three-finger tap, but not when it has nothing to run here:
-                // then the tap's own binding applies (SETTINGS_SPEC.md §6).
-                if key == "look_up"
-                    && matches!(ev.kind, GestureKind::Tap { .. })
-                    && !action.is_effective()
-                {
-                    key = "tap_three";
-                    action = resolve_action(key, &self.settings, ctx);
+                let mut mapped = self.bound(&ev.kind, ctx);
+                if let (Some(action), false) = (&mapped.action, mapped.skipped_in_sandbox) {
+                    mapped.commands = self.run(action, ctx);
                 }
-                let system_level =
-                    matches!(action, Action::System { name } if name.is_system_level());
-                if ctx.sandbox && system_level {
-                    return Mapped {
-                        commands: CommandBatch::new(),
-                        binding_key: Some(key),
-                        action: Some(action),
-                        skipped_in_sandbox: true,
-                    };
-                }
-                let smart_zoom = action == Action::system(SystemAction::SmartZoom);
-                Mapped {
-                    commands: if smart_zoom {
-                        self.smart_zoom(ctx)
-                    } else {
-                        action_commands(&action, ctx.shell)
-                    },
-                    binding_key: Some(key),
-                    action: Some(action),
-                    skipped_in_sandbox: false,
-                }
+                mapped
             }
+        }
+    }
+
+    /// The binding of a one-shot gesture and what it does here, without the commands.
+    fn bound(&self, kind: &GestureKind, ctx: &MapContext<'_>) -> Mapped {
+        let Some(mut key) = binding_key(kind, &self.settings) else {
+            return Mapped::default();
+        };
+        let mut action = resolve_action(key, &self.settings, ctx);
+        // Look up owns the three-finger tap, but not when it has nothing to run here:
+        // then the tap's own binding applies (SETTINGS_SPEC.md §6).
+        if key == "look_up" && matches!(kind, GestureKind::Tap { .. }) && !action.is_effective() {
+            key = "tap_three";
+            action = resolve_action(key, &self.settings, ctx);
+        }
+        let system_level = matches!(action, Action::System { name } if name.is_system_level());
+        Mapped {
+            commands: CommandBatch::new(),
+            binding_key: Some(key),
+            action: Some(action),
+            skipped_in_sandbox: ctx.sandbox && system_level,
+        }
+    }
+
+    fn run(&mut self, action: &Action, ctx: &MapContext<'_>) -> CommandBatch {
+        if *action == Action::system(SystemAction::SmartZoom) {
+            self.smart_zoom(ctx)
+        } else {
+            action_commands(action, ctx.shell)
+        }
+    }
+
+    /// `swipe` begins to be followed, at `mm`. The binding and the app rules are as for a swipe that
+    /// is not.
+    fn start_following(&mut self, swipe: &GestureKind, mm: f32, ctx: &MapContext<'_>) -> Mapped {
+        // One on another touchpad that has not ended.
+        let mut commands = self.end_following(false);
+        let off = matching_rule(&self.settings.app_rules, ctx).is_some_and(|r| r.disable_all);
+        let mut mapped = if off {
+            Mapped::default()
+        } else {
+            self.bound(swipe, ctx)
+        };
+        let action = match &mapped.action {
+            Some(action) if action.is_effective() && !mapped.skipped_in_sandbox => action.clone(),
+            _ => {
+                mapped.commands = commands;
+                return mapped;
+            }
+        };
+        let desktop = [
+            (SystemAction::NextDesktop, true),
+            (SystemAction::PrevDesktop, false),
+        ];
+        match desktop.iter().find(|(a, _)| action == Action::system(*a)) {
+            Some((_, next)) => {
+                self.following = Following::Desktops;
+                commands.push(OutputCommand::DesktopSwipe(DesktopSwipe::Begin {
+                    next: *next,
+                    mm,
+                    commit_mm: self.settings.advanced.swipe_min_distance_mm,
+                }));
+            }
+            None => {
+                self.following = Following::Waiting(action);
+                commands.extend(self.go_on_following(Phase::Change, mm, ctx).commands);
+            }
+        }
+        mapped.commands = commands;
+        mapped
+    }
+
+    fn go_on_following(&mut self, phase: Phase, mm: f32, ctx: &MapContext<'_>) -> Mapped {
+        let ends = matches!(phase, Phase::End | Phase::Cancel);
+        let far = mm >= self.settings.advanced.swipe_min_distance_mm;
+        let commands = match &mut self.following {
+            Following::Desktops if ends => self.end_following(phase == Phase::End),
+            Following::Desktops => one(OutputCommand::DesktopSwipe(DesktopSwipe::Move { mm })),
+            Following::Waiting(action) if phase == Phase::End || (far && !ends) => {
+                let action = action.clone();
+                self.following = if action == Action::system(SystemAction::TaskView) {
+                    Following::TaskView(mm)
+                } else {
+                    Following::Done
+                };
+                self.run(&action, ctx)
+            }
+            Following::TaskView(top) if mm <= *top - TASK_VIEW_BACK_MM => {
+                self.following = Following::Done;
+                one(OutputCommand::CloseTaskView)
+            }
+            Following::TaskView(top) => {
+                *top = top.max(mm);
+                CommandBatch::new()
+            }
+            Following::Waiting(_) | Following::Done => CommandBatch::new(),
+        };
+        if ends {
+            self.following = Following::Done;
+        }
+        Mapped {
+            commands,
+            ..Mapped::default()
+        }
+    }
+
+    fn end_following(&mut self, commit: bool) -> CommandBatch {
+        match std::mem::replace(&mut self.following, Following::Done) {
+            Following::Desktops => one(OutputCommand::DesktopSwipe(DesktopSwipe::End { commit })),
+            _ => CommandBatch::new(),
         }
     }
 
@@ -506,6 +614,7 @@ impl ActionMapper {
         self.motion_rem.reset();
         self.drag_button = None;
         self.drag_moving = false;
+        self.following = Following::Done;
         one(OutputCommand::ReleaseAll)
     }
 }
@@ -1822,6 +1931,167 @@ mod tests {
         );
         assert_eq!(out.commands.len(), 1);
         assert!(matches!(&out.commands[0], OutputCommand::Keys(k) if k.len() == 4));
+    }
+
+    fn follow(m: &mut ActionMapper, dir: Direction, steps: &[(Phase, f32)]) -> Vec<OutputCommand> {
+        follow_in(m, dir, steps, &MapContext::default())
+    }
+
+    fn follow_in(
+        m: &mut ActionMapper,
+        dir: Direction,
+        steps: &[(Phase, f32)],
+        ctx: &MapContext<'_>,
+    ) -> Vec<OutputCommand> {
+        let mut out = Vec::new();
+        for (phase, mm) in steps {
+            let kind = GestureKind::Follow {
+                fingers: 4,
+                dir,
+                mm: *mm,
+            };
+            let ev = GestureEvent {
+                t: Micros::from_ms(1),
+                phase: *phase,
+                kind,
+            };
+            out.extend(m.map(&ev, ctx).commands);
+        }
+        out
+    }
+
+    const OUT: [(Phase, f32); 5] = [
+        (Phase::Begin, 5.0),
+        (Phase::Change, 11.0),
+        (Phase::Change, 13.0),
+        (Phase::Change, 40.0),
+        (Phase::End, 40.0),
+    ];
+    const FLICK: [(Phase, f32); 2] = [(Phase::Begin, 5.0), (Phase::End, 7.0)];
+    const GAVE_UP: [(Phase, f32); 3] = [
+        (Phase::Begin, 5.0),
+        (Phase::Change, 9.0),
+        (Phase::Cancel, 2.0),
+    ];
+
+    /// The desktop follows the fingers, whichever swipe the user gave it, and the end decides.
+    #[test]
+    fn a_followed_swipe_moves_the_desktops() {
+        let begin = |next| {
+            OutputCommand::DesktopSwipe(DesktopSwipe::Begin {
+                next,
+                mm: 5.0,
+                commit_mm: 12.0,
+            })
+        };
+        let step = |mm| OutputCommand::DesktopSwipe(DesktopSwipe::Move { mm });
+        let end = |commit| OutputCommand::DesktopSwipe(DesktopSwipe::End { commit });
+        let mut m = ActionMapper::new(Arc::new(Settings::default()));
+        assert_eq!(
+            follow(&mut m, Direction::Left, &FLICK),
+            [begin(true), end(true)]
+        );
+        assert_eq!(
+            follow(&mut m, Direction::Right, &GAVE_UP),
+            [begin(false), step(9.0), end(false)]
+        );
+        let mut s = Settings::default();
+        s.bindings.mission_control = Action::system(SystemAction::PrevDesktop);
+        let mut m = ActionMapper::new(Arc::new(s));
+        assert_eq!(
+            follow(&mut m, Direction::Up, &FLICK),
+            [begin(false), end(true)]
+        );
+        // One that has not ended when the next begins is over.
+        follow(&mut m, Direction::Left, &OUT[..2]);
+        assert_eq!(
+            follow(&mut m, Direction::Left, &FLICK),
+            [end(false), begin(true), end(true)]
+        );
+        follow(&mut m, Direction::Left, &OUT[..2]);
+        assert_eq!(m.release_all().to_vec(), [OutputCommand::ReleaseAll]);
+        assert_eq!(follow(&mut m, Direction::Left, &OUT[2..]), []);
+    }
+
+    /// Any other action runs once: when the fingers are far enough, or at the end of a flick.
+    #[test]
+    fn a_followed_swipe_runs_another_action_once() {
+        let mut s = Settings::default();
+        s.bindings.desktops_left = Action::Keys {
+            chord: mp_config::KeyChord::new("Ctrl+T"),
+        };
+        s.bindings.desktops_right = Action::system(SystemAction::SmartZoom);
+        let mut m = ActionMapper::new(Arc::new(s));
+        assert_eq!(follow(&mut m, Direction::Left, &OUT[..2]), []);
+        assert_eq!(follow(&mut m, Direction::Left, &OUT).len(), 1);
+        assert_eq!(follow(&mut m, Direction::Left, &FLICK).len(), 1);
+        assert_eq!(follow(&mut m, Direction::Left, &GAVE_UP), []);
+        for delta in [SMART_ZOOM, -SMART_ZOOM] {
+            let zoom = OutputCommand::Zoom { delta };
+            assert_eq!(follow(&mut m, Direction::Right, &OUT), [zoom]);
+        }
+    }
+
+    #[test]
+    fn going_back_down_closes_the_task_view_it_opened() {
+        let mut m = ActionMapper::new(Arc::new(Settings::default()));
+        let opened = follow(&mut m, Direction::Up, &OUT);
+        assert!(matches!(opened[..], [OutputCommand::Keys(_)]), "{opened:?}");
+        let back = [
+            (Phase::Begin, 5.0),
+            (Phase::Change, 20.0),
+            (Phase::Change, 15.0),
+            (Phase::Change, 13.0),
+            (Phase::Change, 2.0),
+            (Phase::Cancel, 2.0),
+        ];
+        let closed = follow(&mut m, Direction::Up, &back);
+        assert_eq!(closed.len(), 2, "{closed:?}");
+        assert_eq!(closed[1], OutputCommand::CloseTaskView);
+    }
+
+    #[test]
+    fn a_followed_swipe_heeds_app_rules_and_the_sandbox() {
+        let mut s = Settings::default();
+        for (app, disable_all) in [("game.exe", true), ("editor.exe", false)] {
+            let mut rule = mp_config::AppRule {
+                process: app.into(),
+                disable_all,
+                ..Default::default()
+            };
+            if !disable_all {
+                let chord = mp_config::KeyChord::new("Ctrl+Tab");
+                rule.bindings
+                    .insert("desktops_left".into(), Action::Keys { chord });
+            }
+            s.app_rules.push(rule);
+        }
+        let mut m = ActionMapper::new(Arc::new(s));
+        let app = |name| MapContext {
+            foreground_process: Some(name),
+            ..MapContext::default()
+        };
+        assert_eq!(
+            follow_in(&mut m, Direction::Left, &OUT, &app("game.exe")),
+            []
+        );
+        let own = follow_in(&mut m, Direction::Left, &OUT, &app("editor.exe"));
+        assert!(matches!(own[..], [OutputCommand::Keys(_)]), "{own:?}");
+        let ctx = MapContext {
+            sandbox: true,
+            ..MapContext::default()
+        };
+        assert_eq!(follow_in(&mut m, Direction::Left, &OUT, &ctx), []);
+        // The app that was in front at the start counts.
+        let mut out = follow_in(&mut m, Direction::Left, &OUT[..2], &app("other.exe"));
+        out.extend(follow_in(
+            &mut m,
+            Direction::Left,
+            &OUT[4..],
+            &app("game.exe"),
+        ));
+        let end = DesktopSwipe::End { commit: true };
+        assert_eq!(out.last(), Some(&OutputCommand::DesktopSwipe(end)));
     }
 
     #[test]

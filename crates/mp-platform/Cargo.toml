@@ -37,6 +37,8 @@ features = [
     "Win32_Devices_HumanInterfaceDevice",   # HidP_* (rawinput.rs)
     "Win32_UI_Input",                       # Raw Input (rawinput.rs)
     "Win32_UI_Input_KeyboardAndMouse",      # SendInput (sendinput.rs)
+    "Win32_UI_Input_Pointer",               # touches (desktop_swipe.rs)
+    "Win32_UI_Controls",                    # touch devices (desktop_swipe.rs)
     "Win32_UI_WindowsAndMessaging",         # message-only window, hooks, SPI, tray menu
     "Win32_UI_Shell",                       # Shell_NotifyIconW, ShellExecuteExW
     "Win32_UI_Accessibility",               # UI Automation (lookup.rs)

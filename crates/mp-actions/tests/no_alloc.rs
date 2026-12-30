@@ -21,7 +21,7 @@ use mp_core::{
     DeviceId, DeviceInfo, Frame, FrameAssembler, Micros, OutputCommand, RawContact, RawContacts,
     RawReport,
 };
-use mp_engine::{Engine, EngineConfig, GestureEvent, Phase};
+use mp_engine::{Engine, EngineConfig, GestureEvent, GestureKind, Phase};
 
 /// Counts heap allocations made by the current thread.
 mod counting {
@@ -108,6 +108,7 @@ struct Rig {
     keys: usize,
     wheels: usize,
     zooms: usize,
+    desktop_steps: usize,
 }
 
 impl Rig {
@@ -138,6 +139,7 @@ impl Rig {
             keys: 0,
             wheels: 0,
             zooms: 0,
+            desktop_steps: 0,
         }
     }
 
@@ -169,7 +171,9 @@ impl Rig {
     /// Maps every engine event of the step. Only counts; nothing is collected.
     fn map_events(&mut self) {
         for ev in self.events.drain(..) {
-            if ev.phase == Phase::Discrete {
+            // A followed swipe looks up its binding when it begins.
+            let begins = matches!(ev.kind, GestureKind::Follow { .. }) && ev.phase == Phase::Begin;
+            if ev.phase == Phase::Discrete || begins {
                 self.saw_discrete = true;
             }
             let before = counting::allocations();
@@ -182,6 +186,7 @@ impl Rig {
                     OutputCommand::Keys(_) => self.keys += 1,
                     OutputCommand::Wheel { .. } => self.wheels += 1,
                     OutputCommand::Zoom { .. } => self.zooms += 1,
+                    OutputCommand::DesktopSwipe(_) => self.desktop_steps += 1,
                     _ => {}
                 }
             }
@@ -357,7 +362,19 @@ fn four_finger_swipe_allocates_only_for_its_one_shot_chord() {
     r.slide(-240, 0, 80);
     r.lift_all();
     r.idle(600);
+    assert!(r.desktop_steps > 50, "the desktops follow every report");
+    assert_eq!(r.discrete_mapper_allocs, 0, "no shortcut");
 
+    let mut s = Settings::default();
+    s.bindings.app_expose = mp_config::Action::Keys {
+        chord: mp_config::KeyChord::new("Win+Tab"),
+    };
+    let mut r = Rig::new(s);
+    r.place(&[(400, 320), (500, 320), (600, 320), (700, 320)]);
+    r.hold(60);
+    r.slide(0, 240, 80);
+    r.lift_all();
+    r.idle(600);
     assert_eq!(r.discrete_steps, 1, "exactly one swipe");
     assert_eq!(r.keys, 1, "the swipe sent its bound chord");
     assert!(

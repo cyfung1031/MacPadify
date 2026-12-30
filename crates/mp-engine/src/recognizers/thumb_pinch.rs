@@ -4,7 +4,7 @@
 //! depends on where it landed. What makes the gesture is that the contacts move against each
 //! other. `hand_opposes` tells it from a swipe or a drag, which also ask it before they begin.
 
-use mp_core::Vec2;
+use mp_core::{Micros, Vec2};
 
 use super::{Proposal, Recognizer, RecognizerId};
 use crate::config::EngineConfig;
@@ -29,6 +29,9 @@ enum State {
 /// Thumb-and-fingers pinch. Priority 70.
 pub struct ThumbPinchRecognizer {
     state: State,
+    /// The size of this hand when it was first watched: how many contacts, and when the last of them
+    /// came down. A followed swipe may own the touch until the hand turns out to close.
+    first: Option<(usize, Micros, f32)>,
 }
 
 impl ThumbPinchRecognizer {
@@ -36,6 +39,7 @@ impl ThumbPinchRecognizer {
     pub fn new() -> Self {
         ThumbPinchRecognizer {
             state: State::Waiting,
+            first: None,
         }
     }
 }
@@ -61,7 +65,7 @@ fn hand_size(s: &TouchState) -> f32 {
 
 /// Whether one contact of a four- or five-contact hand moves against the rest: the hand closes or
 /// opens. False for a hand that moves as one, whether or not its thumb rests.
-pub(super) fn hand_opposes(s: &TouchState) -> bool {
+pub(crate) fn hand_opposes(s: &TouchState) -> bool {
     let n = s.touching().count();
     if !is_hand(n) {
         return false;
@@ -109,11 +113,16 @@ impl Recognizer for ThumbPinchRecognizer {
                 return Proposal::Fail;
             }
             _ => {
-                self.state = if is_hand(n) && s.touching().all(|c| c.settled) {
-                    State::Watching(n, hand_size(s))
-                } else {
-                    State::Waiting
-                };
+                self.state = State::Waiting;
+                if is_hand(n) && s.touching().all(|c| c.settled) {
+                    let since = s.touching().map(|c| c.down_at).max().unwrap_or(s.t);
+                    let size = match self.first {
+                        Some((m, t, size)) if (m, t) == (n, since) => size,
+                        _ => hand_size(s),
+                    };
+                    self.first = Some((n, since, size));
+                    self.state = State::Watching(n, size);
+                }
                 return Proposal::Possible;
             }
         };
@@ -182,8 +191,9 @@ mod tests {
             &cfg(),
             hand(40.0).hold_ms(60).move_all(v(0.0, -14.0), 200).up_all(),
         );
-        assert!(matches!(ev[0].kind, GestureKind::Swipe { fingers: 4, .. }));
-        assert_eq!(ev.len(), 1);
+        let follows = |e: &GestureEvent| matches!(e.kind, GestureKind::Follow { fingers: 4, .. });
+        assert!(ev.iter().all(follows), "{ev:?}");
+        assert_eq!(ev.last().unwrap().phase, Phase::End);
         // A resting thumb that stays put: the drag begins as it does without the pinch.
         let drag = hand(60.0)
             .hold_ms(60)

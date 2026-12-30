@@ -802,7 +802,10 @@ fn gesture_id(ev: &GestureEvent) -> Option<String> {
             RotateDir::Clockwise => "rotate:cw".into(),
             RotateDir::CounterClockwise => "rotate:ccw".into(),
         },
-        GestureKind::Swipe { fingers, dir: d } => format!("swipe:{fingers}:{}", dir(d)),
+        GestureKind::Swipe { fingers, dir: d }
+        | GestureKind::Follow {
+            fingers, dir: d, ..
+        } => format!("swipe:{fingers}:{}", dir(d)),
         GestureKind::EdgeSwipeFromRight => "edge".into(),
         GestureKind::ThumbPinch { inward: true } => "thumb:in".into(),
         GestureKind::ThumbPinch { inward: false } => "thumb:out".into(),

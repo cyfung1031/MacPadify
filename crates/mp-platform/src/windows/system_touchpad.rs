@@ -7,7 +7,8 @@
 //!   `winuser.h` (the `windows` crate has no binding yet). **VERIFY** on 24H2 hardware.
 //! - Keys SPI does not cover, and every key on older Windows (SPI fails there), are registry
 //!   DWORDs. A value that differs is written, followed by a `WM_SETTINGCHANGE` broadcast, and
-//!   reported by `apply` as possibly needing sign-out (**VERIFY** which apply live).
+//!   the shell is told (`shell_settings.rs`). What it does not confirm is reported by `apply` as
+//!   possibly needing sign-out.
 //! - The caller names the backend of every write. A key read from one is never written to the
 //!   other because SPI came or went in between: that would leave a value nobody restores.
 
@@ -24,8 +25,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_SETTINGCHANGE,
 };
 
-use super::registry;
 use super::token::os_error;
+use super::{registry, shell_settings};
 use crate::{
     Changes, Error, Reading, Readings, Result, SystemCapabilities, SystemTouchpad, TouchpadBackend,
 };
@@ -227,7 +228,11 @@ pub struct WindowsSystemTouchpad {
     before: &'static str,
     /// See [`SystemTouchpad::change_unrecorded`].
     unrecorded: bool,
+    /// Tells the shell ([`shell_settings::tell`]; tests have their own).
+    tell: Tell,
 }
+
+type Tell = fn(&[(SystemTouchpadKey, Option<u32>)]) -> Vec<SystemTouchpadKey>;
 
 /// See [`WindowsSystemTouchpad::before`]. Right under `Software`, so that no parent has to be made.
 const BEFORE_KEY: &str = r"Software\MacPadify-until-sign-out";
@@ -270,6 +275,7 @@ impl WindowsSystemTouchpad {
             key: PRECISION_TOUCHPAD_KEY,
             before: BEFORE_KEY,
             unrecorded: false,
+            tell: shell_settings::tell,
         }
     }
 
@@ -407,9 +413,10 @@ impl WindowsSystemTouchpad {
         wanted: impl Iterator<Item = (SystemTouchpadKey, Option<u32>)>,
         changed: &mut Changes,
     ) -> Result<()> {
+        let wanted: Vec<_> = wanted.collect();
         let already = changed.len();
         let result = set_each(
-            wanted,
+            wanted.iter().copied(),
             |key| registry::read_dword(self.key, Self::registry_value(key)),
             |key, before, value| {
                 // First, and no change without it: after a restart nobody would know that Windows
@@ -431,7 +438,43 @@ impl WindowsSystemTouchpad {
         if changed.len() > already {
             broadcast_change(0);
         }
+        self.tell_shell(&wanted, already, changed);
         result
+    }
+
+    /// Tells the shell about every setting it may not go by yet: those in `changed` from `already` on,
+    /// and earlier ones. What it confirms no longer waits for a sign-out.
+    fn tell_shell(
+        &self,
+        wanted: &[(SystemTouchpadKey, Option<u32>)],
+        already: usize,
+        changed: &mut Changes,
+    ) {
+        let waits = |key: SystemTouchpadKey| {
+            changed[already..].iter().any(|(k, _)| *k == key)
+                || !matches!(
+                    registry::read_string(self.before, Self::registry_value(key)),
+                    Ok(None)
+                )
+        };
+        // As it is, not as it was wanted: a write may have failed.
+        let now: Vec<_> = wanted
+            .iter()
+            .filter(|(key, _)| waits(*key))
+            .filter_map(|(key, _)| {
+                let value = registry::read_dword(self.key, Self::registry_value(*key));
+                Some((*key, value.ok()?))
+            })
+            .collect();
+        if now.is_empty() {
+            return;
+        }
+        for key in (self.tell)(&now) {
+            match registry::delete_value(self.before, Self::registry_value(key)) {
+                Ok(()) => changed.retain(|(k, _)| *k != key),
+                Err(e) => log::warn!("{key:?} is in effect, but that cannot be recorded: {e}"),
+            }
+        }
     }
 }
 
@@ -537,6 +580,7 @@ mod tests {
             key: r"Software\MacPadify-test-touchpad",
             before: r"Software\MacPadify-test-until-sign-out",
             unrecorded: false,
+            tell: |_| Vec::new(),
         };
         for key in ALL_KEYS {
             registry::delete_value(t.before, WindowsSystemTouchpad::registry_value(key)).unwrap();
@@ -573,6 +617,7 @@ mod tests {
             key: t.key,
             before: t.before,
             unrecorded: false,
+            tell: |_| Vec::new(),
         };
         assert_eq!(later.at_sign_in().unwrap(), keys.map(|k| (k, None)).into());
         registry::delete_value(t.before, WindowsSystemTouchpad::registry_value(keys[1])).unwrap();
@@ -591,6 +636,48 @@ mod tests {
         t.capabilities().unwrap();
     }
 
+    /// What the shell confirms does not wait for a sign-out, also when it was changed before the shell
+    /// could be told. What it does not confirm waits.
+    #[test]
+    fn what_the_shell_confirms_does_not_wait_for_a_sign_out() {
+        let mut t = WindowsSystemTouchpad {
+            key: r"Software\MacPadify-test-told",
+            before: r"Software\MacPadify-test-told-until-sign-out",
+            unrecorded: false,
+            tell: |_| Vec::new(),
+        };
+        let keys = [K::ThreeFingerSlideEnabled, K::FourFingerSlideEnabled];
+        for key in keys {
+            let name = WindowsSystemTouchpad::registry_value(key);
+            registry::delete_value(t.before, name).unwrap();
+            registry::write_dword(t.key, name, 1).unwrap();
+        }
+        let plan = SystemPlan(keys.map(|k| (k, 0)).into());
+        let apply = |t: &mut WindowsSystemTouchpad| {
+            let mut changed = Changes::new();
+            t.apply(TouchpadBackend::Registry, &plan, &mut changed)
+                .unwrap();
+            changed
+        };
+        assert_eq!(apply(&mut t), keys.map(|k| (k, Some(1))));
+        assert_eq!(t.at_sign_in().unwrap(), keys.map(|k| (k, Some(1))).into());
+        // Nothing is written now, but the shell hears of both and takes one.
+        t.tell = |now| {
+            assert_eq!(now.len(), 2);
+            assert!(now.iter().all(|(_, value)| *value == Some(0)));
+            vec![K::FourFingerSlideEnabled]
+        };
+        assert_eq!(apply(&mut t), []);
+        assert_eq!(t.at_sign_in().unwrap(), [(keys[0], Some(1))].into());
+        t.tell = |now| now.iter().map(|(key, _)| *key).collect();
+        let mut changed = Changes::new();
+        t.remove(&keys, &mut changed).unwrap();
+        assert_eq!(changed, []);
+        assert_eq!(t.at_sign_in().unwrap(), BTreeMap::new());
+        t.tell = |_| panic!("nothing waits, so there is nothing to tell");
+        t.remove(&keys, &mut changed).unwrap();
+    }
+
     /// Without a record of what it was, a value stays, unless this is the last restore.
     #[test]
     fn nothing_is_changed_without_a_record_of_the_value_at_sign_in() {
@@ -599,6 +686,7 @@ mod tests {
             // Longer than the name of a key can be, so it cannot be created.
             before: Box::leak(format!(r"Software\{}", "x".repeat(300)).into_boxed_str()),
             unrecorded: false,
+            tell: |_| Vec::new(),
         };
         let name = WindowsSystemTouchpad::registry_value(K::PanEnabled);
         registry::write_dword(t.key, name, 1).unwrap();

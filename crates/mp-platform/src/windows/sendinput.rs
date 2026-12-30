@@ -10,7 +10,7 @@
 //! - One `SendInput` call per command batch (atomic with respect to other input). The INPUT
 //!   buffer is reused, so a batch does not allocate.
 
-use mp_core::KeyStroke;
+use mp_core::{DesktopSwipe, KeyStroke};
 use windows::core::{w, HSTRING};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
@@ -154,11 +154,9 @@ pub(super) fn nudge() {
     }
 }
 
-/// Opens Task View.
-pub(super) fn task_view() -> Result<()> {
-    let chord = mp_config::SystemAction::TaskView
-        .chord()
-        .unwrap_or_default();
+/// Presses the shortcut of `action`.
+pub(super) fn shortcut(action: mp_config::SystemAction) -> Result<()> {
+    let chord = action.chord().unwrap_or_default();
     let strokes = mp_config::chord::parse_chord(chord).unwrap_or_default();
     let inputs: Vec<INPUT> = strokes.into_iter().map(key_input).collect();
     send_inputs(&inputs)
@@ -200,6 +198,14 @@ impl RawInject for SendInputRaw {
 
     fn app_windows(&mut self) -> Result<()> {
         super::app_windows::toggle()
+    }
+
+    fn desktop_swipe(&mut self, step: DesktopSwipe) -> Result<()> {
+        super::desktop_swipe::step(step)
+    }
+
+    fn close_task_view(&mut self) -> Result<()> {
+        super::app_windows::close_task_view()
     }
 }
 

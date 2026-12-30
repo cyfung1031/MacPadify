@@ -9,6 +9,7 @@ use std::cell::RefCell;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 
+use mp_config::SystemAction;
 use windows::core::{BOOL, HSTRING};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, PROPERTYKEY, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Dwm::{
@@ -37,6 +38,8 @@ use crate::tiles::{arrange, Grid, Step, Tile};
 use crate::{Error, Result};
 
 const CLASS: &str = "MacPadify.AppWindows";
+/// How long Task View may take to open.
+const TASK_VIEW_OPENS_MS: u32 = 800;
 /// `PKEY_AppUserModel_ID`: which app a window belongs to, when it is not simply its program. Store
 /// apps share one program, and so do the web apps of a browser.
 const APP_ID: PROPERTYKEY = PROPERTYKEY {
@@ -84,7 +87,7 @@ pub fn toggle() -> Result<()> {
             };
             if windows.is_empty() {
                 log::info!("app windows: none to show; Task View opens or closes");
-                if let Err(e) = super::sendinput::task_view() {
+                if let Err(e) = super::sendinput::shortcut(SystemAction::TaskView) {
                     log::warn!("app windows: {e}");
                 }
                 return;
@@ -96,6 +99,34 @@ pub fn toggle() -> Result<()> {
         .map(drop)
         .map_err(|e| Error::Os {
             api: "app-windows thread",
+            detail: e.to_string(),
+        })
+}
+
+/// Whether Task View is in front.
+pub(super) fn task_view_is_open() -> bool {
+    // SAFETY: takes nothing.
+    is_task_view(unsafe { GetForegroundWindow() })
+}
+
+/// Closes Task View. It may still be opening, so this waits for it, on a thread of its own.
+pub fn close_task_view() -> Result<()> {
+    std::thread::Builder::new()
+        .name("close-task-view".into())
+        .spawn(|| {
+            for _ in 0..TASK_VIEW_OPENS_MS / 20 {
+                if task_view_is_open() {
+                    if let Err(e) = super::sendinput::shortcut(SystemAction::TaskView) {
+                        log::warn!("{e}");
+                    }
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        })
+        .map(drop)
+        .map_err(|e| Error::Os {
+            api: "close-task-view thread",
             detail: e.to_string(),
         })
 }
