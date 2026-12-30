@@ -216,8 +216,6 @@ jobs:
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      # Also the only place where the ARM64 build runs.
-      - run: cargo test -p mp-platform --locked
       - run: cargo build --release --locked -p macpadify
       - name: Build the simulated hand
         shell: cmd
@@ -225,12 +223,13 @@ jobs:
         run: |
           for /f "usebackq delims=" %%i in (`"C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe" -latest -prerelease -products * -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvarsarm64.bat"
           cl /nologo /std:c++17 /EHsc /W3 touchpad.cpp
+      - name: Close the first-run screen of the new account
+        shell: pwsh
+        run: Get-Process WWAHost, UserOOBEBroker, CloudExperienceHostBroker -ErrorAction Ignore | Stop-Process -Force
       - name: Swipe, drag and pinch
         shell: pwsh
         working-directory: e2e
         run: |
-          # The first-run screen of a new account covers the desktop.
-          Get-Process WWAHost, UserOOBEBroker, CloudExperienceHostBroker -ErrorAction Ignore | Stop-Process -Force
           New-Item -ItemType Directory app/MacPadifyData | Out-Null
           Copy-Item ../target/release/macpadify.exe app
           "version = 1`n[general]`nlanguage = `"en`"`nlog_level = `"debug`"`n" | Set-Content -NoNewline app/MacPadifyData/settings.toml
@@ -246,6 +245,9 @@ jobs:
           path: e2e/pictures/
           if-no-files-found: ignore
           retention-days: 14
+      # Also the only place where the ARM64 build runs.
+      - if: ${{ !cancelled() }}
+        run: cargo test -p mp-platform --locked
 
   msrv:
     name: Minimum supported Rust version (1.95)
