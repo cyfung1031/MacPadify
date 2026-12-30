@@ -1623,6 +1623,7 @@ mod tests {
         let mut s = linear_drag();
         s.point_click.pointer_engine = mp_config::Engine::Macpadify;
         s.scroll_zoom.scroll_engine = mp_config::Engine::Macpadify;
+        s.scroll_zoom.pinch_engine = mp_config::Engine::Macpadify;
         let (mut t, rx) = thread(s);
         t.on_input(InputEvent::DeviceAdded(device(1)));
         let kinds = |rx: &Receiver<CommandBatch>| {

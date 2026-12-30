@@ -18,11 +18,35 @@ export component ScrollZoomPane inherits ScrollView {
                 Toggle { accessible-label: @tr("Natural scrolling"); checked <=> Bridge.natural-scrolling; }
             }
             Row {
+                title: @tr("Scrolling feel");
+                subtitle: @tr("Mac-style keeps gliding after you lift your fingers");
+                key: "scroll_zoom.scroll_engine";
+                preview: "scroll-v";
+                Choice { accessible-label: @tr("Scrolling feel"); model: Bridge.engine-options; current-index <=> Bridge.scroll-engine; }
+            }
+            if Bridge.scroll-engine == 1: Row {
+                title: @tr("Scrolling speed");
+                key: "scroll_zoom.scroll_speed";
+                TickSlider { label: @tr("Scrolling speed"); low: @tr("Slow"); high: @tr("Fast"); value <=> Bridge.scroll-speed; }
+            }
+            if Bridge.scroll-engine == 1: Row {
+                title: @tr("Momentum");
+                key: "scroll_zoom.momentum";
+                Choice { accessible-label: @tr("Momentum"); model: Bridge.momentum-options; current-index <=> Bridge.momentum; }
+            }
+            Row {
                 title: @tr("Zoom in or out");
                 subtitle: @tr("Pinch with two fingers");
                 key: "scroll_zoom.zoom_in_out";
                 preview: "pinch";
                 Toggle { accessible-label: @tr("Zoom in or out"); checked <=> Bridge.zoom-in-out; }
+            }
+            if Bridge.zoom-in-out: Row {
+                title: @tr("Pinch feel");
+                subtitle: @tr("MacPadify zooms in steps, and you can set how soon it starts");
+                key: "scroll_zoom.pinch_engine";
+                preview: "pinch";
+                Choice { accessible-label: @tr("Pinch feel"); model: Bridge.pinch-engine-options; current-index <=> Bridge.pinch-engine; }
             }
             Row {
                 title: @tr("Smart zoom");
@@ -45,30 +69,10 @@ export component ScrollZoomPane inherits ScrollView {
             }
             Disclosure {
                 Row {
-                    title: @tr("Scroll engine");
-                    subtitle: @tr("MacPadify adds macOS-style momentum");
-                    key: "scroll_zoom.scroll_engine";
-                    Choice {
-                        accessible-label: @tr("Scroll engine");
-                        model: Bridge.engine-options;
-                        current-index <=> Bridge.scroll-engine;
-                    }
-                }
-                if Bridge.scroll-engine == 1: Row {
-                    title: @tr("Scrolling speed");
-                    key: "scroll_zoom.scroll_speed";
-                    TickSlider { label: @tr("Scrolling speed"); low: @tr("Slow"); high: @tr("Fast"); value <=> Bridge.scroll-speed; }
-                }
-                if Bridge.scroll-engine == 1: Row {
-                    title: @tr("Momentum");
-                    key: "scroll_zoom.momentum";
-                    Choice { accessible-label: @tr("Momentum"); model: Bridge.momentum-options; current-index <=> Bridge.momentum; }
-                }
-                Row {
                     title: @tr("Pinch threshold");
-                    subtitle: Bridge.scroll-engine == 1 ? "" : @tr("Only with the MacPadify scroll engine: Windows recognizes the pinch now");
+                    subtitle: Bridge.pinch-engine == 1 ? "" : @tr("Only while MacPadify does the pinch zoom");
                     key: "advanced.pinch_min_scale";
-                    TickSlider { ready: Bridge.scroll-engine == 1 && Bridge.zoom-in-out; label: @tr("Pinch threshold"); low: @tr("Sensitive"); high: @tr("Firm"); minimum: 0.02; maximum: 1; value <=> Bridge.pinch-min-scale; }
+                    TickSlider { ready: Bridge.pinch-engine == 1 && Bridge.zoom-in-out; label: @tr("Pinch threshold"); low: @tr("Sensitive"); high: @tr("Firm"); minimum: 0.02; maximum: 1; value <=> Bridge.pinch-min-scale; }
                 }
                 Row {
                     title: @tr("Rotate threshold (°)");

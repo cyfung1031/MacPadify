@@ -323,6 +323,7 @@ fn macpadifys_own_pointer_scroll_and_pinch_do_not_allocate() {
     let mut s = Settings::default();
     s.point_click.pointer_engine = mp_config::Engine::Macpadify;
     s.scroll_zoom.scroll_engine = mp_config::Engine::Macpadify;
+    s.scroll_zoom.pinch_engine = mp_config::Engine::Macpadify;
     let mut r = Rig::new(s);
     r.place(&[(400, 300)]);
     r.slide(200, 50, 50);

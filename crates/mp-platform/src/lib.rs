@@ -204,6 +204,9 @@ pub struct SuppressPolicy {
     pub pointer_motion: bool,
     /// Swallow wheel events the OS generates from the touchpad (MacPadify scrolls).
     pub wheel: bool,
+    /// With `wheel`: let the wheel through while Ctrl is down. That is how Windows' pinch zoom
+    /// reaches an app that knows no touchpad.
+    pub pass_zoom: bool,
     /// Swallow the clicks the OS makes of the touchpad's button while the engine claims them
     /// ([`click_gate`]): a bottom-left press, a three-finger press, a drag with drag lock.
     pub clicks: bool,

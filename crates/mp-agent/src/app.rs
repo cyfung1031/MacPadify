@@ -1268,7 +1268,7 @@ impl App {
                 }
             }
         }
-        let fallback = self.handover.fallback(&effective);
+        let fallback = self.handover.fallback();
         effective = self.handover.leave(effective);
         let needs_basics = self.handover.needs_basics();
         if needs_basics {

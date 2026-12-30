@@ -178,7 +178,7 @@ their values go to `[unknown]` and are restored to wherever the key lives then.
 | 3-finger tap with an action that does something: `look_up` when Look up is on that tap, or `tap_three` (same scope). The default Look up does (§2) | ThreeFingerTap = off |
 | 4-finger tap bound (same scope) | FourFingerTap = off |
 | scroll_engine=macpadify | pan = off |
-| scroll_engine=macpadify and zoom_in_out | ZoomEnabled = off (the engine's `Pinch` owns pinch) |
+| pinch_engine=macpadify and zoom_in_out | ZoomEnabled = off (the engine's `Pinch` owns pinch) |
 | secondary_click=bottom_left | rightClickZone = off, TwoFingerTap = off |
 | smart_zoom with an action, and secondary_click=two_finger | TwoFingerTap = off (the engine right-clicks; SETTINGS_SPEC §9 rule 7) |
 | dragging.style=double_tap | tapAndDrag = on (OS does it) |

@@ -135,6 +135,11 @@ impl ScrollRecognizer {
                 return Proposal::Possible;
             }
         };
+        if cfg.windows_pinch && anchor.pinched(&pair, cfg.pinch_min_scale) {
+            // Windows zooms with this touch, also when the hand drifts later.
+            self.state = State::Done;
+            return Proposal::Fail;
+        }
         let Some(pan) = anchor.pan(&pair).filter(|p| p.length() >= START_MM) else {
             // The flick is timed from the first motion, not from when the fingers came to rest.
             if anchor
@@ -438,6 +443,38 @@ mod tests {
         // v·τ = 0.125 mm/ms × 325 ms ≈ 40 mm, less the part below the stop speed.
         let coasted = total(&ev, true);
         assert!((30.0..42.0).contains(&coasted.y), "{coasted:?}");
+    }
+
+    /// Where Windows does the pinch zoom, a pinch does not turn into a scroll when the hand drifts, and
+    /// the next touch scrolls again.
+    #[test]
+    fn a_pinch_of_windows_never_scrolls() {
+        let pinch = || {
+            two()
+                .hold_ms(60)
+                .spread(15.0, 120)
+                .move_all(v(0.0, 15.0), 150)
+                .up_all()
+        };
+        let windows = EngineConfig {
+            windows_pinch: true,
+            ..cfg()
+        };
+        assert!(play(&windows, pinch()).is_empty());
+        assert!(
+            !play(&cfg(), pinch()).is_empty(),
+            "nobody zooms: it is a scroll"
+        );
+        let ev = play(
+            &windows,
+            pinch()
+                .hold_ms(300)
+                .down(&[v(40.0, 20.0), v(60.0, 20.0)])
+                .hold_ms(60)
+                .move_all(v(0.0, 15.0), 150)
+                .up_all(),
+        );
+        assert!((total(&ev, false).y - 15.0).abs() < 0.3);
     }
 
     #[test]

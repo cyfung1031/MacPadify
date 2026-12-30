@@ -1,19 +1,15 @@
-//! Two-finger pinch zoom, when `scroll_engine = macpadify`. GESTURE_ENGINE.md §4.4.
+//! Two-finger pinch zoom, when `pinch_engine = macpadify`. GESTURE_ENGINE.md §4.4.
 //!
 //! Begins once the distance between two settled fingers has changed by `pinch_min_scale`. Each
 //! `Change` carries the scale since the previous event, so their product is the whole zoom.
 
 use mp_core::Micros;
 
-use super::pair::{settled_pair, span, Anchor};
+use super::pair::{settled_pair, span, Anchor, MIN_SPAN_MM};
 use super::{Proposal, Recognizer, RecognizerId};
 use crate::config::EngineConfig;
 use crate::event::{EventBuf, GestureEvent, GestureKind, Phase};
 use crate::tracker::TouchState;
-
-/// Fingers closer than this, mm, are measured as this far apart: at a few millimetres the noise of
-/// the sensor is a large part of the distance.
-const MIN_SPAN_MM: f32 = 8.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum State {
@@ -100,15 +96,10 @@ impl Recognizer for PinchRecognizer {
                 return Proposal::Possible;
             }
         };
-        let from = anchor.span().length().max(MIN_SPAN_MM);
-        let now = span(&pair).length().max(MIN_SPAN_MM);
-        // Fingers that go the same way at different speeds are a scroll.
-        let scrolls = anchor.pan(&pair).is_some();
-        // False for a scale that is not a number.
-        let pinched = (now / from - 1.0).abs() >= cfg.pinch_min_scale;
-        if scrolls || !pinched {
+        if !anchor.pinched(&pair, cfg.pinch_min_scale) {
             return Proposal::Possible;
         }
+        let now = span(&pair).length().max(MIN_SPAN_MM);
         // The change up to here was needed to tell; zooming starts from this distance.
         self.state = State::Zooming(anchor, now);
         Proposal::Begin(EventBuf::one(Self::event(s.t, Phase::Begin, 1.0)))

@@ -173,6 +173,7 @@ pub(crate) mod testing {
             force_click_look_up: false,
             scroll: false,
             pinch: false,
+            windows_pinch: false,
             rotate: false,
             page_swipe_two: false,
             page_swipe_three: false,

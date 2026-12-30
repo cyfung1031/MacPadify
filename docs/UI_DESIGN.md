@@ -77,13 +77,13 @@ the same four switches, so that somebody who wants only the three-finger drag ge
 "Custom" in the picker says that the switches fit no preset; picking it changes nothing. The switch in the header is for all of MacPadify.
 
 **Point & Click**: Look up & data detectors (dropdown + action), Secondary click (dropdown),
-Tap to click (toggle), Tracking speed (slider 10 ticks), Click pressure (slider 3 stops, CAP),
-Force Click & haptic feedback (toggle, CAP), Haptic intensity (CAP), ▸ Fine tuning: Pointer
-engine (Windows / MacPadify), Acceleration, Ignore when a mouse is connected, tap timings.
+Tap to click (toggle), Tracking speed (slider 10 ticks), Pointer feel (Windows / Mac-style; Acceleration), Click pressure (slider 3 stops, CAP),
+Force Click & haptic feedback (toggle, CAP), Haptic intensity (CAP), ▸ Fine tuning:
+Ignore when a mouse is connected, tap timings.
 
-**Scroll & Zoom**: Natural scrolling, Zoom in or out, Smart zoom, Rotate,
-▸ Fine tuning: Scroll engine (Windows / MacPadify), Scrolling speed, Momentum
-(Off/Short/Natural/Long), pinch/rotate thresholds.
+**Scroll & Zoom**: Natural scrolling, Scrolling feel (Windows / Mac-style; with it Scrolling speed and
+Momentum: Off/Short/Natural/Long), Zoom in or out, Pinch feel (Windows / MacPadify), Smart zoom, Rotate,
+▸ Fine tuning: pinch/rotate thresholds.
 
 **More Gestures**: Swipe between pages, Swipe between desktops, Notification Center, Mission
 Control (Task View), App Exposé, Launchpad (Start), Show Desktop. Each row: dropdown/toggle +

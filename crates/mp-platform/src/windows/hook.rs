@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL};
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, SetWindowsHookExW, UnhookWindowsHookEx, LLMHF_INJECTED, MSLLHOOKSTRUCT,
     WH_MOUSE_LL, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL,
@@ -27,6 +28,7 @@ use crate::{Result, SuppressPolicy, Suppressor};
 
 static SUPPRESS_MOTION: AtomicBool = AtomicBool::new(false);
 static SUPPRESS_WHEEL: AtomicBool = AtomicBool::new(false);
+static PASS_ZOOM: AtomicBool = AtomicBool::new(false);
 static SUPPRESS_CLICKS: AtomicBool = AtomicBool::new(false);
 /// `crate::now()` of the last touchpad report, in microseconds (0 = none yet).
 static LAST_TOUCHPAD_REPORT: AtomicU64 = AtomicU64::new(0);
@@ -56,6 +58,17 @@ pub fn should_suppress(
         WM_MOUSEWHEEL | WM_MOUSEHWHEEL => wheel,
         _ => false,
     }
+}
+
+/// Whether the wheel is to be swallowed for `message`. Windows' pinch zoom may pass: the vertical
+/// wheel with Ctrl, which Windows holds down for it. **VERIFY** on hardware that the key state shows it.
+fn holds_wheel(message: u32, wheel: bool, pass_zoom: bool, ctrl: impl FnOnce() -> bool) -> bool {
+    wheel && !(pass_zoom && message == WM_MOUSEWHEEL && ctrl())
+}
+
+fn ctrl_is_down() -> bool {
+    // SAFETY: no arguments but a key code.
+    unsafe { GetAsyncKeyState(i32::from(VK_CONTROL.0)) < 0 }
 }
 
 /// The button of a click message, and whether it goes down.
@@ -105,7 +118,12 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
             info.dwExtraInfo,
             since,
             SUPPRESS_MOTION.load(Ordering::Relaxed),
-            SUPPRESS_WHEEL.load(Ordering::Relaxed),
+            holds_wheel(
+                wparam.0 as u32,
+                SUPPRESS_WHEEL.load(Ordering::Relaxed),
+                PASS_ZOOM.load(Ordering::Relaxed),
+                ctrl_is_down,
+            ),
         ) {
             return LRESULT(1);
         }
@@ -177,6 +195,7 @@ impl Suppressor for MouseHook {
     fn set_policy(&mut self, policy: SuppressPolicy) -> Result<()> {
         SUPPRESS_MOTION.store(policy.pointer_motion, Ordering::Relaxed);
         SUPPRESS_WHEEL.store(policy.wheel, Ordering::Relaxed);
+        PASS_ZOOM.store(policy.pass_zoom, Ordering::Relaxed);
         SUPPRESS_CLICKS.store(policy.clicks, Ordering::Relaxed);
         match (!policy.is_empty(), self.thread.is_some()) {
             (true, false) => self.thread = Some(Self::install()?),
@@ -258,6 +277,17 @@ mod tests {
         assert!(!click(WM_LBUTTONDOWN, 0, 0, false));
         assert!(!click(WM_LBUTTONUP, 0, 0, true));
         assert!(!click(WM_MOUSEMOVE, 0, 0, true));
+    }
+
+    #[test]
+    fn only_the_wheel_of_a_pinch_passes() {
+        for message in [WM_MOUSEWHEEL, WM_MOUSEHWHEEL] {
+            for (pass, ctrl) in [(false, false), (false, true), (true, false), (true, true)] {
+                let pinch = message == WM_MOUSEWHEEL && pass && ctrl;
+                assert_eq!(holds_wheel(message, true, pass, || ctrl), !pinch);
+                assert!(!holds_wheel(message, false, pass, || ctrl));
+            }
+        }
     }
 
     #[test]

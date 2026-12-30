@@ -44,6 +44,8 @@ pub struct EngineConfig {
     pub scroll: bool,
     /// Two-finger pinch zoom (MacPadify scroll engine with zoom on).
     pub pinch: bool,
+    /// Windows pinches: a scroll keeps out of it.
+    pub windows_pinch: bool,
     /// Two-finger rotate.
     pub rotate: bool,
     /// Two-finger horizontal page swipe.
@@ -179,7 +181,8 @@ impl EngineConfig {
             ),
             force_click_look_up: s.point_click.look_up == LookUp::ForceClick,
             scroll: macpadify_scroll,
-            pinch: macpadify_scroll && s.scroll_zoom.zoom_in_out,
+            pinch: s.scroll_zoom.zoom_in_out && !mp_config::windows_takes_pinch(s),
+            windows_pinch: mp_config::windows_takes_pinch(s),
             rotate: s.scroll_zoom.rotate,
             page_swipe_two: macpadify_scroll
                 && matches!(
@@ -269,6 +272,7 @@ mod tests {
         let mut s = Settings::default();
         s.point_click.pointer_engine = mp_config::Engine::Macpadify;
         s.scroll_zoom.scroll_engine = mp_config::Engine::Macpadify;
+        s.scroll_zoom.pinch_engine = mp_config::Engine::Macpadify;
         s.scroll_zoom.rotate = true;
         s.point_click.enabled = false;
         s.scroll_zoom.enabled = false;
@@ -294,6 +298,7 @@ mod tests {
         let mut s = Settings::default();
         s.point_click.pointer_engine = mp_config::Engine::Macpadify;
         s.scroll_zoom.scroll_engine = mp_config::Engine::Macpadify;
+        s.scroll_zoom.pinch_engine = mp_config::Engine::Macpadify;
         s.scroll_zoom.rotate = true;
         let c = EngineConfig::compile(&s, &DeviceInfo::mock()).basics();
         assert!(c.pointer && c.scroll && c.pinch && c.secondary_tap);

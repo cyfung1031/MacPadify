@@ -40,6 +40,17 @@ export component PointClickPane inherits ScrollView {
                 key: "point_click.tracking_speed";
                 TickSlider { label: @tr("Tracking speed"); low: @tr("Slow"); high: @tr("Fast"); value <=> Bridge.tracking-speed; }
             }
+            Row {
+                title: @tr("Pointer feel");
+                subtitle: @tr("Mac-style is precise when slow and far-reaching when fast");
+                key: "point_click.pointer_engine";
+                Choice { accessible-label: @tr("Pointer feel"); model: Bridge.engine-options; current-index <=> Bridge.pointer-engine; }
+            }
+            if Bridge.pointer-engine == 1: Row {
+                title: @tr("Acceleration");
+                key: "point_click.acceleration";
+                TickSlider { label: @tr("Acceleration"); low: @tr("Linear"); high: @tr("Strong"); value <=> Bridge.acceleration; }
+            }
             if Bridge.cap-click-force: Row {
                 title: @tr("Click");
                 key: "point_click.click_pressure";
@@ -56,21 +67,6 @@ export component PointClickPane inherits ScrollView {
                 TickSlider { label: @tr("Haptic intensity"); low: @tr("Light"); high: @tr("Strong"); value <=> Bridge.haptic-intensity; }
             }
             Disclosure {
-                Row {
-                    title: @tr("Pointer engine");
-                    subtitle: @tr("MacPadify uses a macOS-like acceleration curve");
-                    key: "point_click.pointer_engine";
-                    Choice {
-                        accessible-label: @tr("Pointer engine");
-                        model: Bridge.engine-options;
-                        current-index <=> Bridge.pointer-engine;
-                    }
-                }
-                if Bridge.pointer-engine == 1: Row {
-                    title: @tr("Acceleration");
-                    key: "point_click.acceleration";
-                    TickSlider { label: @tr("Acceleration"); low: @tr("Linear"); high: @tr("Strong"); value <=> Bridge.acceleration; }
-                }
                 Row {
                     title: @tr("Ignore touchpad when a mouse is connected");
                     key: "point_click.ignore_when_mouse_present";

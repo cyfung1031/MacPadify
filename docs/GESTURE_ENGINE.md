@@ -228,7 +228,7 @@ drops the oldest event in release builds, with an error logged.
 | `Tap` | `tap.rs` | 3, 4; 2 for double tap | `Tap{3}` (look up, or `tap_three`; only when its action does something), `Tap{4}`, `DoubleTap{2}` (smart zoom), `Tap{2}` (secondary click, only while smart zoom is on; SETTINGS_SPEC §9 rule 7). One-finger taps emit nothing: tap to click belongs to Windows | 40 |
 | `Click` | `click.rs` | any + button | `Click{Secondary}` (corner), `Click{Middle}` (three fingers), `Click{Force}` (look up), §4.6. Not a recognizer: it runs beside the owner | — |
 | `Scroll` | `scroll.rs` | 2 | `Scroll{dx,dy}` with momentum, `PageSwipe{dir}` (only if scroll_engine=macpadify), §4.3 | 50 |
-| `Pinch` | `pinch.rs` | 2 | `Pinch{scale}` (only if scroll_engine=macpadify; else OS), §4.4 | 55 |
+| `Pinch` | `pinch.rs` | 2 | `Pinch{scale}` (only if pinch_engine=macpadify; else OS), §4.4 | 55 |
 | `Rotate` | `rotate.rs` | 2 | `Rotate{deg}` discrete at threshold, §4.4 | 45 |
 | `Swipe` | `swipe.rs` | 3,4 | `Swipe{fingers, dir}` discrete | 60 |
 | `EdgeSwipe` | `edge.rs` | 2 from right edge | `EdgeSwipe{Right}` | 80 |
@@ -370,6 +370,8 @@ Only with `scroll_engine = macpadify`; Windows pans otherwise.
 - Momentum: when both fingers have lifted, the scroll goes on from the speed of the last 50 ms (at least
   0.05, at most 5 mm/ms) and decays exponentially (§6). Fingers that rested before they lifted throw
   nothing. It stops at a new touch, at a key press, or below 0.02 mm/ms.
+- While Windows does the pinch zoom, two fingers that change their distance by `pinch_min_scale` are its
+  pinch: they do not scroll until they have lifted.
 - A coasting scroll does not keep another touchpad from starting its own gesture
   (`mp-agent/src/ownership.rs`).
 

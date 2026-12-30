@@ -95,10 +95,11 @@ one that fits, or "Custom".
 | Key | Type / range | Default | macOS source | Strategy |
 |---|---|---|---|---|
 | `scroll_zoom.natural_scrolling` | bool | true | Natural scrolling | `OS` (`scrollDirectionReversed`) or ENG |
-| `scroll_zoom.scroll_engine` | `"windows"` \| `"macpadify"` | `"windows"` | — | `macpadify` = our pan + macOS inertia (ENG+SUP; Windows pan is off). It also takes over pinch and the two-finger page swipe (§9 rule 4) |
+| `scroll_zoom.scroll_engine` | `"windows"` \| `"macpadify"` | `"windows"` | — | `macpadify` = our pan + macOS inertia (ENG+SUP; Windows pan is off). It also takes over the two-finger page swipe (§9 rule 4) |
 | `scroll_zoom.scroll_speed` | 0.0‥1.0 | 0.5 | Accessibility ▸ Scrolling speed | ENG (macpadify engine only) |
 | `scroll_zoom.momentum` | off \| short \| natural \| long | natural | Accessibility ▸ "with inertia" | ENG (macpadify engine only) |
-| `scroll_zoom.zoom_in_out` | bool | true | Zoom in or out (pinch) | `OS` (`zoomEnabled`), or ENG with `scroll_engine = macpadify` (§9 rule 4) |
+| `scroll_zoom.zoom_in_out` | bool | true | Zoom in or out (pinch) | `OS` (`zoomEnabled`), or ENG with `pinch_engine = macpadify` (§9 rule 4) |
+| `scroll_zoom.pinch_engine` | `"windows"` \| `"macpadify"` | `"windows"` | — | Independent of `scroll_engine`. `macpadify` = Ctrl+wheel in steps, with a threshold the user sets (ENG); Windows pinch is off then |
 | `scroll_zoom.smart_zoom` | bool | true | Smart zoom (double-tap two fingers) | ENG → `bindings.smart_zoom` |
 | `scroll_zoom.rotate` | bool | false | Rotate | ENG → `bindings.rotate_cw/ccw` (default: none; many apps have no rotate) |
 
@@ -254,12 +255,12 @@ whole rule (both logged only).
    The action `none` claims nothing. The
    engine uses the same rule (`binding_in_use`), so a gesture taken from Windows is always recognized.
    Limitation: an app cannot get a Windows gesture back this way (§7).
-4. `scroll_engine = macpadify` ⇒ Windows pan is turned off (else double scrolling) and
-   `swipe_between_pages = two_finger_scroll` is recognized by our engine. The engine's `Pinch`
-   recognizer owns pinch in this mode (`GESTURE_ENGINE.md` §4.4): Windows pinch zoom is turned off, so
-   the two do not both zoom, `zoom_in_out` still reads On, and `validate` shows
-   `warn-zoom-macpadify-pinch` under the zoom row. Both apply only when the master switch and
-   `zoom_in_out` are on.
+4. Pointer, scrolling and pinch zoom are three choices of the user, each Windows' or MacPadify's, and none
+   changes another. `scroll_engine = macpadify` ⇒ Windows pan is turned off (else double scrolling) and
+   `swipe_between_pages = two_finger_scroll` is recognized by our engine. `pinch_engine = macpadify` with
+   `zoom_in_out` ⇒ Windows pinch zoom is turned off. With MacPadify's scrolling and Windows' pinch, a touch
+   that pinches never scrolls, and the mouse hook lets the wheel through while Ctrl is down, because that is
+   how Windows' pinch reaches an app that knows no touchpad.
 5. `pointer_engine = macpadify`, `scroll_engine = macpadify`, `secondary_click = bottom_left`,
    `dragging.style = double_tap_lock` and `bindings.click_three` need the suppressor. If the hook
    cannot be installed, the agent leaves these to Windows until it can, shows `warn-hook-missing`

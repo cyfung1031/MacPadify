@@ -22,6 +22,11 @@ pub const SECONDARY_CLICK: &[(&str, SecondaryClick)] = &[
 ];
 pub const ENGINE: &[(&str, Engine)] = &[
     ("Windows", Engine::Windows),
+    ("Mac-style", Engine::Macpadify),
+];
+/// MacPadify's pinch is no closer to a Mac than Windows', so it does not say so.
+pub const PINCH_ENGINE: &[(&str, Engine)] = &[
+    ("Windows", Engine::Windows),
     ("MacPadify", Engine::Macpadify),
 ];
 pub const PRESSURE: &[(&str, ClickPressure)] = &[
@@ -694,9 +699,6 @@ fn warning_id_text(message_id: &str) -> &'static str {
         "warn-binding-shadowed" => {
             "Another gesture uses this finger count and direction, so this action never runs."
         }
-        "warn-zoom-macpadify-pinch" => {
-            "Windows pinch zoom is off because the MacPadify scroll engine owns pinch."
-        }
         "warn-windows-pending" => {
             "Windows' touchpad settings are not all changed yet. Until they are, gestures that Windows still does itself are left to it. MacPadify keeps trying."
         }
@@ -792,6 +794,7 @@ pub fn install_options(b: &Bridge<'_>) {
     b.set_action_kind_options(labels(ACTION_KIND));
     b.set_mouse_options(labels(MOUSE));
     b.set_engine_options(labels(ENGINE));
+    b.set_pinch_engine_options(labels(PINCH_ENGINE));
     b.set_pressure_options(labels(PRESSURE));
     b.set_momentum_options(labels(MOMENTUM));
     b.set_page_swipe_options(labels(PAGE_SWIPE));
@@ -849,6 +852,7 @@ pub fn write(b: &Bridge<'_>, s: &Settings) {
     b.set_scroll_speed(z.scroll_speed);
     b.set_momentum(index_of(MOMENTUM, &z.momentum));
     b.set_zoom_in_out(z.zoom_in_out);
+    b.set_pinch_engine(index_of(PINCH_ENGINE, &z.pinch_engine));
     b.set_smart_zoom(z.smart_zoom);
     b.set_rotate(z.rotate);
 
@@ -956,6 +960,7 @@ pub fn read(b: &Bridge<'_>, base: &Settings) -> Settings {
     z.scroll_speed = b.get_scroll_speed();
     z.momentum = value_at(MOMENTUM, b.get_momentum(), z.momentum);
     z.zoom_in_out = b.get_zoom_in_out();
+    z.pinch_engine = value_at(PINCH_ENGINE, b.get_pinch_engine(), z.pinch_engine);
     z.smart_zoom = b.get_smart_zoom();
     z.rotate = b.get_rotate();
 
@@ -1293,6 +1298,7 @@ mod tests {
         table(&mut texts, LOOK_UP);
         table(&mut texts, SECONDARY_CLICK);
         table(&mut texts, ENGINE);
+        table(&mut texts, PINCH_ENGINE);
         table(&mut texts, PRESSURE);
         table(&mut texts, MOMENTUM);
         table(&mut texts, PAGE_SWIPE);

@@ -126,7 +126,7 @@ impl Handover {
         for key in &self.kept {
             match key {
                 K::PanEnabled => s.scroll_zoom.scroll_engine = Engine::Windows,
-                K::ZoomEnabled => s.scroll_zoom.zoom_in_out = false,
+                K::ZoomEnabled => s.scroll_zoom.pinch_engine = Engine::Windows,
                 // Windows clicks at the first of two taps.
                 K::TwoFingerTapEnabled => s.scroll_zoom.smart_zoom = false,
                 K::TapAndDragEnabled if s.dragging.style == DragStyle::DoubleTapLock => {
@@ -147,24 +147,24 @@ impl Handover {
         s
     }
 
-    /// `s` with the scrolling that Windows does not do yet. Pinch zoom is in [`Self::fallback`].
+    /// `s` with the scrolling that Windows does not do yet. Pinch zoom stays with whoever does it; what
+    /// Windows does not do yet is in [`Self::fallback`].
     pub fn keep_up(&self, mut s: Settings) -> Settings {
         if self.scrolls() {
             s.scroll_zoom.enabled = true;
             s.scroll_zoom.scroll_engine = Engine::Macpadify;
-            s.scroll_zoom.zoom_in_out = false;
+            if !mp_config::engine_takes_pinch(&s) {
+                s.scroll_zoom.pinch_engine = Engine::Windows;
+                s.scroll_zoom.zoom_in_out = !self.missing.contains(&K::ZoomEnabled);
+            }
         }
         s
     }
 
-    /// What else the engine has to do. `wanted`: the settings before anything was left to Windows.
-    pub fn fallback(&self, wanted: &Settings) -> Fallback {
-        // Windows scrolls but no longer zooms: MacPadify was to do both.
-        let alone = self.kept.contains(&K::PanEnabled)
-            && !self.kept.contains(&K::ZoomEnabled)
-            && mp_config::engine_takes_pinch(wanted);
+    /// What else the engine has to do.
+    pub fn fallback(&self) -> Fallback {
         Fallback {
-            pinch: alone || self.missing.contains(&K::ZoomEnabled),
+            pinch: self.missing.contains(&K::ZoomEnabled),
             secondary_tap: self.missing.contains(&K::TwoFingerTapEnabled),
         }
     }
@@ -273,6 +273,7 @@ mod tests {
         let copy = || Action::system(SystemAction::Copy);
         let mut s = Settings::default();
         s.scroll_zoom.scroll_engine = Engine::Macpadify;
+        s.scroll_zoom.pinch_engine = Engine::Macpadify;
         s.bindings.tap_four = copy();
         s.bindings.swipe_up_four = copy();
         s.gestures.swipe_between_pages = PageSwipe::TwoOrThree;
@@ -300,14 +301,13 @@ mod tests {
             let before = SystemPlan::from_settings(&s).0;
             for key in KEYS {
                 let after = SystemPlan::from_settings(&kept(&[key]).leave(s.clone())).0;
-                if before.get(&key) == Some(&0) && key != K::ZoomEnabled {
+                if before.get(&key) == Some(&0) {
                     let drags =
                         key == K::TapAndDragEnabled && s.dragging.style != DragStyle::DoubleTapLock;
                     assert!(drags || after.get(&key) != Some(&0), "{key:?}");
                 }
                 for other in KEYS {
-                    let with_scrolling = key == K::PanEnabled && other == K::ZoomEnabled;
-                    if other != key && !with_scrolling {
+                    if other != key {
                         assert_eq!(after.get(&other), before.get(&other), "{key:?} {other:?}");
                     }
                 }
@@ -329,16 +329,24 @@ mod tests {
     fn pinch_zoom_is_kept_when_only_scrolling_is_left_to_windows() {
         let run = |keys: &[K]| {
             let h = kept(keys);
-            h.fallback(&greedy()).add_to(compiled(&h.leave(greedy())))
+            h.fallback().add_to(compiled(&h.leave(greedy())))
         };
         let c = run(&[K::PanEnabled]);
         assert!(!c.scroll && c.pinch);
         assert!(!run(&[K::PanEnabled, K::ZoomEnabled]).pinch);
         let mut s = greedy();
         s.scroll_zoom.zoom_in_out = false;
-        let none = Fallback::default();
-        assert_eq!(kept(&[K::PanEnabled]).fallback(&s), none, "zoom is off");
-        assert_eq!(Handover::default().fallback(&greedy()), none);
+        assert!(
+            !compiled(&kept(&[K::PanEnabled]).leave(s)).pinch,
+            "zoom is off"
+        );
+        // The other way round: Windows was to scroll and does not yet.
+        let mut s = Settings::default();
+        s.scroll_zoom.pinch_engine = Engine::Macpadify;
+        let c = compiled(&missing(&[K::PanEnabled]).keep_up(s));
+        assert!(c.scroll && c.pinch);
+        let c = compiled(&missing(&[K::PanEnabled]).keep_up(Settings::default()));
+        assert!(c.scroll && !c.pinch && c.windows_pinch);
     }
 
     /// Changed in the registry, Windows may follow only after a sign-out: what it did before is left
@@ -396,7 +404,7 @@ mod tests {
         off.bindings.smart_zoom = Action::None;
         let run = |h: &Handover| {
             let c = compiled(&h.keep_up(nothing_of(&off))).basics();
-            h.fallback(&off).add_to(c)
+            h.fallback().add_to(c)
         };
 
         let h = missing(&[K::PanEnabled]);

@@ -108,12 +108,14 @@ started and after some use.
 - [ ] Secondary click in the bottom right corner, then in the bottom left one.
 - [ ] Nothing happens that you did not mean: rest your palm, type, and scroll fast for a few minutes.
 
-**MacPadify's own engines** (under **Fine tuning**)
-- [ ] **Pointer engine → MacPadify**: slow movement is precise, fast movement crosses the screen, and the pointer
+**Mac-style feel** (under **Point & Click** and **Scroll & Zoom**; each is a choice of its own)
+- [ ] **Pointer feel → Mac-style**: slow movement is precise, fast movement crosses the screen, and the pointer
       never stops or jumps. Say how it compares with a Mac if you have one.
-- [ ] **Scroll engine → MacPadify**: scrolling follows the fingers, runs on after a flick and stops when you touch
-      the pad. Try a browser, Explorer and Office. Pinch zoom works, and a two-finger swipe goes back a page.
-- [ ] Set both back to **Windows**: everything is as before.
+- [ ] **Scrolling feel → Mac-style**: scrolling follows the fingers, runs on after a flick and stops when you touch
+      the pad. Try a browser, Explorer and Office. A two-finger swipe goes back a page, and pinch zoom works
+      as before, without scrolling along.
+- [ ] **Pinch feel → MacPadify**: say which of the two you like better.
+- [ ] Set all three back to **Windows**: everything is as before.
 
 **Actions, apps and the window**
 - [ ] Give a gesture a shortcut of your own with **Record**, and another one a program to start.

@@ -373,6 +373,7 @@ pub fn suppress_policy(s: &Settings) -> SuppressPolicy {
     SuppressPolicy {
         pointer_motion: mp_config::runs_macpadify_pointer(s),
         wheel: mp_config::runs_macpadify_scroll(s),
+        pass_zoom: mp_config::runs_macpadify_scroll(s) && mp_config::windows_takes_pinch(s),
         clicks: s.point_click.secondary_click == SecondaryClick::BottomLeft
             || s.dragging.style == mp_config::DragStyle::DoubleTapLock
             || mp_config::binding_in_use(s, "click_three", &s.bindings.click_three),
@@ -443,9 +444,16 @@ mod tests {
             with(|s| s.scroll_zoom.scroll_engine = Engine::Macpadify),
             SuppressPolicy {
                 wheel: true,
+                pass_zoom: true,
                 ..none
             }
         );
+        let both = with(|s| {
+            s.scroll_zoom.scroll_engine = Engine::Macpadify;
+            s.scroll_zoom.pinch_engine = Engine::Macpadify;
+        });
+        assert!(both.wheel && !both.pass_zoom);
+        assert!(with(|s| s.scroll_zoom.pinch_engine = Engine::Macpadify).is_empty());
         let clicks = SuppressPolicy {
             clicks: true,
             ..none

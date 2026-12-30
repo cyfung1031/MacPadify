@@ -367,8 +367,8 @@ msgstr "ゆるい"
 msgid "MacPadify"
 msgstr "MacPadify"
 
-msgid "MacPadify adds macOS-style momentum"
-msgstr "MacPadify が macOS のような慣性を加えます"
+msgid "Mac-style keeps gliding after you lift your fingers"
+msgstr "Mac 風では、指を離したあとも滑らかに動き続けます"
 
 msgid "MacPadify could not put the Windows touchpad settings back: {}."
 msgstr "MacPadify は Windows のタッチパッド設定を元に戻せませんでした: {}。"
@@ -400,8 +400,8 @@ msgstr "MacPadify はまだ管理者権限で動作しています。権限を�
 msgid "MacPadify then also starts when you sign in. If you close this window without choosing, it starts with the three-finger drag only."
 msgstr "以後、サインイン時にも MacPadify が起動します。選択せずにこのウインドウを閉じると、3 本指のドラッグのみで始まります。"
 
-msgid "MacPadify uses a macOS-like acceleration curve"
-msgstr "MacPadify は macOS に近い加速カーブを使います"
+msgid "Mac-style is precise when slow and far-reaching when fast"
+msgstr "Mac 風では、ゆっくり動かすと精密に、速く動かすと遠くまで動きます"
 
 msgid "Magnifier Toggle"
 msgstr "拡大鏡のオン/オフ"
@@ -532,8 +532,8 @@ msgstr "オフ: 代わりに 3 本指でスワイプします"
 msgid "On"
 msgstr "オン"
 
-msgid "Only with the MacPadify scroll engine: Windows recognizes the pinch now"
-msgstr "MacPadify のスクロールエンジンでのみ使えます: 現在は Windows がピンチを認識しています"
+msgid "Only while MacPadify does the pinch zoom"
+msgstr "ピンチによるズームを MacPadify が行うときのみ"
 
 msgid "Open Settings"
 msgstr "設定を開く"
@@ -601,8 +601,8 @@ msgstr "ポイントとクリック"
 msgid "Pointer"
 msgstr "ポインター"
 
-msgid "Pointer engine"
-msgstr "ポインターエンジン"
+msgid "Pointer feel"
+msgstr "ポインタの感触"
 
 msgid "Pointer, scrolling, zoom and the secondary click go on"
 msgstr "ポインター、スクロール、ズーム、副ボタンのクリックは引き続き使えます"
@@ -721,8 +721,8 @@ msgstr "上で選んだタッチパッドの生の入力を、不具合報告用
 msgid "Scroll & Zoom"
 msgstr "スクロールとズーム"
 
-msgid "Scroll engine"
-msgstr "スクロールエンジン"
+msgid "Scrolling feel"
+msgstr "スクロールの感触"
 
 msgid "Scroll left or right with two fingers"
 msgstr "2 本指で左右にスクロール"
@@ -789,6 +789,12 @@ msgstr "ジェスチャがまだ Windows の設定どおりに動く場合は、
 
 msgid "Sign out of Windows and in again to finish. Until then MacPadify goes on with scrolling, pinch zoom or right-clicks that Windows may not do yet, even while it is off."
 msgstr "完了するには、サインアウトしてからサインインし直してください。それまでは、Windows がまだ行わない可能性のあるスクロール、ピンチによるズーム、右クリックを、オフの間も MacPadify が続けます。"
+
+msgid "Pinch feel"
+msgstr "ピンチの感触"
+
+msgid "Mac-style"
+msgstr "Mac 風"
 
 msgid "Slide two fingers to scroll"
 msgstr "2 本の指を滑らせてスクロール"
@@ -1135,8 +1141,8 @@ msgstr "確認画面を承認したアカウントを Windows から取得でき
 msgid "Windows does this now, with its own settings. Your choices here are kept"
 msgstr "現在は Windows が独自の設定で処理しています。ここでの選択内容は保持されます"
 
-msgid "Windows pinch zoom is off because the MacPadify scroll engine owns pinch."
-msgstr "MacPadify のスクロールエンジンがピンチを処理するため、Windows のピンチズームはオフです。"
+msgid "MacPadify zooms in steps, and you can set how soon it starts"
+msgstr "MacPadify は段階的にズームし、始まるまでの指の動きを調整できます"
 
 msgid "Windows' touchpad settings are not all changed yet. Until they are, gestures that Windows still does itself are left to it. MacPadify keeps trying."
 msgstr "Windows のタッチパッド設定の一部がまだ変更されていません。それまでは、Windows がまだ行っているジェスチャは Windows に任せます。MacPadify は再試行を続けます。"

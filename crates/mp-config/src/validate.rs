@@ -15,7 +15,6 @@ use serde::{Deserialize, Serialize};
 use crate::action::{Action, KeyChord};
 use crate::chord::ChordError;
 use crate::schema::*;
-use crate::system_plan::engine_takes_pinch;
 
 /// Lower bound of `advanced.finger_settle_ms` (quarantine before a new finger affects motion).
 /// Below about two report intervals (~10 ms each, references/windows-precision-touchpad.md §5,
@@ -118,15 +117,6 @@ pub fn normalize(s: &mut Settings) -> Vec<Warning> {
     let in_effect = s.in_effect();
     for key in shadowed_bindings(&in_effect) {
         w.push(Warning::new(key, "warn-binding-shadowed"));
-    }
-
-    // Rule 4 is an advisory, not a change: while the engine takes pinch, Windows pinch zoom is
-    // off (`system_plan`), so say why the zoom row still reads On.
-    if engine_takes_pinch(&in_effect) {
-        w.push(Warning::new(
-            "scroll_zoom.zoom_in_out",
-            "warn-zoom-macpadify-pinch",
-        ));
     }
 
     // Rule 5 is runtime (hook install failure) and reported by the agent, not here.
@@ -423,34 +413,16 @@ mod tests {
     }
 
     #[test]
-    fn second_pass_changes_nothing_and_repeats_only_advisories() {
-        // Forced changes are reported by the first pass only. The pinch advisory describes a
-        // state, so the second pass reports it again while that state holds.
+    fn second_pass_changes_nothing_and_reports_nothing() {
         let mut s = Settings::default();
         s.point_click.tracking_speed = 9.0;
         s.dragging.style = DragStyle::ThreeFinger;
         s.gestures.mission_control = FingerChoice::Three;
         s.gestures.swipe_between_pages = PageSwipe::Three;
         s.general.language = "  ".into();
-        s.scroll_zoom.scroll_engine = Engine::Macpadify;
-        let first = normalize(&mut s);
-        assert!(first.contains(&Warning::new(
-            "scroll_zoom.zoom_in_out",
-            "warn-zoom-macpadify-pinch"
-        )));
-        assert!(
-            first.len() > 1,
-            "the first pass must report the forced changes"
-        );
+        assert!(!normalize(&mut s).is_empty(), "the forced changes");
         let once = s.clone();
-        assert_eq!(
-            normalize(&mut s),
-            vec![Warning::new(
-                "scroll_zoom.zoom_in_out",
-                "warn-zoom-macpadify-pinch"
-            )],
-            "second pass: only the advisory"
-        );
+        assert_eq!(normalize(&mut s), vec![]);
         assert_eq!(s, once);
     }
 
@@ -634,39 +606,6 @@ mod tests {
             "{w:?}"
         );
         assert_eq!(s.gestures.swipe_between_pages, PageSwipe::TwoFingerScroll);
-    }
-
-    // ───────────── advisory: the engine takes pinch ─────────────
-
-    fn pinch_advisory() -> (String, String) {
-        (
-            "scroll_zoom.zoom_in_out".into(),
-            "warn-zoom-macpadify-pinch".into(),
-        )
-    }
-
-    #[test]
-    fn pinch_advisory_only_while_the_engine_takes_pinch() {
-        // Advisory, not a forced change: reported on every pass while it holds, and only when
-        // Windows pinch zoom is off because of the engine.
-        for (engine, zoom, enabled, want) in [
-            (Engine::Macpadify, true, true, true),
-            (Engine::Macpadify, false, true, false),
-            (Engine::Windows, true, true, false),
-            (Engine::Macpadify, true, false, false),
-        ] {
-            let mut s = Settings::default();
-            s.scroll_zoom.scroll_engine = engine;
-            s.scroll_zoom.zoom_in_out = zoom;
-            s.general.enabled = enabled;
-            for pass in 1..=2 {
-                assert_eq!(
-                    warns(&mut s).contains(&pinch_advisory()),
-                    want,
-                    "{engine:?}, zoom {zoom}, enabled {enabled}, pass {pass}"
-                );
-            }
-        }
     }
 
     // ───────────── ranges: clamping ─────────────

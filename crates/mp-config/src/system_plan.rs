@@ -58,10 +58,16 @@ pub fn runs_macpadify_scroll(s: &Settings) -> bool {
     s.scroll_zoom.scroll_engine == Engine::Macpadify
 }
 
-/// Whether the engine, rather than Windows, performs pinch zoom for `s`. Pinch zoom belongs to
-/// the scroll engine.
+/// Whether the engine, rather than Windows, performs pinch zoom for `s`.
 pub fn engine_takes_pinch(s: &Settings) -> bool {
-    s.general.enabled && s.scroll_zoom.zoom_in_out && runs_macpadify_scroll(s)
+    s.general.enabled
+        && s.scroll_zoom.zoom_in_out
+        && s.scroll_zoom.pinch_engine == Engine::Macpadify
+}
+
+/// Whether Windows performs pinch zoom for `s`.
+pub fn windows_takes_pinch(s: &Settings) -> bool {
+    s.scroll_zoom.zoom_in_out && s.scroll_zoom.pinch_engine == Engine::Windows
 }
 
 /// Whether a two-finger double tap does something: smart zoom is on and has an action.
@@ -470,6 +476,7 @@ mod tests {
         use SystemTouchpadKey as K;
         let mut s = Settings::default();
         s.scroll_zoom.scroll_engine = Engine::Macpadify;
+        s.scroll_zoom.pinch_engine = Engine::Macpadify;
         let owned = SystemPlan::from_settings(&s);
         let plan = owned.clone().without_gesture_ownership(&s);
         assert!(!plan.0.contains_key(&K::ThreeFingerSlideEnabled));
@@ -729,32 +736,32 @@ mod tests {
         }
     }
 
-    /// Exactly one of Windows and MacPadify scrolls and zooms.
+    /// Exactly one of Windows and MacPadify scrolls, and one zooms. The user picks each on its own.
     #[test]
-    fn the_scroll_engine_takes_scrolling_and_pinch_from_windows() {
+    fn scrolling_and_pinch_are_taken_from_windows_separately() {
         use SystemTouchpadKey as K;
-        for (engine, zoom, pan_want, zoom_want) in [
-            (Engine::Windows, true, 1, 1),
-            (Engine::Windows, false, 1, 0),
-            (Engine::Macpadify, true, 0, 0),
-            (Engine::Macpadify, false, 0, 0),
-        ] {
-            let mut s = Settings::default();
-            s.scroll_zoom.scroll_engine = engine;
-            s.scroll_zoom.zoom_in_out = zoom;
-            let plan = SystemPlan::from_settings(&s);
-            assert_eq!(
-                (plan.0[&K::PanEnabled], plan.0[&K::ZoomEnabled]),
-                (pan_want, zoom_want),
-                "{engine:?}, zoom {zoom}"
-            );
-            assert_eq!(
-                engine_takes_pinch(&s),
-                engine == Engine::Macpadify && zoom,
-                "{engine:?}, zoom {zoom}"
-            );
-            s.general.enabled = false;
-            assert!(!engine_takes_pinch(&s));
+        for scroll in [Engine::Windows, Engine::Macpadify] {
+            for pinch in [Engine::Windows, Engine::Macpadify] {
+                for zoom in [true, false] {
+                    let mut s = Settings::default();
+                    s.scroll_zoom.scroll_engine = scroll;
+                    s.scroll_zoom.pinch_engine = pinch;
+                    s.scroll_zoom.zoom_in_out = zoom;
+                    let case = format!("{scroll:?} {pinch:?} {zoom}");
+                    let plan = SystemPlan::from_settings(&s);
+                    let windows = pinch == Engine::Windows && zoom;
+                    assert_eq!(
+                        plan.0[&K::PanEnabled],
+                        u32::from(scroll == Engine::Windows),
+                        "{case}"
+                    );
+                    assert_eq!(plan.0[&K::ZoomEnabled], u32::from(windows), "{case}");
+                    assert_eq!(windows_takes_pinch(&s), windows, "{case}");
+                    assert_eq!(engine_takes_pinch(&s), zoom && !windows, "{case}");
+                    s.general.enabled = false;
+                    assert!(!engine_takes_pinch(&s));
+                }
+            }
         }
     }
 }

@@ -71,6 +71,7 @@ impl Settings {
         if !s.scroll_zoom.enabled {
             let z = &mut s.scroll_zoom;
             z.scroll_engine = Engine::Windows;
+            z.pinch_engine = Engine::Windows;
             z.zoom_in_out = false;
             z.smart_zoom = false;
             z.rotate = false;
@@ -347,6 +348,8 @@ pub struct ScrollZoom {
     pub momentum: Momentum,
     /// Pinch to zoom.
     pub zoom_in_out: bool,
+    /// Who zooms: Windows, or MacPadify in steps of the wheel with Ctrl.
+    pub pinch_engine: Engine,
     /// Smart zoom: double-tap with two fingers.
     pub smart_zoom: bool,
     /// Rotate with two fingers.
@@ -362,6 +365,7 @@ impl Default for ScrollZoom {
             scroll_speed: 0.5,
             momentum: Momentum::Natural,
             zoom_in_out: true,
+            pinch_engine: Engine::Windows,
             smart_zoom: true,
             rotate: false,
         }
