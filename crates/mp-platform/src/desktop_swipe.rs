@@ -388,6 +388,25 @@ mod tests {
         assert_eq!(w.did, []);
     }
 
+    /// The fingers go on, back or lift after the shortcut has done it.
+    #[test]
+    fn a_shortcut_that_went_at_the_distance_is_not_sent_again() {
+        for commit in [true, false] {
+            let (send, steps_in) = channel();
+            let player = std::thread::spawn(move || {
+                for step in steps(true, &[8.0, 13.0, 40.0, 3.0, 20.0], commit) {
+                    send.send(step).unwrap();
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            });
+            let mut w = Windows::new(0, 3);
+            w.follows = false;
+            run(&mut w, &steps_in);
+            player.join().unwrap();
+            assert_eq!(w.did, [Did::Shortcut(true)], "commit {commit}");
+        }
+    }
+
     #[test]
     fn a_swipe_windows_ignored_or_lost_is_made_up_for_once() {
         let mut w = Windows::new(0, 3);

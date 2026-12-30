@@ -1153,6 +1153,22 @@ mod tests {
         }
     }
 
+    /// Some touchpads say nothing while the fingers rest: how fast they were before does not count.
+    #[test]
+    fn fingers_that_rested_unheard_have_no_speed() {
+        for (rest, ends) in [(8, Phase::End), (100, Phase::Cancel)] {
+            let c = following();
+            let mut r = SwipeRecognizer::new();
+            run(&mut r, &c, 4, &line(Vec2::new(-9.0, 0.0), 6));
+            let mut lifted = none(48 + rest);
+            lifted.ids_changed = true;
+            let Proposal::End(ev) = r.update(&lifted, &c) else {
+                panic!("it ends");
+            };
+            assert_eq!(ev[0].phase, ends, "after {rest} ms");
+        }
+    }
+
     #[test]
     fn a_followed_swipe_that_goes_back_does_not_count() {
         let out = || four().move_all(v(-25.0, 0.0), 200);
