@@ -51,7 +51,8 @@ static void home(){ for(int i=0;i<3&&front().find("Probe")==std::string::npos;i+
 static void all(const char* cfg){ printf("== %s\n",cfg); fflush(stdout); home();
   swipe("left",-1,0,32,true); home(); swipe("left",-1,0,32,false); swipe("right",1,0,32,false); home(); swipe("up",0,-1,24,true); home(); swipe("up",0,-1,24,false); swipe("down",0,1,24,false); home(); swipe("down",0,1,24,false); home(); printf("\n"); fflush(stdout); }
 static HWND window(COLORREF c,const wchar_t* t){ HWND h=CreateWindowW(L"Probe",t,WS_OVERLAPPEDWINDOW,0,0,W,H,0,0,0,0); SetClassLongPtrW(h,GCLP_HBRBACKGROUND,0); SetWindowLongPtrW(h,GWLP_USERDATA,c); ShowWindow(h,SW_MAXIMIZE); SetForegroundWindow(h); pump(700); return h; }
-static LRESULT CALLBACK wp(HWND h,UINT m,WPARAM w,LPARAM l){ if(m==WM_PAINT){ PAINTSTRUCT p; HDC d=BeginPaint(h,&p); HBRUSH b=CreateSolidBrush((COLORREF)GetWindowLongPtrW(h,GWLP_USERDATA)); RECT r; GetClientRect(h,&r); FillRect(d,&r,b); DeleteObject(b); EndPaint(h,&p); return 0;} return DefWindowProcW(h,m,w,l); }
+static bool logm; extern std::string& mlog();
+static LRESULT CALLBACK wp(HWND h,UINT m,WPARAM w,LPARAM l){ if(logm){ const char*n=m==0x246?" DOWN":m==0x247?" UP":m==0x24C?" CAPTURECHANGED":m==0x201?" MOUSEDOWN":m==0x204?" RIGHTDOWN":m==0x202?" MOUSEUP":m==0x119?" GESTURE":m==0x24A?" LEAVE":0; if(n) mlog()+=n; } if(m==WM_PAINT){ PAINTSTRUCT p; HDC d=BeginPaint(h,&p); HBRUSH b=CreateSolidBrush((COLORREF)GetWindowLongPtrW(h,GWLP_USERDATA)); RECT r; GetClientRect(h,&r); FillRect(d,&r,b); DeleteObject(b); EndPaint(h,&p); return 0;} return DefWindowProcW(h,m,w,l); }
 static const double PI=3.14159265358979; static int raws;
 static LRESULT CALLBACK rp(HWND h,UINT m,WPARAM w,LPARAM l){ if(m==WM_INPUT) raws++; return DefWindowProcW(h,m,w,l); }
 static HWND rawwin(){ WNDCLASSW w{}; w.lpfnWndProc=rp; w.lpszClassName=L"Raw"; RegisterClassW(&w); return CreateWindowW(L"Raw",L"",0,0,0,0,0,0,0,0,0); }
@@ -70,28 +71,25 @@ static void hold(F b,int n){ lift(b); for(int i=0;i<n;i++) send(b,{},0,0); last=
 static void move(F b,F m,int n,bool quiet=false){ lift(b); for(int i=0;i<=n;i++) send(b,m,(double)i/n,0); last=b; lastm=m; if(!quiet){ for(int i=0;i<15;i++) send(b,m,1,0); brief(); } }
 static void start(const char*n,int a){ home(); printf("\n %s %d:",n,a); last={}; }
 static void end(){ lift({}); last={}; pump(1200); printf(" lifted:"); brief(); printf(" D%d",desktop()); fflush(stdout); }
+static HSYNTHETICPOINTERDEVICE tdev; static bool both;
+static void touch(int n,double dx,double dy,int state,bool first){ POINTER_TYPE_INFO q[5]{}; for(int i=0;i<n;i++){ auto&t=q[i].touchInfo; q[i].type=PT_TOUCH; t.pointerInfo.pointerType=PT_TOUCH; t.pointerInfo.pointerId=i; t.pointerInfo.pointerFlags=state?POINTER_FLAG_UP:(POINTER_FLAG_INRANGE|POINTER_FLAG_INCONTACT|(first?POINTER_FLAG_DOWN:POINTER_FLAG_UPDATE)); int x=(int)(W*.62+i*W*.07+dx),y=(int)(H*.7+dy); t.pointerInfo.ptPixelLocation={x,y}; t.touchMask=TOUCH_MASK_CONTACTAREA; t.rcContact={x-4,y-4,x+4,y+4}; }
+  if(!InjectSyntheticPointerInput(tdev,q,n)) printf(" [touch %lu]",GetLastError()); if(both) frame(dx*32/(W*.5),dy*.08,state); else pump(8); }
+static std::string msgs; std::string& mlog(){return msgs;}
+static void touchrun(const char*w,int n,std::vector<P> v,int silent=0){ home(); msgs=""; printf("\n %s, %d fingers:",w,n); double x=0,y=0; if(both)for(int i=0;i<5;i++)frame(0,0,0); touch(n,0,0,0,true); touch(n,0,0,0,false); for(auto p:v){ int k=(int)(hypot(p.x-x,p.y-y)/12)+1; for(int i=1;i<=k;i++) touch(n,x+(p.x-x)*i/k,y+(p.y-y)*i/k,0,false); x=p.x;y=p.y; if(silent) pump(1000); else for(int i=0;i<25;i++) touch(n,x,y,0,false); char g[90]; sprintf_s(g,"%s%s %d %d,%d",both?"both ":"",w,n,(int)x,(int)y); for(char*q=g;*q;q++)if(*q==':')*q=' '; look(g,true); } touch(n,x,y,1,false); pump(1300); printf("\n    lifted:"); brief(); printf(" D%d window got:%s",desktop(),msgs.c_str()); fflush(stdout); }
 int main(){ CoInitializeEx(0,COINIT_APARTMENTTHREADED); SetProcessDPIAware(); W=GetSystemMetrics(0);H=GetSystemMetrics(1); CreateDirectoryA("pics",0);
   auto c2=(Create2)GetProcAddress(GetModuleHandleW(L"user32"),"CreateSyntheticPointerDevice2"); printf("screen %dx%d, CreateSyntheticPointerDevice2 %s\n",W,H,c2?"present":"MISSING"); if(!c2) return 0;
   Params p{(POINTER_INPUT_TYPE)5,5,POINTER_FEEDBACK_NONE,0,10000,6000,1}; dev=c2(&p); printf("device %p error %lu\n",(void*)dev,dev?0:GetLastError()); if(!dev){ p.opt=3; dev=c2(&p); printf("gesture only %p error %lu\n",(void*)dev,dev?0:GetLastError()); } if(!dev) return 0;
   WNDCLASSW wc{}; wc.lpfnWndProc=wp; wc.lpszClassName=L"Probe"; wc.hCursor=LoadCursor(0,IDC_ARROW); RegisterClassW(&wc);
   window(RGB(220,20,20),L"Red"); look("start",true); chord('D'); window(RGB(20,20,220),L"Blue"); look("second desktop",true); chord(VK_LEFT); look("first again",true);
   key(VK_ESCAPE,0);key(VK_ESCAPE,1); pump(600); values("at start");
-  put(L"ThreeFingerSlideEnabled",0); put(L"ThreeFingerTapEnabled",0); put(L"FourFingerUp",2);put(L"FourFingerLeft",4);put(L"FourFingerRight",4);put(L"FourFingerDown",0); put(L"FourFingerSlideEnabled",0xFFFF); notify(); if(auto c=cache()){c->OnSettingChanged(0x11);c->OnSettingChanged(0x0F);c->Release();} pump(500); values("custom");
-  F fg{{45,22},{57,20},{69,22}}, th{{38,48}};
-  // Resting thumb, three fingers move.
-  for(double dl:{0.,30.,200.}) for(P m:{P{-24,0},P{0,-18}}){ start("resting thumb",(int)dl); hold({{38,48}},(int)(dl/10)+1); move({{38,48},{45,22},{57,20},{69,22}},{{0,0},m,m,m},60); end(); }
-  for(P m:{P{-24,0},P{0,-18}}){ start("fingers first, thumb rests after 100 ms",0); hold({{NAN,0},{45,22},{57,20},{69,22}},10); move({{38,48},{45,22},{57,20},{69,22}},{{0,0},m,m,m},60); end(); }
-  for(double k:{.05,.1,.2,.4}) for(P m:{P{-24,0},P{0,-18}}){ start("thumb moves percent",(int)(k*100)); hold({{38,48}},20); move({{38,48},{45,22},{57,20},{69,22}},{{m.x*k,m.y*k},m,m,m},60); end(); }
-  // Thumb and three fingers: pinch and spread.
-  for(double a:{45.,70.,90.,20.}){ double c=cos(a*PI/180),s=sin(a*PI/180); for(double sh:{.5,.3,.7}) for(int in:{1,-1}){ start(in>0?"pinch, angle*100+thumb share":"spread, angle*100+thumb share",(int)(a*100+sh*100)); double L=24; P tm{c*L*sh*in,-s*L*sh*in},fm{-c*L*(1-sh)*in,s*L*(1-sh)*in}; P tb{40,45}; F b{tb,{45.+(in<0?0:8),24.-(in<0?0:4)},{56,18},{67,22}}; move(b,{tm,fm,fm,fm},50); end(); } }
-  // A fourth finger lands during a three-finger drag.
-  for(double d:{0.5,1.,2.,4.,10.}){ start("fourth finger after mm*10",(int)(d*10)); F b{{45,25},{57,22},{69,25},{NAN,0}}; P m{-d,0}; move(b,{m,m,m,m},20,true); F b2{{45-d,25},{57-d,22},{69-d,25},{80,28}}; P n{-20,0}; move(b2,{n,n,n,n},50); end(); }
-  { start("four fingers left 20, one lifts, on left 15",0); F b{{55,25},{67,22},{79,25},{90,28}}; P m{-20,0}; move(b,{m,m,m,m},50,true); F c{{35,25},{47,22},{59,25},{NAN,0}}; P n{-15,0}; move(c,{n,n,n,n},40); end(); }
-  { start("one of four lifts at once, three go left",0); F b{{55,25},{67,22},{79,25},{90,28}}; P m{-1,0}; move(b,{m,m,m,m},5,true); F c{{54,25},{66,22},{78,25},{NAN,0}}; P n{-20,0}; move(c,{n,n,n,n},50); end(); }
-  // When the direction is decided.
-  for(double d=4;d<7.6;d+=.4) path("down x10 then left",{{0,d},{-24,d}},(int)(d*10+.5));
-  for(double d=4;d<7.6;d+=.4) path("left x10 then down",{{-d,0},{-d,24}},(int)(d*10+.5));
-  for(int a:{132,134,136,138,222,224,226,228}) path("angle",{{cos(a*PI/180)*24,-sin(a*PI/180)*24}},a);
-  for(double d=5;d<9.1;d+=.5) path("angle 130, mm*10",{{cos(130*PI/180)*d,-sin(130*PI/180)*d}},(int)(d*10+.5));
-  for(double d=4;d<8;d+=.5) path("up mm*10",{{0,-d}},(int)(d*10+.5));
+  put(L"ThreeFingerSlideEnabled",0); put(L"ThreeFingerTapEnabled",0); put(L"FourFingerTapEnabled",0); put(L"FourFingerSlideEnabled",0); notify(); if(auto c=cache()){c->OnSettingChanged(0x11);c->OnSettingChanged(0x0F);c->OnSettingChanged(0x10);c->Release();} pump(500); values("all off");
+  DWORD g=99,gz=4; RegGetValueW(HKEY_CURRENT_USER,L"Control Panel\\Desktop",L"TouchGestureSetting",RRF_RT_REG_DWORD,0,&g,&gz); printf("touch gestures setting %lu, digitizer %x, max touches %d\n",g,GetSystemMetrics(94),GetSystemMetrics(95));
+  tdev=CreateSyntheticPointerDevice(PT_TOUCH,5,POINTER_FEEDBACK_NONE); printf("touch device %p %lu, digitizer %x\n",(void*)tdev,tdev?0:GetLastError(),GetSystemMetrics(94)); pump(500);
+  POINT c0; SetCursorPos(500,300); GetCursorPos(&c0); logm=true;
+  for(int n:{3,4}){ touchrun("left, held",n,{{-W*.1,0},{-W*.3,0},{-W*.5,0}}); touchrun("left and back",n,{{-W*.3,0},{0,0}}); touchrun("up",n,{{0,-10.},{0,-20.},{0,-40.},{0,-60.},{0,-100.},{0,-150.},{0,-200.},{0,-300.}}); touchrun("up and back",n,{{0,-200.},{0,-100.},{0,-50.},{0,0}}); touchrun("down",n,{{0,100.},{0,200.}}); touchrun("left short",n,{{-60.,0}}); }
+  touchrun("left, no news for 1 s",4,{{-W*.3,0}},100); 
+  both=true; touchrun("with touchpad fingers: left",4,{{-W*.1,0},{-W*.3,0},{-W*.5,0}}); touchrun("with touchpad fingers: up",4,{{0,-60.},{0,-150.},{0,-300.}}); touchrun("with touchpad fingers: up",3,{{0,-60.},{0,-150.},{0,-300.}}); both=false;
+  for(int k:{3,5,8,12,20}) for(int n:{3,4}){ home(); printf("\n flick %d fingers left %d frames:",n,k); double d=W*.35; for(int i=0;i<=k;i++) touch(n,-d*i/k,0,0,i==0); touch(n,-d,0,1,false); pump(1300); printf(" D%d",desktop()); }
+  POINT c1; GetCursorPos(&c1); CURSORINFO ci{sizeof ci}; GetCursorInfo(&ci); printf("\ncursor %ld,%ld -> %ld,%ld flags %lu\n",c0.x,c0.y,c1.x,c1.y,ci.flags);
+  INPUT mv{}; mv.type=INPUT_MOUSE; mv.mi.dx=1; mv.mi.dwFlags=MOUSEEVENTF_MOVE; SendInput(1,&mv,sizeof mv); pump(200); GetCursorInfo(&ci); printf("after a mouse move: flags %lu\n",ci.flags);
   return 0; }
