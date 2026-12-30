@@ -85,6 +85,7 @@ static int shellSetting(int id) {
   HRESULT h = p->QueryService(service, iid, (void**)&cache);
   p->Release();
   if (FAILED(h)) return -1;
+  if (id < 0) cache->OnSettingChanged(id = -id);
   h = cache->GetDWORD(id, &value);
   cache->Release();
   return FAILED(h) ? -1 : (int)value;
@@ -476,6 +477,25 @@ int wmain(int argc, wchar_t** argv) {
   lift();
   desktopIs(2, "Windows' own swipe left");
 
+  // TEMPORARY: Windows alone; its swipes are switched on while four fingers rest after 28 mm.
+  auto set = [](DWORD v) {
+    RegSetKeyValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\PrecisionTouchPad", L"FourFingerSlideEnabled", REG_DWORD, &v, 4);
+    shellSetting(-0x12);
+  };
+  for (int k = 0; k < 3; k++) {
+    home();
+    set(0);
+    wait(500);
+    hand(4);
+    move(-28, 0, 350);
+    int a = desktop();
+    set(2);
+    rest(600);
+    int b = desktop();
+    lift();
+    wait(900);
+    printf("  Windows alone: desktop %d, switched on: %d, lifted: %d\n", a, b, desktop());
+  }
   DestroySyntheticPointerDevice(pad);
   printf("%d failed\n", failures);
   return failures ? 1 : 0;
