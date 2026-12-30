@@ -128,3 +128,22 @@ fn the_languages_have_the_same_messages() {
         assert!(odd.is_empty(), "{lang:?}: {odd:?}");
     }
 }
+
+/// The words of this repository are not those of the people who use the program.
+#[test]
+fn the_texts_have_no_technical_words() {
+    const WORDS: [&str; 7] = [
+        "engine",
+        "engines",
+        "registry",
+        "ownership",
+        "agent",
+        "daemon",
+        "hook",
+    ];
+    for text in used() {
+        let lower = text.to_lowercase();
+        let mut words = lower.split(|c: char| !c.is_alphanumeric());
+        assert!(!words.any(|w| WORDS.contains(&w)), "{text}");
+    }
+}

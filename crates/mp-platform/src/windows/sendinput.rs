@@ -146,6 +146,24 @@ fn input_for(event: RawEvent) -> INPUT {
     }
 }
 
+/// Sends a mouse event that moves nothing: Windows lets the process that sent the last input bring a
+/// window to the front.
+pub(super) fn nudge() {
+    if let Err(e) = send_inputs(&[mouse_input(MOUSEEVENTF_MOVE, 0, 0, 0)]) {
+        log::info!("{e}");
+    }
+}
+
+/// Opens Task View.
+pub(super) fn task_view() -> Result<()> {
+    let chord = mp_config::SystemAction::TaskView
+        .chord()
+        .unwrap_or_default();
+    let strokes = mp_config::chord::parse_chord(chord).unwrap_or_default();
+    let inputs: Vec<INPUT> = strokes.into_iter().map(key_input).collect();
+    send_inputs(&inputs)
+}
+
 /// See `crate::emergency_release`.
 pub fn emergency_release() {
     HELD.emergency_release(|events| {
@@ -178,6 +196,10 @@ impl RawInject for SendInputRaw {
 
     fn look_up(&mut self) -> Result<()> {
         super::lookup::look_up()
+    }
+
+    fn app_windows(&mut self) -> Result<()> {
+        super::app_windows::toggle()
     }
 }
 

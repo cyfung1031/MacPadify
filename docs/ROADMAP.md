@@ -76,7 +76,7 @@ Status: implemented. Open: a certificate for signing, and the checks that need a
 
 | # | Question | Needed by | Current default |
 |---|---|---|---|
-| 1 | What does "Look up" do on Windows? No system dictionary lookup exists. | P1 | Decided: a web search (Bing) for the definition of the word under the pointer, in the default browser (`WINDOWS_INTEGRATION.md` §2). Open: a choice of search engine |
+| 1 | What does "Look up" do on Windows? No system dictionary lookup exists. | P1 | Decided: a small window with the meanings from Wiktionary, and a link to a web search (`WINDOWS_INTEGRATION.md` §2). Open: a dictionary in the user's language |
 | 2 | Relative vs absolute `SendInput` moves for drag (relative is affected by Windows pointer speed / "Enhance pointer precision"). | P2 | relative |
 | 3 | Which PrecisionTouchPad registry changes apply live, and exact `*FingerSlideEnabled` semantics. | P4 | write 0 = off, broadcast the change, and say that it may need a sign-out |
 | 4 | Smart zoom requires owning two-finger tap (SETTINGS_SPEC.md §9.7). | P5 | Decided: MacPadify owns it while smart zoom is on |

@@ -89,7 +89,7 @@ one that fits, or "Custom".
 | `point_click.click_pressure` | light/medium/firm | medium | Click | `CAP` (`clickForceSensitivity`) |
 | `point_click.force_click_haptics` | bool | true | Force Click and haptic feedback | `CAP` (`feedbackEnabled`) |
 | `point_click.haptic_intensity` | 0.0‥1.0 | 0.5 | — | `CAP` (`feedbackIntensity`) |
-| `point_click.look_up` | off \| three_finger_tap \| force_click | three_finger_tap | Look up & data detectors | ENG; action from `bindings.look_up`. The default action opens a web search for the definition of the word under the pointer (`WINDOWS_INTEGRATION.md` §2). `force_click` needs a touchpad that reports pressure; the window says when the picked one does not |
+| `point_click.look_up` | off \| three_finger_tap \| force_click | three_finger_tap | Look up & data detectors | ENG; action from `bindings.look_up`. The default action shows the meaning of the word under the pointer in a small window (`WINDOWS_INTEGRATION.md` §2). `force_click` needs a touchpad that reports pressure; the window says when the picked one does not |
 | `point_click.secondary_click` | off \| two_finger \| bottom_right \| bottom_left | two_finger | Secondary click | two_finger: `OS`, or `ENG` for the tap while smart zoom is on (§9 rule 7); bottom_right: `OS`; bottom_left: `ENG+SUP` |
 | `point_click.tap_to_click` | bool | true | Tap to click | `OS` (`tapEnabled`) |
 | `point_click.ignore_when_mouse_present` | bool | false | Accessibility ▸ Ignore built-in trackpad when mouse… | `OS` (`allowActiveWhenMousePresent` inverted) |
@@ -124,8 +124,8 @@ one that fits, or "Custom".
 ¹ macOS defaults are `three`, but three-finger drag (our headline feature) forces `four`
   (macOS does exactly the same). Default resolves to `four` because `dragging.style` defaults
   to `three_finger`.
-² Windows has no App Exposé; the default binding is `ShowAppWindows`, implemented by the
-  action layer as "Task View filtered" fallback → `Win+Tab`. Users can rebind (§6).
+² Windows has no App Exposé, so MacPadify shows the windows of the app in front itself
+  (`WINDOWS_INTEGRATION.md` §2). Users can rebind (§6).
 
 ## 5. `dragging` (macOS: Accessibility ▸ Pointer Control ▸ Trackpad Options)
 

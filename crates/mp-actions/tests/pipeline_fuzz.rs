@@ -395,6 +395,7 @@ fn track_button(label: &str, held: &mut [bool; BUTTONS], cmd: &OutputCommand) ->
         | OutputCommand::Wheel { .. }
         | OutputCommand::Zoom { .. }
         | OutputCommand::LookUp
+        | OutputCommand::AppWindows
         | OutputCommand::Keys(_)
         | OutputCommand::Launch(_) => false,
     }

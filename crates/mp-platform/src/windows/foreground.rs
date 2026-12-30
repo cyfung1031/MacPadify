@@ -40,7 +40,7 @@ pub fn exe_name(path: &str) -> String {
 }
 
 /// The image path of the process that owns `hwnd`.
-fn process_path(hwnd: HWND) -> Option<String> {
+pub(super) fn process_path(hwnd: HWND) -> Option<String> {
     let mut pid = 0u32;
     // SAFETY: `pid` is a valid out pointer; a stale window yields 0.
     unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };

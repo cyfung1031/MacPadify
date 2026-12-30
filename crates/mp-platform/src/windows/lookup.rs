@@ -1,11 +1,12 @@
-//! Look up: finds the word under the pointer through UI Automation and opens its definition in the
-//! default browser. docs/WINDOWS_INTEGRATION.md §2.
+//! Look up: finds the word under the pointer through UI Automation and shows its definition
+//! in a small window (`lookup_popup.rs`). docs/WINDOWS_INTEGRATION.md §2.
 //!
 //! The selection, the clipboard and the keyboard are left alone, so a look-up cannot change
 //! anything in the app. The app answers UI Automation in its own time and may hang, so this runs
 //! on a thread of its own, one look-up at a time.
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use windows::core::Result as WinResult;
 use windows::Win32::Foundation::POINT;
@@ -18,6 +19,7 @@ use windows::Win32::UI::Accessibility::{
 };
 use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
 
+use super::lookup_popup;
 use super::token::os_error;
 use crate::{Error, Result};
 
@@ -25,6 +27,10 @@ use crate::{Error, Result};
 const MAX_PARENTS: usize = 6;
 /// Text read at most, in UTF-16 units. A word is far shorter.
 const MAX_TEXT: i32 = 100;
+
+/// How a look-up waits for the window of the one before to close.
+const TRIES: u32 = 20;
+const TRY_AGAIN: Duration = Duration::from_millis(10);
 
 static RUNNING: AtomicBool = AtomicBool::new(false);
 
@@ -42,22 +48,28 @@ pub fn look_up() -> Result<()> {
     let mut at = POINT::default();
     // SAFETY: a valid out pointer.
     unsafe { GetCursorPos(&mut at) }.map_err(|e| os_error("GetCursorPos", &e))?;
-    if RUNNING.swap(true, Ordering::AcqRel) {
-        log::info!("look up: the previous one is still waiting for its app");
-        return Ok(());
-    }
-    let done = Done;
+    // A word looked up before is still shown: this one takes its place.
+    lookup_popup::close();
     std::thread::Builder::new()
         .name("look-up".into())
         .spawn(move || {
-            let _done = done;
+            let mut tries = 0;
+            while RUNNING.swap(true, Ordering::AcqRel) {
+                if tries == TRIES {
+                    log::info!("look up: the previous one is still waiting for its app");
+                    return;
+                }
+                tries += 1;
+                std::thread::sleep(TRY_AGAIN);
+            }
+            let _done = Done;
             // The text itself is the user's; it is never logged.
-            let Some(url) = text_at(at).and_then(|t| crate::lookup::address(&t)) else {
+            let Some(term) = text_at(at).and_then(|t| crate::lookup::term(&t)) else {
                 log::info!("look up: no word under the pointer");
                 return;
             };
-            if let Err(e) = super::sendinput::launch(&url, &[]) {
-                log::warn!("look up: the browser did not open: {}", error_kind(&e));
+            if let Err(e) = lookup_popup::show(at, term, lookup_popup::ask) {
+                log::warn!("look up: {e}");
             }
         })
         .map(drop)
@@ -68,7 +80,7 @@ pub fn look_up() -> Result<()> {
 }
 
 /// The API that failed. The full message would contain the address, and with it the word.
-fn error_kind(e: &Error) -> &'static str {
+pub(super) fn error_kind(e: &Error) -> &'static str {
     match e {
         Error::Os { api, .. } => api,
         _ => "unsupported",

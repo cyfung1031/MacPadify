@@ -799,6 +799,21 @@ msgstr "Style Mac"
 msgid "Mac-style pointer and gliding scroll"
 msgstr "Pointeur et défilement façon Mac"
 
+msgid "Shows what the word under the pointer means, from Wiktionary (in English)"
+msgstr "Affiche le sens du mot sous le pointeur, d’après Wiktionary (en anglais)"
+
+msgid "Looking it up…"
+msgstr "Recherche…"
+
+msgid "No definition found."
+msgstr "Aucune définition trouvée."
+
+msgid "The dictionary cannot be reached."
+msgstr "Le dictionnaire est injoignable."
+
+msgid "Search the web"
+msgstr "Rechercher sur le Web"
+
 msgid "Slide two fingers to scroll"
 msgstr "Faites glisser deux doigts pour défiler"
 

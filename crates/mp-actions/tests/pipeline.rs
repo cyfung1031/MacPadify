@@ -608,7 +608,7 @@ fn four_finger_swipe_up_opens_task_view() {
 fn four_finger_swipe_down_opens_app_expose() {
     let p = swipe(4, 0, 240, Settings::default());
     assert_single_swipe(&p, 4, Direction::Down);
-    assert_eq!(p.commands(), vec![chord(&[VK_WIN, VK_TAB])]);
+    assert_eq!(p.commands(), [OutputCommand::AppWindows]);
 }
 
 /// Three-finger swipes exist only when drag is off (drag claims three fingers, so

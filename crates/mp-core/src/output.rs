@@ -64,6 +64,8 @@ pub enum OutputCommand {
     },
     /// Open the definition of the word under the pointer.
     LookUp,
+    /// Show the windows of the app in front, to pick one.
+    AppWindows,
     /// Key sequence sent atomically in one `SendInput` call.
     Keys(Vec<KeyStroke>),
     /// Start a program.

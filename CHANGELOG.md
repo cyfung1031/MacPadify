@@ -33,8 +33,8 @@ hardware yet. See `docs/ROADMAP.md` for the phases.
     zoom and two-finger page swipe; Windows' engines stay the default;
   - rotate, Launchpad and Show Desktop with thumb and three fingers, the three-finger click, force click,
     the bottom-left right-click corner, drag lock and strict palm rejection;
-  - Look up: a three-finger tap opens a Bing search for the definition of the word under the pointer in the
-    default browser. The word is sent only on that gesture and never logged;
+  - Look up: a three-finger tap shows what the word under the pointer means in a small window beside it, from
+    Wiktionary. The word is sent only on that gesture and never logged;
   - an editor for actions of your own (a shortcut that can be recorded, a mouse click, or a program, file or
     link), rules per app, and a Try it sheet with a card to drag, text to select and scroll, and a
     picture to zoom.
@@ -59,6 +59,7 @@ hardware yet. See `docs/ROADMAP.md` for the phases.
 - While Windows' touchpad settings cannot all be changed or restored, each gesture is done by the one side that
   has it: nothing is done twice, and MacPadify keeps up scrolling, pinch zoom and the secondary click until
   Windows has them back. Before, scrolling could stop when the saved original settings were damaged.
+- App Exposé shows the windows of the app in front, side by side, to pick one. It was Task View before.
 - The first start offers the Mac-style pointer and gliding scroll with the full set, on unless you turn it off.
 - If MacPadify is killed, Windows gets its scrolling, clicks and gestures back within seconds.
 - Pointer, scrolling and pinch zoom are three separate choices at the top of their panes, each Windows' or

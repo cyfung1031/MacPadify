@@ -799,6 +799,21 @@ msgstr "Mac 風"
 msgid "Mac-style pointer and gliding scroll"
 msgstr "Mac 風のポインタと滑らかに続くスクロール"
 
+msgid "Shows what the word under the pointer means, from Wiktionary (in English)"
+msgstr "ポインタの下の単語の意味を Wiktionary から表示します（英語）"
+
+msgid "Looking it up…"
+msgstr "調べています…"
+
+msgid "No definition found."
+msgstr "定義が見つかりませんでした。"
+
+msgid "The dictionary cannot be reached."
+msgstr "辞書に接続できません。"
+
+msgid "Search the web"
+msgstr "Web で検索"
+
 msgid "Slide two fingers to scroll"
 msgstr "2 本の指を滑らせてスクロール"
 

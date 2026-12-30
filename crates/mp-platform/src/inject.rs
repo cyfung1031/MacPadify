@@ -88,6 +88,8 @@ pub trait RawInject: Send {
     fn launch(&mut self, path: &str, args: &[String]) -> Result<()>;
     /// Opens the definition of the word under the pointer. Must not wait for other programs.
     fn look_up(&mut self) -> Result<()>;
+    /// Shows the windows of the app in front, or closes them. Must not wait for other programs.
+    fn app_windows(&mut self) -> Result<()>;
 }
 
 /// The Ctrl key a zoom holds: the right one, which a hand on the touchpad rarely holds itself.
@@ -191,7 +193,8 @@ impl<R: RawInject> Injector<R> {
         }
     }
 
-    /// Queues the events for one command. `Launch`, `LookUp` and `ReleaseAll` are handled by `send`.
+    /// Queues the events for one command. `Launch`, `LookUp`, `AppWindows` and `ReleaseAll`
+    /// are handled by `send`.
     fn queue(&mut self, cmd: &OutputCommand, swapped: &mut Option<bool>) {
         match cmd {
             OutputCommand::Button { button, down } => self.queue_logical(*button, *down, swapped),
@@ -223,7 +226,10 @@ impl<R: RawInject> Injector<R> {
                     self.queue_key(s.vk.0, s.down);
                 }
             }
-            OutputCommand::Launch(_) | OutputCommand::LookUp | OutputCommand::ReleaseAll => {}
+            OutputCommand::Launch(_)
+            | OutputCommand::LookUp
+            | OutputCommand::AppWindows
+            | OutputCommand::ReleaseAll => {}
         }
     }
 
@@ -380,6 +386,9 @@ impl<R: RawInject> OutputSink for Injector<R> {
                     );
                 }
                 OutputCommand::LookUp => note(self.flush().and_then(|()| self.raw.look_up())),
+                OutputCommand::AppWindows => {
+                    note(self.flush().and_then(|()| self.raw.app_windows()));
+                }
                 OutputCommand::ReleaseAll => {
                     // Attempted whatever happened to the events before it.
                     note(self.flush());
@@ -443,6 +452,9 @@ mod tests {
             self.0.lock().unwrap().swapped
         }
         fn look_up(&mut self) -> Result<()> {
+            Ok(())
+        }
+        fn app_windows(&mut self) -> Result<()> {
             Ok(())
         }
 
@@ -658,6 +670,9 @@ mod tests {
                 false
             }
             fn look_up(&mut self) -> Result<()> {
+                Ok(())
+            }
+            fn app_windows(&mut self) -> Result<()> {
                 Ok(())
             }
 

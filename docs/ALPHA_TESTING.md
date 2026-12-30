@@ -9,7 +9,7 @@ Touchpad. Thank you: what you report decides what the first real release can pro
 - Three- and four-finger swipes and taps, mapped to Windows actions (desktops, Task View).
 - Windows keeps doing the pointer, two-finger scrolling and pinch zoom by default. MacPadify's own
   engines can be chosen under **Fine tuning**.
-- Also in: smart zoom, Look up (a three-finger tap opens a web search for the word under the pointer),
+- Also in: smart zoom, Look up (a three-finger tap shows what the word under the pointer means),
   Launchpad and Show Desktop (thumb pinch), rotate, the three-finger click, force click, the
   bottom-left right-click corner, drag lock, strict palm rejection, actions of your own and per app.
 - While it runs, MacPadify turns off the Windows gestures that would clash with it (for example
@@ -97,7 +97,14 @@ started and after some use.
 - [ ] Tap to click, and a two-finger tap for the context menu. The menu comes a moment later than before,
       because MacPadify waits for the second tap of smart zoom. Is that delay acceptable?
 - [ ] **Smart zoom**: double-tap with two fingers in a browser. It zooms, and no menu opens.
-- [ ] **Look up**: tap a word with three fingers. The browser opens a search for that word.
+- [ ] **Look up**: tap a word with three fingers. A small window beside it says what it means (needs the
+      internet; the meanings are in English). Typing still goes to the app. A click elsewhere or Esc closes it.
+- [ ] **App Exposé**: open three windows of one app and swipe down with four fingers. Only those windows show,
+      side by side. A click, or the arrow keys and Enter, brings one forward; the same swipe or Esc closes them.
+      It has the keyboard at once: the arrow keys work without a click first.
+- [ ] Swipe up with four fingers (Task View), then down: Task View closes.
+- [ ] End MacPadify in Task Manager with everything switched on: within a few seconds two-finger scrolling and
+      the two-finger right-click work as before MacPadify.
 - [ ] Four-finger swipes left, right, up and down: desktops, Task View and the windows of the app.
 - [ ] Set the dragging style to **Double-tap and drag** and pick three fingers for these swipes: they work with
       three fingers as well.

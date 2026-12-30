@@ -55,13 +55,27 @@ confirmed on real hardware before relying on them (written on macOS without a Wi
 
 Windows has no system dictionary. `SystemAction::LookUp` finds the word under the pointer through UI
 Automation (`IUIAutomationTextPattern::RangeFromPoint`, expanded to a word; otherwise the element's own
-short name) and opens `https://www.bing.com/search?q=define+…` in the default browser.
-- **The word leaves the computer**: it goes to the search engine, and only when the user makes the gesture.
-  It is never logged. `bindings.look_up = none` or `look_up = off` turns this off.
-- More than three words or 60 characters, or no letters, is no word: nothing opens.
-- Selection, clipboard and keyboard are not touched. The app may answer slowly, so each look-up has a
-  thread of its own, one at a time.
+short name) and shows its meanings in a small window beside it (`windows/lookup_popup.rs`), with a link
+to a web search.
+- The meanings come from `en.wiktionary.org/api/rest_v1/page/definition/<word>` (WinHTTP). If the word is not
+  there, it is tried in lower case. They are in English, also for words of other languages.
+- **The word leaves the computer**: it goes to Wiktionary, and only when the user makes the gesture. The link
+  sends it to Bing. It is never logged. `bindings.look_up = none` or `look_up = off` turns this off.
+- The window never takes the focus (`WS_EX_NOACTIVATE`), so it learns of clicks elsewhere and Esc from
+  `GetAsyncKeyState`, every 30 ms while it is open. Another window in front closes it too.
 - An app that does not offer its text to UI Automation has no word to look up.
+
+### App Exposé (`windows/app_windows.rs`, `crate::tiles`)
+
+`SystemAction::ShowAppWindows` shows the windows of the app in front, side by side, on its monitor.
+- Same app: the same AppUserModelID, which tells Store apps and web apps apart, or else the same program.
+- Windows: what Alt+Tab shows too, on this desktop, minimized ones included. `DwmRegisterThumbnail` keeps the
+  pictures live. A minimized window may show only its frame or icon.
+- A click, or the arrow keys and Enter, picks one. Esc, a click beside them, another window or the same
+  gesture closes it. With Task View open, the gesture closes that.
+- An app without windows gets Task View (`Win+Tab`).
+- **VERIFY**: Windows lets a process take the foreground only after input of its own. An injected move of 0
+  pixels is sent first. If Windows refuses, a click still works, but the keys go to the app.
 
 ### Key presses during the release delay (`windows/keys.rs`) — `KeyWatch`
 

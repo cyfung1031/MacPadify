@@ -21,6 +21,7 @@ pub mod perf;
 pub mod probe;
 pub mod sid;
 pub mod startup;
+pub mod tiles;
 // The one module allowed `unsafe` (workspace lint `unsafe_code = "deny"`, ARCHITECTURE §1).
 #[cfg(windows)]
 #[allow(unsafe_code)]

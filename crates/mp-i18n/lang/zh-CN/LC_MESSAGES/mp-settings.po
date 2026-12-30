@@ -799,6 +799,21 @@ msgstr "Mac 风格"
 msgid "Mac-style pointer and gliding scroll"
 msgstr "Mac 风格的指针与滑行滚动"
 
+msgid "Shows what the word under the pointer means, from Wiktionary (in English)"
+msgstr "显示指针所指单词的释义，来自维基词典（英文）"
+
+msgid "Looking it up…"
+msgstr "正在查询…"
+
+msgid "No definition found."
+msgstr "未找到释义。"
+
+msgid "The dictionary cannot be reached."
+msgstr "无法连接到词典。"
+
+msgid "Search the web"
+msgstr "在网上搜索"
+
 msgid "Slide two fingers to scroll"
 msgstr "滑动两根手指以滚动"
 

@@ -629,6 +629,9 @@ pub fn action_commands(action: &Action, shell: Shell) -> CommandBatch {
         Action::System {
             name: SystemAction::LookUp,
         } => one(OutputCommand::LookUp),
+        Action::System {
+            name: SystemAction::ShowAppWindows,
+        } => one(OutputCommand::AppWindows),
         Action::System { name } => match name.chord_in(shell).map(keys::parse_chord) {
             Some(Ok(strokes)) => one(OutputCommand::Keys(strokes)),
             Some(Err(e)) => {
@@ -768,6 +771,11 @@ mod tests {
         let mapped = ActionMapper::new(Arc::new(s.clone())).map(&tap, &ctx_dpi(96.0));
         assert_eq!(mapped.binding_key, Some("look_up"));
         assert_eq!(mapped.commands[..], [OutputCommand::LookUp]);
+        let app_windows = Action::system(mp_config::SystemAction::ShowAppWindows);
+        assert_eq!(
+            action_commands(&app_windows, Shell::default())[..],
+            [OutputCommand::AppWindows]
+        );
 
         s.bindings.look_up = Action::None;
         let mapped = ActionMapper::new(Arc::new(s.clone())).map(&tap, &ctx_dpi(96.0));

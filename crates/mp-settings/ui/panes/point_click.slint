@@ -14,7 +14,8 @@ export component PointClickPane inherits ScrollView {
                 title: @tr("Look up & data detectors");
                 subtitle: Bridge.look-up == 2 && Bridge.no-pressure
                     ? @tr("This touchpad does not report how hard you press, so it has no force click. Pick another way")
-                    : "";
+                    : Bridge.look-up == 0 ? ""
+                    : @tr("Shows what the word under the pointer means, from Wiktionary (in English)");
                 key: "point_click.look_up";
                 preview: "tap3";
                 Choice { accessible-label: @tr("Look up & data detectors"); model: Bridge.look-up-options; current-index <=> Bridge.look-up; }

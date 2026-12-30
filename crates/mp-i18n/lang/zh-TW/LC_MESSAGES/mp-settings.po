@@ -799,6 +799,21 @@ msgstr "Mac 風格"
 msgid "Mac-style pointer and gliding scroll"
 msgstr "Mac 風格的指標與滑行捲動"
 
+msgid "Shows what the word under the pointer means, from Wiktionary (in English)"
+msgstr "顯示指標所指單字的解釋，來自維基詞典（英文）"
+
+msgid "Looking it up…"
+msgstr "正在查詢…"
+
+msgid "No definition found."
+msgstr "找不到解釋。"
+
+msgid "The dictionary cannot be reached."
+msgstr "無法連線到詞典。"
+
+msgid "Search the web"
+msgstr "在網路上搜尋"
+
 msgid "Slide two fingers to scroll"
 msgstr "滑動兩根手指以捲動"
 

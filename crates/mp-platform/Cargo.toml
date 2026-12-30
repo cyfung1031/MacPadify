@@ -16,6 +16,7 @@ mp-core.workspace = true
 mp-config.workspace = true
 thiserror.workspace = true
 log.workspace = true
+serde_json.workspace = true
 crossbeam-channel.workspace = true
 
 [features]
@@ -40,9 +41,13 @@ features = [
     "Win32_UI_Shell",                       # Shell_NotifyIconW, ShellExecuteExW
     "Win32_UI_Accessibility",               # UI Automation (lookup.rs)
     "Win32_UI_HiDpi",                       # GetDpiForMonitor
-    "Win32_Graphics_Gdi",
+    "Win32_Graphics_Gdi",                   # MonitorFromPoint, the agent's own windows (panel.rs)
+    "Win32_Graphics_Dwm",                   # live pictures of windows (app_windows.rs)
+    "Win32_Networking_WinHttp",             # the dictionary (lookup_popup.rs)
+    "Win32_UI_Shell_PropertiesSystem",      # the app a window belongs to (app_windows.rs)
+    "Win32_System_Com_StructuredStorage",   # PROPVARIANT (app_windows.rs)
     "Win32_Globalization",                  # the language of Windows (shell.rs)
-    "Win32_Media",                          # timeBeginPeriod / timeEndPeriod (perf.rs)                   # MonitorFromPoint
+    "Win32_Media",                          # timeBeginPeriod / timeEndPeriod (perf.rs)
     "Win32_System_Registry",                # PrecisionTouchPad, Run key
     "Win32_System_Threading",               # mutex, process image name
     "Win32_System_LibraryLoader",           # GetModuleHandleW

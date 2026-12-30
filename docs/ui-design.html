@@ -204,7 +204,7 @@ PAGE=["Off","Scroll left or right with two fingers","Swipe with three fingers","
 FING=["Off","Swipe with three fingers","Swipe with four fingers"],
 DRAG=["Three finger drag","Double-tap and drag","Double-tap and drag with drag lock"],
 BTN=["Primary","Secondary","Middle"],PALM=["Off","Normal","Strict"],LOG=["Off","Errors","Warnings","Info","Debug","Trace"],
-ACT=["None","Task View (Win+Tab)","Show Desktop (Win+D)","Start Menu (Win)","Notification Center (Win+N)","Next Desktop (Ctrl+Win+Right)","Prev Desktop (Ctrl+Win+Left)","Browser Back","Browser Forward","Zoom Reset (Ctrl+0)","Look Up","Show App Windows (Win+Tab)","Middle click","Custom…"];
+ACT=["None","Task View (Win+Tab)","Show Desktop (Win+D)","Start Menu (Win)","Notification Center (Win+N)","Next Desktop (Ctrl+Win+Right)","Prev Desktop (Ctrl+Win+Left)","Browser Back","Browser Forward","Zoom Reset (Ctrl+0)","Look Up","Show App Windows","Middle click","Custom…"];
 const ch=(o,v)=>({k:"choice",o,v}),tg=v=>({k:"toggle",v}),sl=(lo,hi,v)=>({k:"slider",lo,hi,v}),nm=(v,mn,mx)=>({k:"num",v,mn,mx});
 const R=(t,s,key,c,p,x={})=>({t,s,key,c,p,...x});
 const FT=(t,key)=>R(t,"Off: Windows does this, with its own settings",key,tg(true),"");
@@ -315,7 +315,7 @@ const ctl=r=>{const c=r.c,v=V[r.key]??c.v,id='c-'+r.key.replace(/\W/g,'-')+'-'+e
 const visible=r=>{if(r.head)return true;if(r.cap&&S.mode!="cap")return false;if(r.dep&&val("dragging.style")!=0)return false;return!r.when||r.when()};
 const row0=r=>r.head?`<p class="head">${esc(r.head)}</p>`:`<div class="row${S.preview==r.p&&r.p?" hl":""}" data-p="${r.p}"><div><div class="t">${esc(r.t)}${r.cap?'<span class="cap-tag">CAP</span>':""}</div>${r.s?`<div class="s">${esc(r.s)}</div>`:""}${S.annot&&r.key?`<div class="k">${esc(r.key)}</div>`:""}</div>${ctl(r)}${S.warn[r.key]?`<div class="w">ⓘ ${esc(S.warn[r.key])}</div>`:""}</div>`;
 const row=r=>/^\w+\.enabled$/.test(r.key||"")&&r.p==""&&r.s.startsWith("Off: Windows")&&!val(r.key)?row0({...r,s:"Windows does this now, with its own settings. Your choices here are kept"}):row0(r);
-const LOGROWS=[["Swipe 4 ↑","would run: Task View (Win+Tab)",1],["Drag 3 · Change","Primary button held, moving",0],["Tap 3","Look up — no Windows action yet",0],["Edge swipe from right","would run: Notification Center",1]];
+const LOGROWS=[["Swipe 4 ↑","would run: Task View (Win+Tab)",1],["Drag 3 · Change","Primary button held, moving",0],["Tap 3","Look up",0],["Edge swipe from right","would run: Notification Center",1]];
 const win=document.getElementById("win");
 function render(){
  const t=TABS.find(x=>x.id==S.tab),off=S.mode=="offline",open=S.fine[S.tab],

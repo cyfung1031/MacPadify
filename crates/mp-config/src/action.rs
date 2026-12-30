@@ -185,8 +185,8 @@ impl SystemAction {
         }
     }
 
-    /// The Windows 11 shortcut implementing this action, or `None` for `LookUp`, which is no
-    /// shortcut. Shown in the UI as "Task View (Win+Tab)".
+    /// The Windows 11 shortcut implementing this action, or `None` for `LookUp` and
+    /// `ShowAppWindows`, which MacPadify does itself. Shown in the UI as "Task View (Win+Tab)".
     pub fn chord(self) -> Option<&'static str> {
         use SystemAction::*;
         Some(match self {
@@ -219,9 +219,8 @@ impl SystemAction {
             VolumeDown => "VolumeDown",
             Mute => "VolumeMute",
             // Windows has no per-app window overview; Task View is the closest.
-            ShowAppWindows => "Win+Tab",
             MagnifierToggle => "Win+Plus",
-            LookUp => return None,
+            LookUp | ShowAppWindows => return None,
         })
     }
 
