@@ -9,6 +9,7 @@ use mp_core::{DeviceInfo, Frame};
 use mp_ipc::{AgentToUi, GestureLogEntry, UiToAgent};
 use mp_platform::{InputEvent, TrayCommand};
 
+use crate::handover::Fallback;
 use crate::ipc_server::Closer;
 
 pub type ClientId = u64;
@@ -64,7 +65,8 @@ pub enum RunMode {
 
 /// Main thread → engine thread.
 pub enum EngineCtl {
-    Settings(Arc<Settings>),
+    /// What to go by, and what to do besides.
+    Settings(Arc<Settings>, Fallback),
     Run(RunMode),
     /// Read touchpad input from here from now on: the source was started again.
     Input(Receiver<InputEvent>),

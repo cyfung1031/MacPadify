@@ -199,8 +199,13 @@ does and goes by that, key by key (`mp-agent/src/handover.rs`):
   has no value counts as on.
 - Scrolling, pinch zoom and the secondary click of a two-finger tap that Windows was to get back but does not
   do yet are kept up by MacPadify, also when it is switched off, so that somebody does them. Other gestures stop
-  at once.
-- When a value cannot be read where it belongs, what was known last holds.
+  at once. Pinch zoom is separate from scrolling, and the click from smart zoom: neither turns on something the
+  user has off (`Fallback`).
+- A registry value that waits for a sign-out may or may not count already. The gesture is then left to whoever
+  did it before the change. Scrolling is MacPadify's in that case, because the hook can hold back Windows'.
+- Each value is read on its own. For one that cannot be read, what was known last holds. If nothing is known,
+  a key MacPadify recorded before is taken to be as planned, and any other to be on; scrolling is MacPadify's
+  again, with the hook. A key without a recorded original is never written.
 
 A key that cannot be written does not keep the others from it, and what was written before an error counts for
 the sign-out note and the broadcast.

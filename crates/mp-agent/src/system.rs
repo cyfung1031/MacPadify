@@ -86,6 +86,22 @@ enum Original {
 
 type Journal = BTreeMap<SystemTouchpadKey, Original>;
 
+/// Whether Windows does a gesture: see [`Originals::does_windows`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Does {
+    Known(bool),
+    /// The registry was changed, and Windows may go on with the value from `before` until the user
+    /// signs out, or go by what is `set` already.
+    Unsettled {
+        set: bool,
+        before: bool,
+    },
+    /// It could not be read yet. `recorded`: MacPadify took charge of the key before.
+    Unknown {
+        recorded: bool,
+    },
+}
+
 pub struct Originals {
     path: PathBuf,
     /// Per key MacPadify changed: what it was before.
@@ -182,31 +198,40 @@ impl Originals {
         }
     }
 
-    /// Whether Windows does the gesture of `key` now: its value is not 0, or it has none (Windows'
-    /// default). When it cannot be read where the key belongs, what was known last holds, and
-    /// before that, that Windows does it.
+    /// What is known about Windows doing the gesture of each key. A value of 0 means that it does
+    /// not; without a value it does (Windows' default). When a key cannot be read where it belongs,
+    /// what was known last holds.
     pub fn does_windows(
         &mut self,
         touchpad: &dyn SystemTouchpad,
         keys: &[SystemTouchpadKey],
-    ) -> BTreeMap<SystemTouchpadKey, bool> {
+    ) -> BTreeMap<SystemTouchpadKey, Does> {
         let place = |o: &Original| match o {
             Original::Absent | Original::Registry(_) => Some(TouchpadBackend::Registry),
             Original::Live(_) => Some(TouchpadBackend::Live),
             Original::Unknown(_) => None,
         };
-        match touchpad.read(keys) {
-            Ok(readings) => {
-                for (key, r) in readings {
+        for (key, reading) in touchpad.read(keys) {
+            match reading {
+                Ok(r) => {
                     let place = self.originals.get(&key).and_then(place);
                     if place.is_none_or(|p| p == r.backend) {
                         self.windows_does.insert(key, r.value != Some(0));
                     }
                 }
+                Err(e) => log::warn!("the Windows setting {key:?} cannot be read: {e}"),
             }
-            Err(e) => log::warn!("the Windows touchpad settings cannot be read: {e}"),
         }
-        let known = |key| self.windows_does.get(key).copied().unwrap_or(true);
+        let known = |key| match self.windows_does.get(key) {
+            None => Does::Unknown {
+                recorded: self.originals.contains_key(key),
+            },
+            Some(set) if self.after_signout.contains(key) => Does::Unsettled {
+                set: *set,
+                before: self.in_effect.get(key) != Some(&Some(0)),
+            },
+            Some(set) => Does::Known(*set),
+        };
         keys.iter().map(|key| (*key, known(key))).collect()
     }
 
@@ -250,16 +275,25 @@ impl Originals {
             return Ok(());
         }
         let _lock = self.lock()?;
-        // Read every new key before writing anything, so a failed read changes nothing.
+        // Every new key is read and recorded before anything is written.
         let new: Vec<SystemTouchpadKey> = plan
             .0
             .keys()
             .filter(|k| !self.originals.contains_key(*k))
             .copied()
             .collect();
+        // A key that cannot be read is left alone, and the rest goes ahead.
+        let mut unread = None;
+        let mut next = self.originals.clone();
         if !new.is_empty() {
-            let mut next = self.originals.clone();
-            for (key, reading) in touchpad.read(&new)? {
+            for (key, reading) in touchpad.read(&new) {
+                let reading = match reading {
+                    Ok(reading) => reading,
+                    Err(e) => {
+                        unread.get_or_insert(e);
+                        continue;
+                    }
+                };
                 let original = match (reading.backend, reading.value) {
                     (_, None) => Original::Absent,
                     (TouchpadBackend::Registry, Some(v)) => Original::Registry(v),
@@ -267,11 +301,14 @@ impl Originals {
                 };
                 next.insert(key, original);
             }
-            self.store(next)?;
-        } else if !plan.0.is_empty() && !self.path.exists() {
+        }
+        let gone = !self.originals.is_empty() && !plan.0.is_empty() && !self.path.exists();
+        if gone {
             // Someone deleted the file. Without it a crash would lose the way back.
             log::warn!("{} is gone; writing it again", self.path.display());
-            self.store(self.originals.clone())?;
+        }
+        if gone || next != self.originals {
+            self.store(next)?;
         }
         if restore_removed {
             let leaving: Vec<SystemTouchpadKey> = self
@@ -282,10 +319,12 @@ impl Originals {
                 .collect();
             self.restore_keys(touchpad, &leaving)?;
         }
-        let keys: Vec<SystemTouchpadKey> = plan.0.keys().copied().collect();
+        // Never one whose original is not recorded.
+        let recorded = plan.0.keys().filter(|k| self.originals.contains_key(*k));
+        let keys: Vec<SystemTouchpadKey> = recorded.copied().collect();
         let mut live = SystemPlan::default();
         let mut registry = SystemPlan::default();
-        for (key, backend) in self.backends(touchpad, &keys)? {
+        for (key, backend) in self.backends(touchpad, &keys, &mut unread) {
             match backend {
                 TouchpadBackend::Live => live.0.insert(key, plan.0[&key]),
                 TouchpadBackend::Registry => registry.0.insert(key, plan.0[&key]),
@@ -301,7 +340,7 @@ impl Originals {
             }
             self.write(touchpad, backend, &part)?;
         }
-        Ok(())
+        unread.map_or(Ok(()), Err)
     }
 
     /// Whether something was changed that Windows may only follow after a sign-out.
@@ -383,12 +422,14 @@ impl Originals {
     }
 
     /// Where each recorded key is written: where its original was read. An original of unknown
-    /// origin goes where the key lives now.
+    /// origin goes where the key lives now; one that cannot be read is left out, with the first error
+    /// in `unread`.
     fn backends(
         &self,
         touchpad: &dyn SystemTouchpad,
         keys: &[SystemTouchpadKey],
-    ) -> mp_platform::Result<BTreeMap<SystemTouchpadKey, TouchpadBackend>> {
+        unread: &mut Option<Error>,
+    ) -> BTreeMap<SystemTouchpadKey, TouchpadBackend> {
         let mut out = BTreeMap::new();
         let mut unknown = Vec::new();
         for key in keys {
@@ -403,10 +444,18 @@ impl Originals {
             }
         }
         if !unknown.is_empty() {
-            let readings = touchpad.read(&unknown)?;
-            out.extend(readings.into_iter().map(|(k, r)| (k, r.backend)));
+            for (key, reading) in touchpad.read(&unknown) {
+                match reading {
+                    Ok(r) => {
+                        out.insert(key, r.backend);
+                    }
+                    Err(e) => {
+                        unread.get_or_insert(e);
+                    }
+                }
+            }
         }
-        Ok(out)
+        out
     }
 
     fn check_open(&self) -> mp_platform::Result<()> {
@@ -503,7 +552,8 @@ impl Originals {
                 log::warn!("restoring without the file: {e}");
             }
         }
-        let backends = self.backends(touchpad, keys)?;
+        let mut first_error = None;
+        let backends = self.backends(touchpad, keys, &mut first_error);
         let mut live = SystemPlan::default();
         let mut registry = SystemPlan::default();
         let mut absent = Vec::new();
@@ -520,11 +570,11 @@ impl Originals {
             };
             match backends.get(key) {
                 Some(TouchpadBackend::Live) => live.0.insert(*key, value),
-                _ => registry.0.insert(*key, value),
+                Some(TouchpadBackend::Registry) => registry.0.insert(*key, value),
+                None => continue, // unreadable: it stays recorded
             };
         }
         let mut next = self.originals.clone();
-        let mut first_error = None;
         let mut restored =
             |result: mp_platform::Result<()>, done: &[SystemTouchpadKey]| match result {
                 Ok(()) => next.retain(|k, _| !done.contains(k)),
@@ -757,7 +807,7 @@ mod tests {
     use super::*;
     use mp_config::SystemTouchpadKey as K;
     use mp_platform::mock::{MemorySystemTouchpad, TouchpadCall, TouchpadState};
-    use mp_platform::{Reading, SystemCapabilities};
+    use mp_platform::{Readings, SystemCapabilities};
     use std::sync::{Arc, Mutex};
 
     fn plan(pairs: &[(K, u32)]) -> SystemPlan {
@@ -800,7 +850,7 @@ mod tests {
         fn capabilities(&self) -> mp_platform::Result<SystemCapabilities> {
             self.inner.capabilities()
         }
-        fn read(&self, keys: &[K]) -> mp_platform::Result<BTreeMap<K, Reading>> {
+        fn read(&self, keys: &[K]) -> Readings {
             self.inner.read(keys)
         }
         fn apply(
@@ -1404,7 +1454,10 @@ mod tests {
         let keys = [K::PanEnabled, K::ThreeFingerSlideEnabled];
         let does = |o: &mut Originals, mock: &MemorySystemTouchpad| {
             let does = o.does_windows(mock, &keys);
-            keys.map(|k| does[&k])
+            keys.map(|k| match does[&k] {
+                Does::Known(does) => does,
+                other => panic!("{other:?}"),
+            })
         };
         assert_eq!(does(&mut originals, &mock), [true, true]);
         let wanted = plan(&[(K::PanEnabled, 0), (K::ThreeFingerSlideEnabled, 0)]);
@@ -1420,6 +1473,41 @@ mod tests {
         );
         state.lock().unwrap().fail_reads = 1;
         assert_eq!(does(&mut originals, &mock), [true, false]);
+    }
+
+    /// One key that cannot be read is left alone, unrecorded. The others are still changed, and what
+    /// Windows does is still known of them.
+    #[test]
+    fn an_unreadable_key_does_not_hide_the_others() {
+        let paths = scratch_paths("unreadable");
+        let (mut mock, state) = touchpad(&[(K::PanEnabled, 1), (K::ZoomEnabled, 1)]);
+        state.lock().unwrap().unreadable.insert(K::ZoomEnabled);
+        let mut originals = Originals::load(&paths);
+        let keys = [K::PanEnabled, K::ZoomEnabled];
+        let wanted = plan(&[(K::PanEnabled, 0), (K::ZoomEnabled, 0)]);
+        assert!(originals.apply_plan(&mut mock, &wanted, true).is_err());
+        assert_eq!(keys.map(|k| value(&state, k)), [Some(0), Some(1)]);
+        let does = originals.does_windows(&mock, &keys);
+        assert_eq!(does[&K::PanEnabled], Does::Known(false));
+        assert_eq!(does[&K::ZoomEnabled], Does::Unknown { recorded: false });
+
+        state.lock().unwrap().unreadable.clear();
+        originals.apply_plan(&mut mock, &wanted, true).unwrap();
+        originals.restore(&mut mock).unwrap();
+        assert_eq!(keys.map(|k| value(&state, k)), [Some(1), Some(1)]);
+    }
+
+    /// A read that fails once, and then works, must not let a key be written without its original.
+    #[test]
+    fn nothing_is_written_without_its_original() {
+        let paths = scratch_paths("late-read");
+        let (mut mock, state) = touchpad(&[(K::PanEnabled, 1)]);
+        let mut originals = Originals::load(&paths);
+        state.lock().unwrap().fail_reads = 1;
+        let wanted = plan(&[(K::PanEnabled, 0), (K::ZoomEnabled, 0)]);
+        assert!(originals.apply_plan(&mut mock, &wanted, true).is_err());
+        assert_eq!(value(&state, K::PanEnabled), Some(1));
+        assert_eq!(value(&state, K::ZoomEnabled), None);
     }
 
     #[test]

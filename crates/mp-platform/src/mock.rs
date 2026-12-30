@@ -200,6 +200,9 @@ pub struct TouchpadState {
     /// Every call in the order it was made, including calls that then failed.
     #[cfg(feature = "test-support")]
     pub calls: Vec<TouchpadCall>,
+    /// Keys that cannot be read.
+    #[cfg(feature = "test-support")]
+    pub unreadable: std::collections::BTreeSet<SystemTouchpadKey>,
     /// How many upcoming reads fail.
     #[cfg(feature = "test-support")]
     pub fail_reads: u32,
@@ -276,32 +279,39 @@ impl SystemTouchpad for MemorySystemTouchpad {
             live_apply: true,
         })
     }
-    fn read(&self, keys: &[SystemTouchpadKey]) -> Result<BTreeMap<SystemTouchpadKey, Reading>> {
+    fn read(&self, keys: &[SystemTouchpadKey]) -> Readings {
         #[cfg_attr(not(feature = "test-support"), allow(unused_mut))]
         let mut s = self.0.lock().expect("touchpad mock lock");
         #[cfg(feature = "test-support")]
         {
             s.calls.push(TouchpadCall::Read(keys.to_vec()));
-            take_failure(&mut s.fail_reads, "read touchpad")?;
+            if take_failure(&mut s.fail_reads, "read touchpad").is_err() {
+                let failed = || take_failure(&mut 1, "read touchpad").map(|()| unreachable!());
+                return keys.iter().map(|key| (*key, failed())).collect();
+            }
         }
-        Ok(keys
-            .iter()
+        keys.iter()
             .map(|key| {
+                #[cfg(feature = "test-support")]
+                if s.unreadable.contains(key) {
+                    let failed = take_failure(&mut 1, "read touchpad");
+                    return (*key, failed.map(|()| unreachable!()));
+                }
                 #[cfg(feature = "test-support")]
                 if let Some(v) = s.live.as_ref().and_then(|l| l.get(key)) {
                     let reading = Reading {
                         backend: TouchpadBackend::Live,
                         value: Some(*v),
                     };
-                    return (*key, reading);
+                    return (*key, Ok(reading));
                 }
                 let reading = Reading {
                     backend: TouchpadBackend::Registry,
                     value: s.values.get(key).copied(),
                 };
-                (*key, reading)
+                (*key, Ok(reading))
             })
-            .collect())
+            .collect()
     }
     #[cfg_attr(not(feature = "test-support"), allow(unused_variables))]
     fn apply(

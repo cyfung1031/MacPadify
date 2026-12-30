@@ -7,12 +7,13 @@
 use std::collections::BTreeSet;
 
 use mp_config::{
-    Action, Bindings, DragStyle, Engine, FingerChoice, LookUp, PageSwipe, SecondaryClick, Settings,
-    SystemPlan, SystemTouchpadKey as K,
+    Action, DragStyle, Engine, FingerChoice, LookUp, PageSwipe, Settings, SystemPlan,
+    SystemTouchpadKey as K,
 };
+use mp_engine::EngineConfig;
 use mp_platform::SystemTouchpad;
 
-use crate::system::Originals;
+use crate::system::{Does, Originals};
 
 /// The Windows settings that decide who does a gesture.
 const KEYS: [K; 8] = [
@@ -35,22 +36,56 @@ pub struct Handover {
     missing: BTreeSet<K>,
 }
 
+/// What the engine does for Windows besides what the settings say. Separate from them, because no
+/// choice of the user stands for it: pinch zoom without scrolling, and the secondary click of a
+/// two-finger tap without smart zoom.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Fallback {
+    pub pinch: bool,
+    pub secondary_tap: bool,
+}
+
+impl Fallback {
+    /// `cfg` with this added.
+    pub fn add_to(self, mut cfg: EngineConfig) -> EngineConfig {
+        cfg.pinch |= self.pinch;
+        cfg.secondary_tap |= self.secondary_tap;
+        cfg
+    }
+}
+
+/// Whether Windows is taken to do the gesture of `key`, which it was `wanted` to do or not to do.
+/// `hook`: MacPadify can hold back what Windows scrolls.
+fn does(key: K, known: Does, wanted: bool, hook: bool) -> bool {
+    // Where it is not certain, MacPadify had better scroll: the hook sees to it that only one does.
+    let guarded = key == K::PanEnabled && hook;
+    match known {
+        Does::Known(does) => does,
+        Does::Unsettled { set, before } => before && (set || !guarded),
+        // Recorded means that MacPadify set it before, so it most likely is as it was wanted.
+        // Otherwise nobody took it from Windows.
+        Does::Unknown { recorded } => wanted || !(recorded || guarded),
+    }
+}
+
 impl Handover {
     /// Compares Windows with `plan`. `restoring`: a key that left the plan was to go back as well.
+    /// `hook`: the mouse hook can be used.
     pub fn find(
         plan: &SystemPlan,
         restoring: bool,
+        hook: bool,
         originals: &mut Originals,
         touchpad: &dyn SystemTouchpad,
     ) -> Handover {
         let mut h = Handover::default();
-        for (key, does) in originals.does_windows(touchpad, &KEYS) {
+        for (key, known) in originals.does_windows(touchpad, &KEYS) {
             let wanted = match plan.0.get(&key) {
                 Some(value) => *value != 0,
                 None if restoring && originals.windows_did(key) => true,
                 None => continue,
             };
-            match (wanted, does) {
+            match (wanted, does(key, known, wanted, hook)) {
                 (false, true) => h.kept.insert(key),
                 (true, false) => h.missing.insert(key),
                 _ => continue,
@@ -61,7 +96,9 @@ impl Handover {
 
     /// Whether MacPadify has to keep up something basic that Windows does not do yet.
     pub fn needs_basics(&self) -> bool {
-        self.missing.contains(&K::PanEnabled) || self.missing.contains(&K::TwoFingerTapEnabled)
+        [K::PanEnabled, K::ZoomEnabled, K::TwoFingerTapEnabled]
+            .iter()
+            .any(|key| self.missing.contains(key))
     }
 
     /// `s` without what Windows still does.
@@ -90,25 +127,26 @@ impl Handover {
         s
     }
 
-    /// `s` with the basics that Windows does not do yet.
+    /// `s` with the scrolling that Windows does not do yet. Pinch zoom is in [`Self::fallback`].
     pub fn keep_up(&self, mut s: Settings) -> Settings {
         if self.missing.contains(&K::PanEnabled) {
             s.scroll_zoom.enabled = true;
             s.scroll_zoom.scroll_engine = Engine::Macpadify;
-            s.scroll_zoom.zoom_in_out = self.missing.contains(&K::ZoomEnabled);
-        }
-        if self.missing.contains(&K::TwoFingerTapEnabled) {
-            // MacPadify makes this click only together with smart zoom (`owns_two_finger_tap`), as
-            // it did until now.
-            s.point_click.enabled = true;
-            s.point_click.secondary_click = SecondaryClick::TwoFinger;
-            s.scroll_zoom.enabled = true;
-            s.scroll_zoom.smart_zoom = true;
-            if !s.bindings.smart_zoom.is_effective() {
-                s.bindings.smart_zoom = Bindings::default().smart_zoom;
-            }
+            s.scroll_zoom.zoom_in_out = false;
         }
         s
+    }
+
+    /// What else the engine has to do. `wanted`: the settings before anything was left to Windows.
+    pub fn fallback(&self, wanted: &Settings) -> Fallback {
+        // Windows scrolls but no longer zooms: MacPadify was to do both.
+        let alone = self.kept.contains(&K::PanEnabled)
+            && !self.kept.contains(&K::ZoomEnabled)
+            && mp_config::engine_takes_pinch(wanted);
+        Fallback {
+            pinch: alone || self.missing.contains(&K::ZoomEnabled),
+            secondary_tap: self.missing.contains(&K::TwoFingerTapEnabled),
+        }
     }
 }
 
@@ -191,7 +229,6 @@ mod tests {
     use super::*;
     use mp_config::{AppRule, SystemAction};
     use mp_core::DeviceInfo;
-    use mp_engine::EngineConfig;
 
     fn kept(keys: &[K]) -> Handover {
         Handover {
@@ -267,13 +304,61 @@ mod tests {
         assert!(!compiled(&kept(&[K::ZoomEnabled]).leave(greedy())).pinch);
     }
 
+    /// Scrolling and pinch zoom are two Windows settings, so each can be left on its own.
+    #[test]
+    fn pinch_zoom_is_kept_when_only_scrolling_is_left_to_windows() {
+        let run = |keys: &[K]| {
+            let h = kept(keys);
+            h.fallback(&greedy()).add_to(compiled(&h.leave(greedy())))
+        };
+        let c = run(&[K::PanEnabled]);
+        assert!(!c.scroll && c.pinch);
+        assert!(!run(&[K::PanEnabled, K::ZoomEnabled]).pinch);
+        let mut s = greedy();
+        s.scroll_zoom.zoom_in_out = false;
+        let none = Fallback::default();
+        assert_eq!(kept(&[K::PanEnabled]).fallback(&s), none, "zoom is off");
+        assert_eq!(Handover::default().fallback(&greedy()), none);
+    }
+
+    /// Changed in the registry, Windows may follow only after a sign-out: what it did before is left
+    /// to it. Scrolling is safe with MacPadify as long as the hook holds back Windows'.
+    #[test]
+    fn an_uncertain_gesture_has_one_owner() {
+        let swipe = K::ThreeFingerSlideEnabled;
+        let pan = K::PanEnabled;
+        let taken = Does::Unsettled {
+            set: false,
+            before: true,
+        };
+        assert!(does(swipe, taken, false, true));
+        assert!(!does(pan, taken, false, true), "the hook holds it back");
+        assert!(does(pan, taken, true, false), "no hook");
+        let back = Does::Unsettled {
+            set: true,
+            before: false,
+        };
+        assert!(!does(pan, back, true, true), "kept up until it is certain");
+        assert!(!does(K::ZoomEnabled, back, true, true));
+
+        let unknown = |recorded| Does::Unknown { recorded };
+        assert!(!does(pan, unknown(false), false, true));
+        assert!(does(pan, unknown(false), false, false));
+        assert!(does(swipe, unknown(false), false, true), "never taken");
+        assert!(!does(swipe, unknown(true), false, true), "taken before");
+        assert!(does(pan, unknown(true), true, true));
+    }
+
     /// Switched off altogether, MacPadify goes on with just what Windows does not do yet.
     #[test]
     fn the_basics_are_kept_up_and_nothing_else() {
         let mut off = Settings::default();
         off.general.enabled = false;
         off.bindings.smart_zoom = Action::None;
-        let run = |h: &Handover| compiled(&h.keep_up(nothing_of(&off))).basics();
+        let run = |h: &Handover| {
+            let c = compiled(&h.keep_up(nothing_of(&off))).basics();
+            h.fallback(&off).add_to(c)
+        };
 
         let h = missing(&[K::PanEnabled]);
         assert!(h.needs_basics());
@@ -287,6 +372,11 @@ mod tests {
         let h = missing(&[K::TwoFingerTapEnabled]);
         let c = run(&h);
         assert!(!c.scroll && !c.pinch && c.secondary_tap);
+
+        let h = missing(&[K::ZoomEnabled]);
+        assert!(h.needs_basics());
+        let c = run(&h);
+        assert!(!c.scroll && c.pinch && !c.secondary_tap);
 
         let h = missing(&[K::ThreeFingerSlideEnabled]);
         assert!(!h.needs_basics(), "nobody needs these at once");

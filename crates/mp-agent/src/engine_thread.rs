@@ -16,6 +16,7 @@ use mp_engine::{
 use mp_ipc::GestureLogEntry;
 use mp_platform::{Displays, ForegroundApp, InputEvent, KeyWatch};
 
+use crate::handover::Fallback;
 use crate::msg::{AgentMsg, EngineCtl, RunMode};
 use crate::ownership::ContinuousOwner;
 use crate::recorder::RecordTap;
@@ -95,6 +96,8 @@ pub struct Sensors {
 
 pub struct EngineThread {
     settings: Arc<Settings>,
+    /// What is done for Windows besides the settings.
+    fallback: Fallback,
     devices: HashMap<DeviceId, DevicePipeline>,
     infos: Vec<DeviceInfo>,
     mapper: ActionMapper,
@@ -176,6 +179,7 @@ impl EngineThread {
         EngineThread {
             mapper: ActionMapper::new(settings.clone()),
             settings,
+            fallback: Fallback::default(),
             devices: HashMap::new(),
             infos: Vec::new(),
             mode,
@@ -393,11 +397,12 @@ impl EngineThread {
     /// What the engine of `info` should recognize now.
     fn config_for(&self, info: &DeviceInfo) -> EngineConfig {
         let cfg = EngineConfig::compile(&self.settings, info);
-        if self.mode == RunMode::Full && self.device_enabled(info.id) {
+        let cfg = if self.mode == RunMode::Full && self.device_enabled(info.id) {
             cfg
         } else {
             cfg.basics()
-        }
+        };
+        self.fallback.add_to(cfg)
     }
 
     /// Engine, assembler and mapper switch together (review INT-02): the engine cancels its
@@ -579,8 +584,9 @@ impl EngineThread {
 
     fn on_ctl(&mut self, c: EngineCtl) {
         match c {
-            EngineCtl::Settings(s) => {
+            EngineCtl::Settings(s, fallback) => {
                 self.settings = s.clone();
+                self.fallback = fallback;
                 self.reconfigure();
                 self.mapper.set_settings(s);
                 if !self.settings.general.enabled {
@@ -1138,12 +1144,15 @@ mod tests {
         start_drag(&mut t, 1, 1_000 * MS, 10);
         assert!(buttons(&rx).is_empty(), "off, although not paused");
 
-        t.on_ctl(EngineCtl::Settings(Arc::new(linear_drag())));
+        t.on_ctl(EngineCtl::Settings(
+            Arc::new(linear_drag()),
+            Fallback::default(),
+        ));
         start_drag(&mut t, 1, 5_000 * MS, 10);
         assert_eq!(buttons(&rx), vec![true]);
         let mut off = linear_drag();
         off.general.enabled = false;
-        t.on_ctl(EngineCtl::Settings(Arc::new(off)));
+        t.on_ctl(EngineCtl::Settings(Arc::new(off), Fallback::default()));
         assert_eq!(buttons(&rx), vec![false]);
         start_drag(&mut t, 1, 9_000 * MS, 10);
         assert!(buttons(&rx).is_empty());
@@ -1384,7 +1393,7 @@ mod tests {
 
         let mut s = linear_drag();
         s.advanced.finger_settle_ms = 200;
-        t.on_ctl(EngineCtl::Settings(Arc::new(s)));
+        t.on_ctl(EngineCtl::Settings(Arc::new(s), Fallback::default()));
         assert_eq!(buttons(&rx), vec![false], "released by the settings change");
 
         // The same fingers keep reporting: they are new contacts to a fresh assembler and
@@ -1665,6 +1674,44 @@ mod tests {
         assert_eq!(commands(&rx), click);
         start_drag(&mut t, 1, 20_000 * MS, 10);
         assert!(buttons(&rx).is_empty());
+    }
+
+    /// The secondary click done for Windows comes without smart zoom, which the user has off: two
+    /// quick taps are two clicks and no zoom.
+    #[test]
+    fn a_fallback_click_does_not_bring_smart_zoom() {
+        let mut s = linear_drag();
+        s.scroll_zoom.smart_zoom = false;
+        let (mut t, rx) = thread(s.clone());
+        t.on_input(InputEvent::DeviceAdded(device(1)));
+        let two_taps = |t: &mut EngineThread, mut now: u64| {
+            for _ in 0..2 {
+                for i in 0..7 {
+                    t.on_input(fingers(2, now, 300, i == 6));
+                    now += 8 * MS;
+                }
+                now += 100 * MS;
+            }
+            settle(t, now);
+        };
+        let clicks = |rx: &Receiver<CommandBatch>| {
+            let down = OutputCommand::Button {
+                button: Button::Secondary,
+                down: true,
+            };
+            let all = commands(rx);
+            assert!(!all.iter().any(|c| matches!(c, OutputCommand::Keys { .. })));
+            all.iter().filter(|c| **c == down).count()
+        };
+        two_taps(&mut t, 1_000 * MS);
+        assert_eq!(clicks(&rx), 0, "Windows clicks");
+        let fallback = Fallback {
+            secondary_tap: true,
+            ..Default::default()
+        };
+        t.on_ctl(EngineCtl::Settings(Arc::new(s), fallback));
+        two_taps(&mut t, 20_000 * MS);
+        assert_eq!(clicks(&rx), 2);
     }
 
     /// The hook has to know before the press: three resting fingers claim it.

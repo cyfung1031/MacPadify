@@ -11,7 +11,6 @@
 //! - The caller names the backend of every write. A key read from one is never written to the
 //!   other because SPI came or went in between: that would leave a value nobody restores.
 
-use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::time::Duration;
 
@@ -26,7 +25,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use super::registry;
 use super::token::os_error;
-use crate::{Changes, Error, Reading, Result, SystemCapabilities, SystemTouchpad, TouchpadBackend};
+use crate::{
+    Changes, Error, Reading, Readings, Result, SystemCapabilities, SystemTouchpad, TouchpadBackend,
+};
 
 /// `SystemParametersInfoW` action that reads `TOUCHPAD_PARAMETERS`.
 pub const SPI_GETTOUCHPADPARAMETERS: u32 = 0x00AE;
@@ -275,21 +276,25 @@ impl SystemTouchpad for WindowsSystemTouchpad {
         })
     }
 
-    fn read(&self, keys: &[SystemTouchpadKey]) -> Result<BTreeMap<SystemTouchpadKey, Reading>> {
+    fn read(&self, keys: &[SystemTouchpadKey]) -> Readings {
         let spi = spi_read();
         keys.iter()
             .map(|&key| {
                 let reading = match spi.as_ref().and_then(|p| p.get(key)) {
-                    Some(v) => Reading {
+                    Some(v) => Ok(Reading {
                         backend: TouchpadBackend::Live,
                         value: Some(v),
-                    },
-                    None => Reading {
-                        backend: TouchpadBackend::Registry,
-                        value: registry::read_dword(self.key, Self::registry_value(key))?,
-                    },
+                    }),
+                    None => {
+                        registry::read_dword(self.key, Self::registry_value(key)).map(|value| {
+                            Reading {
+                                backend: TouchpadBackend::Registry,
+                                value,
+                            }
+                        })
+                    }
                 };
-                Ok((key, reading))
+                (key, reading)
             })
             .collect()
     }
@@ -468,13 +473,19 @@ mod tests {
             backend: TouchpadBackend::Registry,
             value,
         };
-        let read = t.read(&keys).unwrap();
-        assert_eq!(read[&keys[0]], registry(Some(0)));
-        assert_eq!(read[&keys[1]], registry(Some(1)));
+        let read = |t: &WindowsSystemTouchpad, key| t.read(&keys).remove(&key).unwrap();
+        assert_eq!(read(&t, keys[0]).unwrap(), registry(Some(0)));
+        assert_eq!(read(&t, keys[1]).unwrap(), registry(Some(1)));
         let mut removed = Changes::new();
         t.remove(&keys, &mut removed).unwrap();
         assert_eq!(removed, [(keys[0], Some(0)), (keys[1], Some(1))]);
-        assert_eq!(t.read(&keys).unwrap()[&keys[0]], registry(None));
+        assert_eq!(read(&t, keys[0]).unwrap(), registry(None));
+        // A value of another type cannot be read as a number. It does not hide the other one.
+        let name = WindowsSystemTouchpad::registry_value(keys[0]);
+        registry::write_string(t.key, name, "text").unwrap();
+        assert!(read(&t, keys[0]).is_err());
+        assert_eq!(read(&t, keys[1]).unwrap(), registry(None));
+        registry::delete_value(t.key, name).unwrap();
         // Reading never fails on this machine, SPI or not.
         t.capabilities().unwrap();
     }

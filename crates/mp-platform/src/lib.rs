@@ -257,6 +257,9 @@ pub struct Reading {
     pub value: Option<u32>,
 }
 
+/// What [`SystemTouchpad::read`] found out about each key it was asked for.
+pub type Readings = BTreeMap<SystemTouchpadKey, Result<Reading>>;
+
 /// Registry values that were changed, each with the value before (`None`: there was none).
 pub type Changes = Vec<(SystemTouchpadKey, Option<u32>)>;
 
@@ -265,7 +268,8 @@ pub trait SystemTouchpad: Send {
     /// What the system supports.
     fn capabilities(&self) -> Result<SystemCapabilities>;
     /// The current value of each key, all read from one snapshot, and where each value lives.
-    fn read(&self, keys: &[SystemTouchpadKey]) -> Result<BTreeMap<SystemTouchpadKey, Reading>>;
+    /// Each key has its own result: one that cannot be read hides none of the others.
+    fn read(&self, keys: &[SystemTouchpadKey]) -> Readings;
     /// Writes every key of `plan` to `backend`, and nowhere else. Fails, with nothing written
     /// there, when `backend` is unavailable, or a live value is outside its documented range. A
     /// registry value that cannot be written does not keep the others from it; the first error is

@@ -24,7 +24,7 @@ use mp_platform::{
 
 use crate::autostart::Registration;
 use crate::engine_thread::EngineThread;
-use crate::handover::{self, Handover};
+use crate::handover::{self, Fallback, Handover};
 use crate::ipc_server::{Closer, LINGER};
 use crate::msg::{AgentMsg, ClientId, EngineCtl, RunMode};
 use crate::system::Originals;
@@ -147,7 +147,7 @@ struct Applied {
     activity: Option<TrayState>,
     /// What the engine was told to do, and the settings it was told to go by.
     mode: Option<RunMode>,
-    engine: Option<Arc<Settings>>,
+    engine: Option<(Arc<Settings>, Fallback)>,
 }
 
 /// The earlier of two wake-up times, or the one that is set; `None` when neither is.
@@ -1237,6 +1237,7 @@ impl App {
                 self.handover = Handover::find(
                     &want.plan,
                     restore_removed,
+                    !self.hook_failed,
                     &mut self.originals,
                     self.system_touchpad.as_ref(),
                 );
@@ -1259,21 +1260,25 @@ impl App {
                 }
             }
         }
+        let fallback = self.handover.fallback(&effective);
         effective = self.handover.leave(effective);
-        if owned && !self.hook_failed {
-            // The hook holds back what the engine does, and nothing that is left to Windows.
-            failed |= !self.apply_policy(crate::suppress_policy(&effective));
-        }
-        if self.handover.needs_basics() {
+        let needs_basics = self.handover.needs_basics();
+        if needs_basics {
             if !effective.general.enabled || ownership == Ownership::Windows {
                 effective = handover::nothing_of(&effective);
             }
             effective = self.handover.keep_up(effective);
         }
-        if self.applied.engine.as_deref() != Some(&effective) {
+        if (owned || needs_basics) && !self.hook_failed {
+            // The hook holds back what the engine does, and nothing that is left to Windows.
+            failed |= !self.apply_policy(crate::suppress_policy(&effective));
+        }
+        let told = self.applied.engine.as_ref();
+        if told.is_none_or(|(s, f)| **s != effective || *f != fallback) {
             let effective = Arc::new(effective);
-            let _ = self.engine.send(EngineCtl::Settings(effective.clone()));
-            self.applied.engine = Some(effective);
+            let ctl = EngineCtl::Settings(effective.clone(), fallback);
+            let _ = self.engine.send(ctl);
+            self.applied.engine = Some((effective, fallback));
         }
         if failed {
             let delay = self.side_backoff.next_delay();
@@ -2282,7 +2287,7 @@ mod tests {
         for c in rx.try_iter() {
             match c {
                 EngineCtl::Run(m) => last.0 = Some(m),
-                EngineCtl::Settings(s) => last.1 = Some(s),
+                EngineCtl::Settings(s, _) => last.1 = Some(s),
                 _ => {}
             }
         }
@@ -2408,7 +2413,7 @@ mod tests {
         assert_eq!(used.scroll_zoom.scroll_engine, mp_config::Engine::Macpadify);
         assert_eq!(used.dragging.style, mp_config::DragStyle::ThreeFinger);
         app.set_settings(Settings::default(), None);
-        let used = app.applied.engine.clone().unwrap();
+        let used = app.applied.engine.clone().unwrap().0;
         assert_eq!(
             used.scroll_zoom.scroll_engine,
             mp_config::Engine::Macpadify,
@@ -2440,6 +2445,67 @@ mod tests {
         assert_eq!(*used.unwrap(), macpadify_scrolls().in_effect());
         assert!(policy.lock().unwrap().wheel);
         assert!(!pending(&app) && app.retry_due.is_none());
+    }
+
+    /// One value that cannot be read costs only its own gesture.
+    #[test]
+    fn an_unreadable_setting_does_not_stop_macpadifys_scrolling() {
+        let touchpad = MemorySystemTouchpad::default();
+        let state = touchpad.shared();
+        let (mut app, policy) = app_with_hook("unreadable-key", touchpad);
+        let paths = scratch_paths("unreadable-key-new");
+        app.originals = Originals::load(&paths);
+        app.applied = Applied::default();
+        {
+            // Windows' scrolling is off already.
+            let mut s = state.lock().unwrap();
+            s.values = [(K::PanEnabled, 0)].into();
+            s.unreadable.insert(K::FourFingerSlideEnabled);
+        }
+        let engine = engine_probe(&mut app);
+        app.set_settings(macpadify_scrolls(), None);
+        let used = told(&engine).1.unwrap();
+        assert!(mp_config::runs_macpadify_scroll(&used));
+        assert!(policy.lock().unwrap().wheel);
+        assert_eq!(used.dragging.style, mp_config::DragStyle::ThreeFinger);
+        assert_eq!(used.gestures.mission_control, mp_config::FingerChoice::Off);
+        assert!(pending(&app));
+
+        // Not even that one can be read.
+        app.originals = Originals::load(&scratch_paths("unreadable-key-all"));
+        app.applied = Applied::default();
+        state.lock().unwrap().unreadable.insert(K::PanEnabled);
+        app.apply_side_effects();
+        let used = told(&engine).1.unwrap();
+        assert!(mp_config::runs_macpadify_scroll(&used));
+        assert!(policy.lock().unwrap().wheel, "so Windows' cannot double it");
+    }
+
+    /// Half a plan is in the registry, and Windows may go by the old values until the sign-out: a
+    /// swipe it did before is left to it. MacPadify scrolls, with Windows' scrolling held back.
+    #[test]
+    fn a_gesture_waiting_for_the_signout_is_not_done_twice() {
+        let touchpad = MemorySystemTouchpad::default();
+        let state = touchpad.shared();
+        let (mut app, policy) = app_with_hook("half-plan-signout", touchpad);
+        app.originals = Originals::load(&scratch_paths("half-plan-signout-new"));
+        app.applied = Applied::default();
+        {
+            let mut s = state.lock().unwrap();
+            s.values.clear();
+            s.registry_needs_signout = true;
+            // Up to and including the three-finger swipe.
+            s.fail_after_keys = Some(10);
+        }
+        let engine = engine_probe(&mut app);
+        app.set_settings(macpadify_scrolls(), None);
+        let set = |k| state.lock().unwrap().values.get(&k).copied();
+        assert_eq!(set(K::ThreeFingerSlideEnabled), Some(0));
+        let used = told(&engine).1.unwrap();
+        assert_eq!(used.dragging.style, mp_config::DragStyle::Off);
+        assert!(mp_config::runs_macpadify_scroll(&used));
+        assert!(policy.lock().unwrap().wheel);
+        assert!(!used.scroll_zoom.smart_zoom, "Windows may click");
     }
 
     /// Half a plan: each gesture is done by the one side that has it.
