@@ -13,11 +13,10 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
-    LoadCursorW, SetCursor, SetWindowLongPtrW, GWL_EXSTYLE, GWL_STYLE, HCURSOR, WINDOW_EX_STYLE,
-    WNDPROC, WS_POPUP,
+    LoadCursorW, SetCursor, HCURSOR, WINDOW_EX_STYLE, WNDPROC, WS_POPUP,
 };
 
-use super::window_thread::create_window;
+use super::window_thread::create_styled;
 use crate::Result;
 
 /// The colours of one window.
@@ -68,13 +67,7 @@ pub fn app_colors() -> Colors {
 
 /// Creates a hidden window without a frame.
 pub fn create(class: &str, wndproc: WNDPROC, ex_style: WINDOW_EX_STYLE) -> Result<HWND> {
-    let hwnd = create_window(class, wndproc, false)?;
-    // SAFETY: a window of this thread that is not shown yet.
-    unsafe {
-        SetWindowLongPtrW(hwnd, GWL_STYLE, WS_POPUP.0 as _);
-        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex_style.0 as _);
-    }
-    Ok(hwnd)
+    create_styled(class, wndproc, None, WS_POPUP, ex_style)
 }
 
 /// The monitor at `at`: its area without the taskbar, and its scale (1.0 = 96 dpi).

@@ -528,8 +528,10 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+    use windows::Win32::Foundation::POINT;
     use windows::Win32::UI::WindowsAndMessaging::{
-        SetWindowLongPtrW, GWL_STYLE, WINDOW_EX_STYLE, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+        SetWindowLongPtrW, WindowFromPoint, GWL_STYLE, WINDOW_EX_STYLE, WS_OVERLAPPEDWINDOW,
+        WS_VISIBLE,
     };
 
     fn wait(what: &str, mut done: impl FnMut() -> bool) {
@@ -601,6 +603,16 @@ mod tests {
             panel::save_screen("app-windows");
             let hwnd = HWND(OPEN.load(Ordering::Acquire) as *mut c_void);
             assert_eq!(title(hwnd), "Letter", "what a screen reader reads");
+            // SAFETY: a plain call with a valid out pointer.
+            let on_top = unsafe {
+                let mut r = RECT::default();
+                GetWindowRect(hwnd, &mut r).unwrap();
+                WindowFromPoint(POINT {
+                    x: (r.left + r.right) / 2,
+                    y: (r.top + r.bottom) / 2,
+                })
+            };
+            assert_eq!(on_top, hwnd, "nothing covers it");
             for key in keys {
                 // SAFETY: a window of this process.
                 unsafe { PostMessageW(Some(hwnd), WM_KEYDOWN, WPARAM(*key), LPARAM(0)) }.unwrap();

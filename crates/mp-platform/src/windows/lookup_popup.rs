@@ -558,7 +558,7 @@ mod tests {
     use super::*;
     use std::io::{Read, Write};
     use std::time::{Duration, Instant};
-    use windows::Win32::UI::WindowsAndMessaging::GetWindowTextW;
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowTextW, WindowFromPoint};
 
     /// Answers one request with `reply` and returns the first line of it.
     fn server(reply: String) -> (u16, std::thread::JoinHandle<String>) {
@@ -655,6 +655,16 @@ mod tests {
             std::thread::sleep(Duration::from_millis(300));
             panel::save_screen(&format!("look-up-{word}"));
             println!("{}", text_of(hwnd));
+            // SAFETY: a plain call with valid out pointers.
+            let on_top = unsafe {
+                let mut r = RECT::default();
+                GetWindowRect(hwnd, &mut r).unwrap();
+                WindowFromPoint(POINT {
+                    x: (r.left + r.right) / 2,
+                    y: (r.top + r.bottom) / 2,
+                })
+            };
+            assert_eq!(on_top, hwnd, "nothing covers it");
             // SAFETY: takes nothing.
             assert_eq!(unsafe { GetForegroundWindow() }.0 as isize, front);
             close();

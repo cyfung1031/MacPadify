@@ -50,6 +50,19 @@ pub unsafe extern "system" fn quit_on_destroy(
 /// `message_only` windows receive posted messages only; the others are hidden top-level
 /// windows, which also receive broadcasts (`TaskbarCreated`, power and session messages).
 pub fn create_window(class: &str, wndproc: WNDPROC, message_only: bool) -> Result<HWND> {
+    let parent = message_only.then_some(HWND_MESSAGE);
+    create_styled(class, wndproc, parent, WINDOW_STYLE(0), WINDOW_EX_STYLE(0))
+}
+
+/// [`create_window`] with styles. They belong here: `WS_EX_TOPMOST` set later on is noted by
+/// Windows but does not raise the window, not even with `SetWindowPos`.
+pub fn create_styled(
+    class: &str,
+    wndproc: WNDPROC,
+    parent: Option<HWND>,
+    style: WINDOW_STYLE,
+    ex_style: WINDOW_EX_STYLE,
+) -> Result<HWND> {
     // SAFETY: the handle of this executable; needs no release.
     let instance: HINSTANCE = unsafe { GetModuleHandleW(PCWSTR::null()) }
         .map_err(|e| os_error("GetModuleHandleW", &e))?
@@ -74,14 +87,13 @@ pub fn create_window(class: &str, wndproc: WNDPROC, message_only: bool) -> Resul
             ));
         }
     }
-    let parent = message_only.then_some(HWND_MESSAGE);
     // SAFETY: a registered class, no menu and no creation parameter; the strings outlive it.
     unsafe {
         CreateWindowExW(
-            WINDOW_EX_STYLE(0),
+            ex_style,
             &class,
             &HSTRING::from("MacPadify"),
-            WINDOW_STYLE(0),
+            style,
             0,
             0,
             0,
