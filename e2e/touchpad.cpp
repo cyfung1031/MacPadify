@@ -446,30 +446,27 @@ int wmain(int argc, wchar_t** argv) {
   int before[] = {shellSetting(0x11), shellSetting(0x12)};
   printf("Windows' own swipes at the start: %d and %d\n", before[0], before[1]);
 
-  auto app = start(exe, L"--background");
-  bool told = until(20000, [] { return shellSetting(0x11) == 0 && shellSetting(0x12) == 0; });
-  check(told, "Windows goes by the changed settings at once");
-  wait(3000);
-  gestures();
-  check(WaitForSingleObject(app.hProcess, 0) == WAIT_TIMEOUT, "the program still runs");
+  // What ends in the middle of a swipe depends on timing, so that is done four times.
+  for (int round = 0; round < 4; round++) {
+    auto app = start(exe, L"--background");
+    bool told = until(20000, [] { return shellSetting(0x11) == 0 && shellSetting(0x12) == 0; });
+    check(told, "Windows goes by the changed settings at once");
+    wait(3000);
+    if (round == 0) gestures();
+    check(WaitForSingleObject(app.hProcess, 0) == WAIT_TIMEOUT, "the program still runs");
 
-  // Ending it in the middle of a swipe leaves the desktop as it is.
-  home();
-  hand(4);
-  move(-28, 0, 350);
-  auto end = start(exe, L"--uninstall");
-  DWORD t0 = GetTickCount(), settings = 0, moved = 0;
-  while (GetTickCount() - t0 < 20000 && WaitForSingleObject(end.hProcess, 0) == WAIT_TIMEOUT) {
-    report();
-    if (!moved && desktop() != 1) moved = GetTickCount() - t0;
-    if (!settings && shellSetting(0x12)) settings = GetTickCount() - t0;
+    // Ending it in the middle of a swipe leaves the desktop as it is.
+    home();
+    hand(4);
+    move(-28, 0, 350);
+    auto end = start(exe, L"--uninstall");
+    for (DWORD t0 = GetTickCount(); GetTickCount() - t0 < 20000 && WaitForSingleObject(end.hProcess, 0) == WAIT_TIMEOUT;) report();
+    check(WaitForSingleObject(end.hProcess, 0) == WAIT_OBJECT_0, "the program ends");
+    desktopIs(1, "ended in the middle of a swipe");
+    lift();
+    bool back = until(5000, [&] { return shellSetting(0x11) == before[0] && shellSetting(0x12) == before[1]; });
+    check(back, "Windows has its own swipes back at once");
   }
-  printf("  settings back after %lu ms, desktop changed after %lu ms, ended after %lu ms\n", settings, moved, GetTickCount() - t0);
-  check(WaitForSingleObject(end.hProcess, 0) == WAIT_OBJECT_0, "the program ends");
-  desktopIs(1, "ended in the middle of a swipe");
-  lift();
-  bool back = until(5000, [&] { return shellSetting(0x11) == before[0] && shellSetting(0x12) == before[1]; });
-  check(back, "Windows has its own swipes back at once");
   home();
   hand(4);
   move(-25, 0, 300);

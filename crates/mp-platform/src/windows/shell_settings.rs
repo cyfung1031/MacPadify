@@ -105,8 +105,6 @@ pub fn tell(settings: &[(SystemTouchpadKey, Option<u32>)]) -> Vec<SystemTouchpad
     if mine.is_empty() {
         return Vec::new();
     }
-    // On hearing of new settings the shell completes the swipe it is in, wherever that was to end.
-    super::desktop_swipe::finish();
     // A thread of its own: this waits for another process, which may hang.
     let (done, told) = channel();
     let started = std::thread::Builder::new()
