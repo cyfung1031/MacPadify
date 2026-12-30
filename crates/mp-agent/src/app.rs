@@ -2611,6 +2611,43 @@ mod tests {
         assert!(!scrolls(&app) && !pending(&app), "signed out since");
     }
 
+    /// While the record cannot be read no setting is changed, so Windows goes on with its swipes and
+    /// taps, and MacPadify leaves them alone. It takes them once the record can be read.
+    #[test]
+    fn windows_gestures_are_not_doubled_while_the_record_cannot_be_read() {
+        for value in [Some(1), None, Some(0)] {
+            let touchpad = MemorySystemTouchpad::default();
+            let state = touchpad.shared();
+            let (mut app, _) = app_with_hook("unread-record", touchpad);
+            app.originals = Originals::load(&scratch_paths("unread-record-new"));
+            app.applied = Applied::default();
+            let swipe = K::ThreeFingerSlideEnabled;
+            {
+                let mut s = state.lock().unwrap();
+                s.values = value.map(|v| (swipe, v)).into_iter().collect();
+                s.registry_needs_signout = true;
+                s.no_records = true;
+            }
+            app.set_settings(Settings::default(), None);
+            let used = |app: &App| app.applied.engine.as_ref().unwrap().0.clone();
+            assert_eq!(state.lock().unwrap().values.get(&swipe).copied(), value);
+            assert_eq!(used(&app).dragging.style, mp_config::DragStyle::Off);
+            assert_eq!(
+                used(&app).gestures.mission_control,
+                mp_config::FingerChoice::Off
+            );
+            assert!(!mp_config::uses_tap_three(&used(&app)));
+            assert_eq!(app.applied.engine.as_ref().unwrap().1, Fallback::default());
+            assert!(pending(&app));
+
+            state.lock().unwrap().no_records = false;
+            app.tick(app.retry_due.unwrap());
+            assert_eq!(state.lock().unwrap().values[&swipe], 0);
+            assert_eq!(*used(&app), Settings::default().in_effect());
+            assert!(!pending(&app));
+        }
+    }
+
     /// Quitting restores Windows' settings even without that record: nobody would do it later.
     #[test]
     fn quitting_restores_without_a_record() {

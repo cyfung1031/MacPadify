@@ -212,7 +212,9 @@ does and goes by that, key by key (`mp-agent/src/handover.rs`):
   with the user's registry at sign-out, which is when the new values count. A value is not changed until this is
   recorded; the change is retried, and until then the gesture stays where it is. Only the restore on quitting,
   `--restore-windows` and `--uninstall` goes ahead without it, or the user's settings would stay changed. While
-  the key cannot be read, every value counts as waiting.
+  the key cannot be read, no value is changed and any in the registry may be waiting: swipes, taps with three or
+  four fingers and the tap-and-drag stay with Windows. Scrolling is MacPadify's, with the hook; pinch zoom and
+  the secondary click go by the value, so that they do not go missing.
 - Each value is read on its own. For one that cannot be read, what was known last holds. If nothing is known,
   a key MacPadify recorded before is taken to be as planned, and any other to be on; scrolling is MacPadify's
   again, with the hook. A key without a recorded original is never written.

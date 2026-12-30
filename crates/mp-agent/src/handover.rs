@@ -28,6 +28,9 @@ const KEYS: [K; 8] = [
     K::FourFingerTapEnabled,
 ];
 
+/// What nobody can do without. MacPadify keeps it up rather than let it go missing.
+const BASICS: [K; 3] = [K::PanEnabled, K::ZoomEnabled, K::TwoFingerTapEnabled];
+
 /// Where Windows is not as planned. Empty once the plan is in place and nothing waits for a sign-out.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Handover {
@@ -62,7 +65,17 @@ fn does(key: K, known: Does, wanted: bool, hook: bool) -> bool {
     let guarded = key == K::PanEnabled && hook;
     match known {
         Does::Known(does) => does,
-        Does::Unsettled { set, before } => before && (set || !guarded),
+        Does::Unsettled {
+            set,
+            before: Some(before),
+        } => before && (set || !guarded),
+        // Nothing is known but the value. Something basic goes by that, so that it is not missing.
+        // Any other gesture is Windows', because its action cannot be held back.
+        Does::Unsettled { set, before: None } => match key {
+            _ if guarded => false,
+            _ if BASICS.contains(&key) => set,
+            _ => true,
+        },
         // Recorded means that MacPadify set it before, so it most likely is as it was wanted.
         // Otherwise nobody took it from Windows.
         Does::Unknown { recorded } => wanted || !(recorded || guarded),
@@ -100,9 +113,7 @@ impl Handover {
 
     /// Whether MacPadify has to keep up something basic that Windows does not do yet.
     pub fn needs_basics(&self) -> bool {
-        [K::PanEnabled, K::ZoomEnabled, K::TwoFingerTapEnabled]
-            .iter()
-            .any(|key| self.missing.contains(key))
+        BASICS.iter().any(|key| self.missing.contains(key))
     }
 
     /// Whether MacPadify scrolls in Windows' place.
@@ -338,17 +349,36 @@ mod tests {
         let pan = K::PanEnabled;
         let taken = Does::Unsettled {
             set: false,
-            before: true,
+            before: Some(true),
         };
         assert!(does(swipe, taken, false, true));
         assert!(!does(pan, taken, false, true), "the hook holds it back");
         assert!(does(pan, taken, true, false), "no hook");
         let back = Does::Unsettled {
             set: true,
-            before: false,
+            before: Some(false),
         };
         assert!(!does(pan, back, true, true), "kept up until it is certain");
         assert!(!does(K::ZoomEnabled, back, true, true));
+
+        // The record of what was before cannot be read.
+        for set in [true, false] {
+            let lost = Does::Unsettled { set, before: None };
+            for key in [
+                swipe,
+                K::FourFingerSlideEnabled,
+                K::ThreeFingerTapEnabled,
+                K::FourFingerTapEnabled,
+                K::TapAndDragEnabled,
+            ] {
+                assert!(does(key, lost, false, true), "{key:?} {set}");
+            }
+            assert!(!does(pan, lost, false, true), "with the hook");
+            for key in BASICS {
+                assert_eq!(does(key, lost, false, false), set, "{key:?}");
+                assert_eq!(does(key, lost, true, false), set, "{key:?}");
+            }
+        }
 
         let unknown = |recorded| Does::Unknown { recorded };
         assert!(!does(pan, unknown(false), false, true));

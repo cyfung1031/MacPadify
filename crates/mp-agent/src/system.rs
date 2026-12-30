@@ -91,10 +91,11 @@ type Journal = BTreeMap<SystemTouchpadKey, Original>;
 pub enum Does {
     Known(bool),
     /// The registry was changed, and Windows may go on with the value from `before` until the user
-    /// signs out, or go by what is `set` already.
+    /// signs out, or go by what is `set` already. `None`: whether it was changed, and from what, is
+    /// not known.
     Unsettled {
         set: bool,
-        before: bool,
+        before: Option<bool>,
     },
     /// It could not be read yet. `recorded`: MacPadify took charge of the key before.
     Unknown {
@@ -127,6 +128,8 @@ pub struct Originals {
     /// Whether Windows does the gesture of each key, as far as was known last. See
     /// [`Originals::does_windows`].
     windows_does: BTreeMap<SystemTouchpadKey, bool>,
+    /// Keys that were read from the live settings: these take effect at once.
+    live: BTreeSet<SystemTouchpadKey>,
 }
 
 impl Originals {
@@ -199,6 +202,7 @@ impl Originals {
             lock_until: None,
             after_signout: BTreeSet::new(),
             windows_does: BTreeMap::new(),
+            live: BTreeSet::new(),
         }
     }
 
@@ -226,7 +230,8 @@ impl Originals {
 
     /// Whether Windows may still go by another value of `key`, for all that is known.
     fn may_wait(&self, key: &SystemTouchpadKey) -> bool {
-        self.after_signout.contains(key) || self.recalled == Some(Err(()))
+        self.after_signout.contains(key)
+            || (self.recalled == Some(Err(())) && !self.live.contains(key))
     }
 
     /// What is known about Windows doing the gesture of each key. A value of 0 means that it does
@@ -249,6 +254,10 @@ impl Originals {
                     if place.is_none_or(|p| p == r.backend) {
                         self.windows_does.insert(key, r.value != Some(0));
                         self.settle(key, r.value);
+                        match r.backend {
+                            TouchpadBackend::Live => self.live.insert(key),
+                            TouchpadBackend::Registry => self.live.remove(&key),
+                        };
                     }
                 }
                 Err(e) => log::warn!("the Windows setting {key:?} cannot be read: {e}"),
@@ -260,11 +269,7 @@ impl Originals {
             },
             Some(set) if self.may_wait(key) => Does::Unsettled {
                 set: *set,
-                before: match self.in_effect.get(key) {
-                    Some(value) => *value != Some(0),
-                    // Not known: as if it had been the other way.
-                    None => !*set,
-                },
+                before: self.in_effect.get(key).map(|value| *value != Some(0)),
             },
             Some(set) => Does::Known(*set),
         };
@@ -1509,7 +1514,7 @@ mod tests {
         let does = second.does_windows(&mock, &keys);
         let waiting = Does::Unsettled {
             set: false,
-            before: true,
+            before: Some(true),
         };
         assert_eq!(does[&K::PanEnabled], waiting);
         assert_eq!(does[&K::ZoomEnabled], Does::Known(true));
@@ -1522,6 +1527,27 @@ mod tests {
             third.does_windows(&mock, &keys)[&K::PanEnabled],
             Does::Known(false)
         );
+    }
+
+    /// While the record cannot be read, a registry value may wait for the sign-out, whatever it is. A
+    /// live setting never does.
+    #[test]
+    fn an_unreadable_record_makes_only_registry_values_uncertain() {
+        let (mock, state) = touchpad(&[(K::ThreeFingerSlideEnabled, 1)]);
+        {
+            let mut s = state.lock().unwrap();
+            s.live = Some([(K::PanEnabled, 0)].into());
+            s.no_records = true;
+        }
+        let mut originals = Originals::load(&scratch_paths("unreadable-record"));
+        assert!(originals.recall(&mock).is_err());
+        let does = originals.does_windows(&mock, &[K::PanEnabled, K::ThreeFingerSlideEnabled]);
+        assert_eq!(does[&K::PanEnabled], Does::Known(false));
+        let unknown = Does::Unsettled {
+            set: true,
+            before: None,
+        };
+        assert_eq!(does[&K::ThreeFingerSlideEnabled], unknown);
     }
 
     /// What Windows does is read where the key belongs; elsewhere, or when nothing can be read, the
