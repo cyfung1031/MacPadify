@@ -114,9 +114,9 @@ one that fits, or "Custom".
 | Key | Type | Default | macOS source | Windows action (default binding) |
 |---|---|---|---|---|
 | `gestures.swipe_between_pages` | PageSwipe | two_finger_scroll | Swipe between pages | Browser Back/Forward (`Alt+←/→`). The two-finger swipe is MacPadify's only with `scroll_engine = macpadify`; under Windows' scroll engine browsers do it themselves |
-| `gestures.swipe_between_desktops` | FingerChoice | four¹ | Swipe between full-screen applications | `Ctrl+Win+←/→` |
+| `gestures.swipe_between_desktops` | FingerChoice | four¹ | Swipe between full-screen applications | The desktops move with the fingers; where Windows cannot do that, `Ctrl+Win+←/→` |
 | `gestures.notification_center` | bool | true | Notification Center (2-finger from right edge) | `Win+N`; on Windows 10 the Action Center, `Win+A` |
-| `gestures.mission_control` | FingerChoice | four¹ | Mission Control (swipe up) | Task View `Win+Tab` |
+| `gestures.mission_control` | FingerChoice | four¹ | Mission Control (swipe up) | Task View `Win+Tab`; the same fingers going back down close it |
 | `gestures.app_expose` | FingerChoice | four¹ | App Exposé (swipe down) | `show_app_windows`² |
 | `gestures.launchpad` | bool | true | Launchpad (pinch thumb + 3) | Start `Win` |
 | `gestures.show_desktop` | bool | true | Show Desktop (spread thumb + 3) | `Win+D` |

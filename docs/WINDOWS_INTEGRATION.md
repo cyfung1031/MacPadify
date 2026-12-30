@@ -77,6 +77,26 @@ to a web search.
 - **VERIFY**: Windows lets a process take the foreground only after input of its own. An injected move of 0
   pixels is sent first. If Windows refuses, a click still works, but the keys go to the app.
 
+### Desktops that follow the fingers (`windows/desktop_swipe.rs`, `crate::desktop_swipe`)
+
+Windows 11 has the animation, but only for its own swipes. Its settings cannot tell a four-finger swipe from a
+three-finger drag with a resting thumb, or from a thumb pinch, and know no app rules or other actions. So MacPadify
+recognizes the swipe (GESTURE_ENGINE.md §4.2) and passes the movement on as the four-finger swipe on a touch screen
+that Windows also has.
+- `CreateSyntheticPointerDevice(PT_TOUCH)` for one swipe, removed after it, and `InjectSyntheticPointerInput` every
+  8 ms. A thread of its own does this. No program sees the touches, and the pointer stays where it is.
+- MacPadify decides at the end. To go, the touches move on by 0.15 of the screen's width in 4 frames; to stay, they
+  go back to the start and rest for 3 frames. Windows then does the same at any speed of the fingers.
+- `VirtualDesktops\CurrentVirtualDesktop` says whether it worked. If not after 0.4 s, and there is a desktop to go
+  to, the shortcut is sent. If Windows does not say, it is not: a swipe must never count twice.
+- The shortcut alone is used on Windows 10, with Task View open, and when the touches cannot be made. It is sent
+  once, as soon as the fingers have gone `advanced.swipe_min_distance_mm`.
+- Task View has no such animation for anyone: Windows opens it in one go. MacPadify sends `Win+Tab` at that
+  distance, and once more when the same fingers go back 6 mm.
+- Side effects: windows get `WM_DEVICECHANGE`, and the pointer is hidden until it next moves.
+- Measured on Windows 11 25H2 with a simulated touchpad (`e2e/touchpad.cpp`, TESTING.md §6). **VERIFY** on hardware,
+  with several monitors, and with full-screen programs.
+
 ### Key presses during the release delay (`windows/keys.rs`) — `KeyWatch`
 
 Apps ignore Ctrl+C while a mouse button is held, so a key press ends a drag's release delay.
@@ -127,9 +147,12 @@ Two mechanisms:
    `FourFingerSlideEnabled`, `FourFingerTapEnabled` (and fallbacks for pre-24H2:
    `TapsEnabled`, `TwoFingerTapEnabled`, `PanEnabled`, `ZoomEnabled`, `ScrollDirection`,
    `RightClickZoneEnabled`, `TapAndDrag`, `CursorSpeed`, `AAPThreshold`, `LeaveOnWithMouse`).
-   Every change broadcasts `WM_SETTINGCHANGE`. No Microsoft document says which of them Windows applies
-   at once, so the rows say that a change may need a sign-out (`warn-windows-signout`), and the values are
-   kept when the user signs out. **VERIFY** which ones need it.
+   Every change broadcasts `WM_SETTINGCHANGE`. Windows 11 25H2 ignores that for the three- and four-finger
+   ones: the shell goes by its own copy until the next sign-in. `windows/shell_settings.rs` tells it, as the
+   Settings app does, through `IImmersiveSettingsCache`. That interface is not documented, so the shell is
+   asked for the value afterwards. What it confirms is in effect. For the rest the rows say that a change may
+   need a sign-out (`warn-windows-signout`), and the values are kept when the user signs out. **VERIFY** other
+   Windows versions, and the settings before 24H2.
    Haptic values are written only for a touchpad that has the hardware; the capabilities are read again
    when touchpads change.
    `cursorSpeed` is 1 to 20: `tracking_speed × 20`, rounded, at least 1. The live adapter refuses a
@@ -217,8 +240,9 @@ does and goes by that, key by key (`mp-agent/src/handover.rs`):
   user has off (`Fallback`).
 - A registry value that waits for a sign-out may or may not count already. The gesture is then left to whoever
   did it before the change. Scrolling is MacPadify's in that case, because the hook can hold back Windows'.
-- Once everything is written, MacPadify does its gestures at once and the row asks for the sign-out. The other
-  way round it waits: scrolling, pinch zoom and the secondary click go on until the user signs out, also while
+- What Windows confirms (§4) does not wait. Otherwise, once everything is written, the row asks for the sign-out.
+  Until then three- and four-finger swipes and taps stay with Windows, because one would do two things. The
+  three-finger drag starts at once. The other way round it waits too: scrolling, pinch zoom and the secondary click go on until the user signs out, also while
   MacPadify is switched off (`warn-windows-signout-basics`). If Windows does pinch zoom or the click already,
   they come twice until then. After quitting MacPadify nobody can keep them up.
 - What a registry value was before its first change since sign-in is kept in the volatile key

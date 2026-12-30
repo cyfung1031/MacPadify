@@ -103,10 +103,18 @@ started and after some use.
 - [ ] **App Exposé**: open three windows of one app and swipe down with four fingers. Only those windows show,
       side by side. A click, or the arrow keys and Enter, brings one forward; the same swipe or Esc closes them.
       It has the keyboard at once: the arrow keys work without a click first.
-- [ ] Swipe up with four fingers (Task View), then down: Task View closes.
+- [ ] **Desktops**: with two or more desktops, swipe left and right with four fingers.
+  - The next desktop comes in with your fingers, in the same direction as on a Mac.
+  - Stop half-way, go back and lift: you stay where you were.
+  - A short, quick flick is enough. Several in a row each count once.
+  - Does it move as far as your fingers do? Say if it runs ahead or lags.
+  - With a second monitor, if you have one, and with a full-screen video or game.
+- [ ] Right after the first start, before any sign-out: every four-finger swipe does one thing.
+- [ ] **Mission Control**: swipe up with four fingers. Task View opens in one go. Without lifting, go back down:
+      it closes. Then up, lift, and down: it closes too.
+- [ ] Drag with three fingers and let your thumb touch the pad, before and during the drag: the desktop stays.
 - [ ] End MacPadify in Task Manager with everything switched on: within a few seconds two-finger scrolling and
       the two-finger right-click work as before MacPadify.
-- [ ] Four-finger swipes left, right, up and down: desktops, Task View and the windows of the app.
 - [ ] Set the dragging style to **Double-tap and drag** and pick three fingers for these swipes: they work with
       three fingers as well.
 - [ ] Swipe in from the right edge with two fingers: notifications open. Scrolling near the edge does not do it.

@@ -337,7 +337,7 @@ static void gestures() {
     wait(1200);
     sprintf_s(text, "three-finger drag with a thumb after %d ms: %s, desktop %d, %s", after,
               drags ? "drags" : "does not drag", desktop(), front().c_str());
-    check(drags && desktop() == 1 && front() == "E2E" && GetAsyncKeyState(VK_LBUTTON) >= 0, text);
+    check(drags && desktop() == 1 && !taskView() && GetAsyncKeyState(VK_LBUTTON) >= 0, text);
     home();
   }
 
@@ -409,8 +409,9 @@ int wmain(int argc, wchar_t** argv) {
   check(WaitForSingleObject(app.hProcess, 0) == WAIT_TIMEOUT, "the program still runs");
 
   // Ending it in the middle of a swipe leaves the desktop as it is.
+  home();
   hand(4);
-  move(-20, 0, 250);
+  move(-28, 0, 350);
   auto end = start(exe, L"--uninstall");
   for (int i = 0; i < 250 && WaitForSingleObject(end.hProcess, 0) == WAIT_TIMEOUT; i++) rest(80);
   check(WaitForSingleObject(end.hProcess, 0) == WAIT_OBJECT_0, "the program ends");

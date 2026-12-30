@@ -129,8 +129,13 @@ On every push and pull request (x64), and in the release workflows where noted:
 The manual `Soak test` workflow runs `smoke.ps1` for up to 5 hours; hosted runners stop after 6. A 24 h run
 needs a machine of your own: `smoke.ps1 macpadify.exe -Minutes 1440`.
 
-Hosted runners have no touchpad, and they have developer tools installed: gestures and a truly clean Windows are
-not covered. Scripts are in `.github/scripts/`.
+- `e2e/touchpad.cpp` (`windows-11-arm`, ARM64): the release executable runs with a simulated precision touchpad.
+  Four fingers left, right, up and down, half-way and back, flicks, a thumb that joins a drag, and the closing and
+  opening hand each do one thing, once. Windows' swipes are off at once and back at once. The pictures are the
+  artifact `gesture-pictures`. Only client Windows has simulated touchpads, so this cannot run on `windows-latest`.
+
+The simulated contacts are clean, and hosted runners have developer tools installed: how gestures feel, real
+touchpads and a truly clean Windows are not covered. Scripts are in `.github/scripts/`.
 
 **CI.** `.github/workflows/ci.yml` runs on pushes to `main` and on every pull request. Every job uses `--locked`,
 checks out the exact commit under test (the repository uses the SHA-256 object format, so
@@ -143,6 +148,7 @@ checks out the exact commit under test (the repository uses the SHA-256 object f
 - Windows (`windows-latest`): `cargo clippy --workspace --all-targets --locked -- -D warnings` (covers `cfg(windows)` code),
   `cargo test --workspace --locked`, then `cargo build --release --locked -p macpadify`;
   the checks of §6 follow, and `macpadify.exe` is uploaded as the `macpadify-windows-x64` artifact.
+- Gestures (`windows-11-arm`): `e2e/touchpad.cpp` (§6), then `cargo test -p mp-platform --locked`.
 - MSRV (`rust-version` in the workspace `Cargo.toml`, currently 1.95): `cargo check --workspace --all-targets --locked`,
   and the same command with `--target x86_64-pc-windows-msvc`. Slint requires a recent toolchain, so the MSRV is set by it,
   not by the P0 target.

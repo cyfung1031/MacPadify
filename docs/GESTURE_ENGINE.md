@@ -358,6 +358,19 @@ promotion exception above, and the tests below. Tests:
 `committed_swipe_is_not_switched_by_a_later_count_change`, and
 `one_touch_fires_one_swipe_even_with_no_cooldown` (the spent guard).
 
+**Followed swipes.** Something moves with the fingers for swipes left and right with the fingers of
+`swipe_between_desktops`, and up with those of `mission_control` (`EngineConfig::follow_*`). They are
+`GestureKind::Follow` with `Begin`, `Change` per frame, and one `End` or `Cancel`:
+- They begin at 5 mm under the direction rule of the others, keep that direction, and own the touch. `mm` is
+  the way from the start, less when the fingers go back.
+- The first finger that lifts ends it. At 0.08 mm/ms or faster the fingers decide by where they go; slower, it
+  counts from `swipe_min_distance_mm` on. Fingers silent for 50 ms are at rest.
+- Another finger, a click, or a hand that closes or opens within `swipe_min_distance_mm` cancels it. In the last
+  case the thumb pinch may still follow. Otherwise the touch is spent, however it ended.
+- A cooldown holds back one-shot swipes, not these: desktops are often switched twice in a row.
+- The mapper settles binding, app rule and sandbox at `Begin`. An action that cannot follow runs once, at
+  `swipe_min_distance_mm` or at the `End` of a shorter flick.
+
 ### 4.3 Scroll and page swipe (`scroll.rs`)
 Only with `scroll_engine = macpadify`; Windows pans otherwise.
 - Begins once both settled fingers went the same way for 1 mm. That first motion is delivered with

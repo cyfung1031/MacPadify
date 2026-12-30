@@ -177,6 +177,12 @@ pub fn emergency_release() {
 /// `SendInput`, with a reused INPUT buffer.
 struct SendInputRaw(Vec<INPUT>);
 
+impl Drop for SendInputRaw {
+    fn drop(&mut self) {
+        super::desktop_swipe::finish();
+    }
+}
+
 impl RawInject for SendInputRaw {
     fn inject(&mut self, events: &[RawEvent]) -> Result<()> {
         self.0.clear();

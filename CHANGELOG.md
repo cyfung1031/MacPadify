@@ -56,6 +56,9 @@ hardware yet. See `docs/ROADMAP.md` for the phases.
 
 ### Changed
 
+- Desktops move with the fingers, like on a MacBook: four fingers left or right pull the next desktop in, going
+  back lets it return, and a short flick is enough. Where Windows cannot do that, the desktop changes as before.
+- Going back down with the same fingers closes the Task View they opened.
 - While Windows' touchpad settings cannot all be changed or restored, each gesture is done by the one side that
   has it: nothing is done twice, and MacPadify keeps up scrolling, pinch zoom and the secondary click until
   Windows has them back. Before, scrolling could stop when the saved original settings were damaged.
@@ -92,6 +95,9 @@ hardware yet. See `docs/ROADMAP.md` for the phases.
 
 ### Fixed
 
+- On Windows 11 a four-finger swipe or a three-finger tap did two things, Windows' and MacPadify's, until the
+  first sign-out. Windows now follows the changed settings at once. Where it does not say so, these gestures
+  stay with Windows until the sign-out.
 - Smart zoom no longer opens a right-click menu on its first tap.
 - The touchpad is heard again after its input channel broke off; Windows has its gestures back meanwhile.
 - Quitting at sign-out has one deadline of 4 s, so Windows' touchpad settings are restored in time.

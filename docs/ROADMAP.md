@@ -78,7 +78,7 @@ Status: implemented. Open: a certificate for signing, and the checks that need a
 |---|---|---|---|
 | 1 | What does "Look up" do on Windows? No system dictionary lookup exists. | P1 | Decided: a small window with the meanings from Wiktionary, and a link to a web search (`WINDOWS_INTEGRATION.md` §2). Open: a dictionary in the user's language |
 | 2 | Relative vs absolute `SendInput` moves for drag (relative is affected by Windows pointer speed / "Enhance pointer precision"). | P2 | relative |
-| 3 | Which PrecisionTouchPad registry changes apply live, and exact `*FingerSlideEnabled` semantics. | P4 | write 0 = off, broadcast the change, and say that it may need a sign-out |
+| 3 | Which PrecisionTouchPad registry changes apply live, and exact `*FingerSlideEnabled` semantics. | P4 | Measured on Windows 11 25H2: three- and four-finger settings apply once the shell is told (`WINDOWS_INTEGRATION.md` §4). Elsewhere: write 0 = off, broadcast, and say that it may need a sign-out |
 | 4 | Smart zoom requires owning two-finger tap (SETTINGS_SPEC.md §9.7). | P5 | Decided: MacPadify owns it while smart zoom is on |
 | 5 | Slint licence (GPLv3 or royalty-free with attribution) acceptable? Fallback egui. | P3 | Slint, royalty-free; attributed under General, About, and in the README |
 | 6 | Ship an installed edition at all (MSIX for Store/auto-update, or MSI for uiAccess in Program Files) next to the portable exe? | P6 | portable exe only |

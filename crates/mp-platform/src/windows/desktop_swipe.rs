@@ -8,7 +8,8 @@
 
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Mutex, PoisonError};
-use std::time::Duration;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use mp_config::{Shell, SystemAction};
 use mp_core::DesktopSwipe;
@@ -42,12 +43,15 @@ const DOWN: f32 = 0.7;
 const DESKTOPS_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\VirtualDesktops";
 
 /// The thread that does the swipes, started with the first one.
-static WORKER: Mutex<Option<Sender<DesktopSwipe>>> = Mutex::new(None);
+static WORKER: Mutex<Option<(Sender<DesktopSwipe>, JoinHandle<()>)>> = Mutex::new(None);
+
+/// Longest [`finish`] waits. The way back takes about 60 ms, and to see the desktop change up to 400.
+const FINISH: Duration = Duration::from_millis(600);
 
 /// Does one step. Returns at once.
 pub fn step(step: DesktopSwipe) -> Result<()> {
     let mut worker = WORKER.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(steps) = &*worker {
+    if let Some((steps, _)) = &*worker {
         if steps.send(step).is_ok() {
             return Ok(());
         }
@@ -56,7 +60,7 @@ pub fn step(step: DesktopSwipe) -> Result<()> {
         return Ok(());
     }
     let (send, steps) = channel();
-    std::thread::Builder::new()
+    let thread = std::thread::Builder::new()
         .name("desktop-swipe".into())
         .spawn(move || run(&mut Touches::new(), &steps))
         .map_err(|e| Error::Os {
@@ -64,8 +68,22 @@ pub fn step(step: DesktopSwipe) -> Result<()> {
             detail: e.to_string(),
         })?;
     let _ = send.send(step);
-    *worker = Some(send);
+    *worker = Some((send, thread));
     Ok(())
+}
+
+/// Ends the last swipe, before the process does: touches that vanish half-way leave it to Windows
+/// where the desktop ends up.
+pub fn finish() {
+    let worker = WORKER.lock().unwrap_or_else(PoisonError::into_inner).take();
+    let Some((steps, thread)) = worker else {
+        return;
+    };
+    drop(steps);
+    let until = Instant::now() + FINISH;
+    while !thread.is_finished() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 /// Four touches on the main screen, on a device of their own.
