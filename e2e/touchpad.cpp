@@ -278,7 +278,6 @@ static void desktopIs(int want, const char* what) {
 }
 
 static void gestures() {
-  home();
   hand(4);
   move(-10, 0, 250);
   rest(120);
@@ -312,6 +311,16 @@ static void gestures() {
     lift();
     sprintf_s(text, "%d mm left, then flung back", far_);
     desktopIs(1, text);
+    home();
+  }
+  // Broken off in full flight.
+  for (int k = 0; k < 4; k++) {
+    hand(4);
+    move(-28, 0, 350);
+    land({{80, 36}});
+    rest(300);
+    lift();
+    desktopIs(1, "a fifth finger in the middle of a swipe");
     home();
   }
   hand(4);
@@ -447,38 +456,26 @@ int wmain(int argc, wchar_t** argv) {
   printf("Windows' own swipes at the start: %d and %d\n", before[0], before[1]);
 
   // What ends in the middle of a swipe depends on timing, so that is done four times.
-  for (int round = 0; round < 5; round++) {
+  for (int round = 0; round < 4; round++) {
     auto app = start(exe, L"--background");
     bool told = until(20000, [] { return shellSetting(0x11) == 0 && shellSetting(0x12) == 0; });
     check(told, "Windows goes by the changed settings at once");
     wait(3000);
+    // Once a touchpad has reported a lift, MacPadify takes a short gap in its reports for a delay.
+    home();
+    hand(4);
+    rest(400);
+    lift();
+    wait(500);
     if (round == 0) gestures();
     check(WaitForSingleObject(app.hProcess, 0) == WAIT_TIMEOUT, "the program still runs");
 
     // Ending it in the middle of a swipe leaves the desktop as it is.
     home();
     hand(4);
-    if (round < 2) {  // PROBE: no swipe of ours at the time
-      move(-28, 0, 350);
-      land({{80, 36}});
-      report(true, 4);
-      down.pop_back();
-      rest(1500);
-      printf("  PROBE round %d: swipe over long ago, desktop %d\n", round, desktop());
-    } else if (round == 2) {  // PROBE: fingers rest, never moved
-      rest(1500);
-      printf("  PROBE round %d: never moved, desktop %d\n", round, desktop());
-    } else
-      move(-28, 0, 350);
+    move(-28, 0, 350);
     auto end = start(exe, L"--uninstall");
-    int d = 1;
-    for (DWORD t0 = GetTickCount(); GetTickCount() - t0 < 20000 && WaitForSingleObject(end.hProcess, 0) == WAIT_TIMEOUT;) {
-      report();
-      if (desktop() != d) printf("  PROBE desktop %d -> %d at %lu ms\n", d, desktop(), GetTickCount() - t0);
-      d = desktop();
-    }
-    rest(300);
-    printf("  PROBE ended, desktop %d\n", desktop());
+    for (DWORD t0 = GetTickCount(); GetTickCount() - t0 < 20000 && WaitForSingleObject(end.hProcess, 0) == WAIT_TIMEOUT;) report();
     check(WaitForSingleObject(end.hProcess, 0) == WAIT_OBJECT_0, "the program ends");
     desktopIs(1, "ended in the middle of a swipe");
     lift();

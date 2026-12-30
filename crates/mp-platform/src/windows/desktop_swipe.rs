@@ -45,12 +45,8 @@ const DESKTOPS_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\
 /// The thread that does the swipes, started with the first one.
 static WORKER: Mutex<Option<(Sender<DesktopSwipe>, JoinHandle<()>)>> = Mutex::new(None);
 
-/// Longest [`finish`] waits. The way back takes about 60 ms, and to see the desktop change up to 400.
-const FINISH: Duration = Duration::from_millis(600);
-/// How long the desktops may still glide after the touches lifted.
-const GLIDE: Duration = Duration::from_millis(500);
-/// When the last touches lifted.
-static LIFTED: Mutex<Option<Instant>> = Mutex::new(None);
+/// Longest [`finish`] waits. The way back and the look at the desktop after it take half of that.
+const FINISH: Duration = Duration::from_millis(1000);
 
 /// Does one step. Returns at once.
 pub fn step(step: DesktopSwipe) -> Result<()> {
@@ -86,10 +82,6 @@ pub fn finish() {
         while !thread.is_finished() && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(5));
         }
-    }
-    let lifted = *LIFTED.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(left) = lifted.and_then(|t| GLIDE.checked_sub(t.elapsed())) {
-        std::thread::sleep(left);
     }
 }
 
@@ -205,7 +197,6 @@ impl Stage for Touches {
             log::info!("{e}");
         }
         self.remove();
-        *LIFTED.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
     }
 
     fn desktops(&self) -> Option<Desktops> {

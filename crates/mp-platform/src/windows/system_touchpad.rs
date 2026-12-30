@@ -26,7 +26,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::token::os_error;
-use super::{desktop_swipe, registry, shell_settings};
+use super::{registry, shell_settings};
 use crate::{
     Changes, Error, Reading, Readings, Result, SystemCapabilities, SystemTouchpad, TouchpadBackend,
 };
@@ -357,7 +357,6 @@ impl SystemTouchpad for WindowsSystemTouchpad {
                 })?;
                 let next = live_values(current, plan)?;
                 if next != current {
-                    desktop_swipe::finish();
                     spi_write(&next)?;
                 }
                 Ok(())
@@ -415,8 +414,6 @@ impl WindowsSystemTouchpad {
         changed: &mut Changes,
     ) -> Result<()> {
         let wanted: Vec<_> = wanted.collect();
-        // On hearing of new settings while the desktops still glide, Windows may stop at the wrong one.
-        desktop_swipe::finish();
         let already = changed.len();
         let result = set_each(
             wanted.iter().copied(),

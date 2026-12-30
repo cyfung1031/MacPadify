@@ -59,7 +59,7 @@ hardware yet. See `docs/ROADMAP.md` for the phases.
 - Desktops move with the fingers, like on a MacBook: four fingers left or right pull the next desktop in, going
   back lets it return, and a short flick is enough. Where Windows cannot do that, the desktop changes as before.
 - Going back down with the same fingers closes the Task View they opened.
-- Quitting or pausing in the middle of a swipe leaves the desktop as it was.
+- A swipe that is broken off, also by quitting or pausing, leaves the desktop as it was.
 - While Windows' touchpad settings cannot all be changed or restored, each gesture is done by the one side that
   has it: nothing is done twice, and MacPadify keeps up scrolling, pinch zoom and the secondary click until
   Windows has them back. Before, scrolling could stop when the saved original settings were damaged.

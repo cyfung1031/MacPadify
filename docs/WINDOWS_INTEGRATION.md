@@ -86,11 +86,11 @@ that Windows also has.
 - `CreateSyntheticPointerDevice(PT_TOUCH)` for one swipe, removed after it, and `InjectSyntheticPointerInput` every
   8 ms. A thread of its own does this. No program sees the touches, and the pointer stays where it is.
 - MacPadify decides at the end. To go, the touches move on by 0.15 of the screen's width in 4 frames; to stay, they
-  go back to the start and rest for 3 frames. Windows then does the same at any speed of the fingers.
-- A swipe in progress is ended before any touchpad setting is changed (§4), and before MacPadify ends.
-  The change waits 0.5 s for the desktops to come to rest: Windows would stop at the wrong one.
+  go back to the start and rest there for 18 frames: Windows goes by the speed of the last tenth of a second or so.
+- MacPadify does not end before a swipe in progress has gone back.
 - `VirtualDesktops\CurrentVirtualDesktop` says whether it worked. If not after 0.4 s, and there is a desktop to go
-  to, the shortcut is sent. If Windows does not say, it is not: a swipe must never count twice.
+  to, the shortcut is sent. If Windows does not say, it is not: a swipe must never count twice. If the desktop changed
+  although the fingers went back, the shortcut returns to it.
 - The shortcut alone is used on Windows 10, with Task View open, and when the touches cannot be made. It is sent
   once, as soon as the fingers have gone `advanced.swipe_min_distance_mm`.
 - Task View has no such animation for anyone: Windows opens it in one go. MacPadify sends `Win+Tab` at that

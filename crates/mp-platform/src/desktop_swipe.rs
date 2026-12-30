@@ -28,12 +28,16 @@ const FARTHEST: f32 = 0.45;
 const PUSH: f32 = 0.15;
 /// How often Windows hears of the touches.
 const FRAME: Duration = Duration::from_millis(8);
-/// Frames of the last push, and of the way back.
-const LAST_FRAMES: u8 = 4;
-/// Frames at rest after the way back: without speed Windows stays.
-const REST_FRAMES: u8 = 3;
+/// Frames of the last push.
+const PUSH_FRAMES: u8 = 4;
+/// Frames of the way back, and of the rest after it. Windows goes by the speed of the last tenth of a
+/// second or so: lifted earlier, it still switches after a swipe that was fast until then (measured).
+const BACK_FRAMES: u8 = 6;
+const REST_FRAMES: u8 = 18;
 /// How long Windows has to say that the desktop changed. It takes about 20 ms.
 const SETTLE: Duration = Duration::from_millis(400);
+/// The same after a swipe that went back, where it is not expected.
+const SETTLE_BACK: Duration = Duration::from_millis(150);
 
 /// The desktop in front (from 0), and how many there are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -143,14 +147,25 @@ fn one_swipe(
     if follows {
         finish(stage, shift, commit);
     }
-    if !commit || done {
+    if done || after.is_some() {
         return after;
+    }
+    if !commit {
+        if seen && before.is_some() {
+            let (changed, after) = wait_for_change(stage, steps, before, SETTLE_BACK);
+            if changed {
+                log::info!("Windows changed the desktop though the fingers went back; the shortcut returns");
+                stage.shortcut(!forward);
+            }
+            return after;
+        }
+        return None;
     }
     if !seen {
         stage.shortcut(forward);
-        return after;
+        return None;
     }
-    let (changed, after) = wait_for_change(stage, steps, before);
+    let (changed, after) = wait_for_change(stage, steps, before, SETTLE);
     if !changed && has_neighbour(before, forward) {
         log::info!("Windows did not change the desktop; the shortcut does");
         stage.shortcut(forward);
@@ -160,10 +175,13 @@ fn one_swipe(
 
 /// The last frames, after which Windows goes to the other desktop or stays.
 fn finish(stage: &mut impl Stage, shift: f32, commit: bool) {
-    let end = if commit { shift + PUSH } else { 0.0 };
-    let rest = if commit { 0 } else { REST_FRAMES };
-    for i in 1..=LAST_FRAMES + rest {
-        let part = f32::from(i.min(LAST_FRAMES)) / f32::from(LAST_FRAMES);
+    let (end, moving, rest) = if commit {
+        (shift + PUSH, PUSH_FRAMES, 0)
+    } else {
+        (0.0, BACK_FRAMES, REST_FRAMES)
+    };
+    for i in 1..=moving + rest {
+        let part = f32::from(i.min(moving)) / f32::from(moving);
         if stage.place(shift + (end - shift) * part).is_err() {
             break;
         }
@@ -178,8 +196,9 @@ fn wait_for_change(
     stage: &mut impl Stage,
     steps: &Receiver<DesktopSwipe>,
     before: Option<Desktops>,
+    settle: Duration,
 ) -> (bool, Option<DesktopSwipe>) {
-    let until = Instant::now() + SETTLE;
+    let until = Instant::now() + settle;
     let mut after = None;
     loop {
         let now = stage.desktops();
@@ -236,6 +255,8 @@ mod tests {
         breaks_at: Option<usize>,
         /// Takes the swipe for something else.
         ignores: bool,
+        /// Changes the desktop whatever the touches did.
+        insists: bool,
     }
 
     impl Windows {
@@ -249,6 +270,7 @@ mod tests {
                 follows: true,
                 breaks_at: None,
                 ignores: false,
+                insists: false,
             }
         }
 
@@ -283,9 +305,11 @@ mod tests {
         }
         fn lift(&mut self) {
             let end = *self.places.last().unwrap();
-            let before = self.places[self.places.len().saturating_sub(4)];
             self.did.push(Did::Lift(end));
-            if !self.ignores && (end - before > 0.05 || (end >= 0.3 && end >= before)) {
+            // The fastest way on in the last tenth of a second.
+            let last = &self.places[self.places.len().saturating_sub(13)..];
+            let fast = last.windows(4).any(|w| w[3] - w[0] > 0.05);
+            if self.insists || (!self.ignores && (fast || end >= 0.3)) {
                 self.go(self.next);
             }
         }
@@ -346,6 +370,19 @@ mod tests {
             swipe(&mut w, true, path, false);
             assert_eq!(w.at.current, 0, "{path:?}");
             assert_eq!(w.did, [Did::Begin(true), Did::Lift(0.0)]);
+        }
+    }
+
+    /// Windows does not always see it the same way. Then the shortcut goes back, once.
+    #[test]
+    fn a_change_nobody_wanted_is_undone() {
+        for next in [true, false] {
+            let mut w = Windows::new(1, 3);
+            w.insists = true;
+            swipe(&mut w, next, &[30.0, 6.0], false);
+            assert_eq!(w.at.current, 1);
+            let undo = Did::Shortcut(!next);
+            assert_eq!(w.did, [Did::Begin(next), Did::Lift(0.0), undo]);
         }
     }
 
