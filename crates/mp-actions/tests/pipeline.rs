@@ -868,7 +868,7 @@ fn a_lone_two_finger_tap_is_one_secondary_click_after_the_double_tap_window() {
 /// Two quick two-finger taps: `DoubleTap{2}`, which smart zoom (on by default) maps to Ctrl+0.
 /// This is the one two-finger gesture MacPadify does send by default.
 #[test]
-fn two_finger_double_tap_sends_smart_zoom_reset() {
+fn two_finger_double_tap_zooms_in() {
     let mut p = Pipeline::new(Settings::default());
     p.place(&[(400, 300), (600, 300)]);
     p.hold(40);
@@ -882,7 +882,7 @@ fn two_finger_double_tap_sends_smart_zoom_reset() {
     assert_eq!(p.events.len(), 1, "{:?}", p.events);
     assert_eq!(p.events[0].phase, Phase::Discrete);
     assert_eq!(p.events[0].kind, GestureKind::DoubleTap { fingers: 2 });
-    assert_eq!(p.commands(), vec![chord(&[VK_CTRL, 0x30])]);
+    assert_eq!(p.commands(), [OutputCommand::Zoom { delta: 360 }]);
 }
 
 // ───────────────────────────────── edge ─────────────────────────────────

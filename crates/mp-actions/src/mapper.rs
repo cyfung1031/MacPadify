@@ -1,5 +1,6 @@
 //! GestureEvent → OutputCommand. Runs on the engine thread right after the engine.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use mp_config::{
@@ -84,6 +85,13 @@ impl SpeedMeter {
     }
 }
 
+/// Three notches of the wheel with Ctrl held: 150 % in a browser.
+const SMART_ZOOM: i32 = 360;
+/// Programs in which Ctrl+0 resets the zoom of the page.
+const BROWSERS: [&str; 7] = [
+    "chrome", "msedge", "firefox", "brave", "opera", "vivaldi", "arc",
+];
+
 /// Turns recognizer events into output commands. Holds the per-gesture state of the
 /// continuous mappings (drag motion, sub-pixel remainders, the held drag button).
 pub struct ActionMapper {
@@ -107,6 +115,8 @@ pub struct ActionMapper {
     drag_button: Option<Button>,
     /// A `dragging.move_cursor_only` drag is moving the cursor without a button.
     drag_moving: bool,
+    /// The apps (lower case) in which the last smart zoom was one in.
+    smart_zoomed: HashSet<String>,
 }
 
 impl ActionMapper {
@@ -123,12 +133,29 @@ impl ActionMapper {
             drag_speed: 0.0,
             drag_button: None,
             drag_moving: false,
+            smart_zoomed: HashSet::new(),
         }
     }
 
     /// Uses `settings` from the next event on. Held buttons and gesture state are kept.
     pub fn set_settings(&mut self, settings: Arc<Settings>) {
         self.settings = settings;
+    }
+
+    /// Zooms in at the pointer, or out again if the last time in this app was in.
+    fn smart_zoom(&mut self, ctx: &MapContext<'_>) -> CommandBatch {
+        let app = ctx.foreground_process.unwrap_or_default().to_lowercase();
+        if self.smart_zoomed.insert(app.clone()) {
+            return one(OutputCommand::Zoom { delta: SMART_ZOOM });
+        }
+        self.smart_zoomed.remove(&app);
+        // Another tab may be in front by now, at its own size: a reset never makes that too small.
+        // Elsewhere Ctrl+0 can mean anything (in Word, space before the paragraph).
+        if BROWSERS.contains(&app.trim_end_matches(".exe")) {
+            action_commands(&Action::system(SystemAction::ZoomReset), ctx.shell)
+        } else {
+            one(OutputCommand::Zoom { delta: -SMART_ZOOM })
+        }
     }
 
     /// Maps one engine event. An app rule with `disable_all` suppresses every gesture in that
@@ -190,8 +217,13 @@ impl ActionMapper {
                         skipped_in_sandbox: true,
                     };
                 }
+                let smart_zoom = action == Action::system(SystemAction::SmartZoom);
                 Mapped {
-                    commands: action_commands(&action, ctx.shell),
+                    commands: if smart_zoom {
+                        self.smart_zoom(ctx)
+                    } else {
+                        action_commands(&action, ctx.shell)
+                    },
                     binding_key: Some(key),
                     action: Some(action),
                     skipped_in_sandbox: false,
@@ -632,6 +664,9 @@ pub fn action_commands(action: &Action, shell: Shell) -> CommandBatch {
         Action::System {
             name: SystemAction::ShowAppWindows,
         } => one(OutputCommand::AppWindows),
+        Action::System {
+            name: SystemAction::SmartZoom,
+        } => one(OutputCommand::Zoom { delta: SMART_ZOOM }),
         Action::System { name } => match name.chord_in(shell).map(keys::parse_chord) {
             Some(Ok(strokes)) => one(OutputCommand::Keys(strokes)),
             Some(Err(e)) => {
@@ -761,6 +796,27 @@ mod tests {
     }
 
     /// MP-12: Look up keeps the tap, unless it is set to do nothing: then `tap_three` runs.
+    /// In, out, in: per app, and out with the wheel where Ctrl+0 is something else.
+    #[test]
+    fn smart_zoom_goes_in_and_out() {
+        let mut m = ActionMapper::new(Arc::new(Settings::default()));
+        let mut zoom = |process| {
+            let ctx = MapContext {
+                foreground_process: Some(process),
+                ..ctx_dpi(96.0)
+            };
+            let tap = discrete(GestureKind::DoubleTap { fingers: 2 });
+            m.map(&tap, &ctx).commands[..].to_vec()
+        };
+        let zoomed = |delta| vec![OutputCommand::Zoom { delta }];
+        assert_eq!(zoom("Chrome.exe"), zoomed(360));
+        assert_eq!(zoom("WINWORD.EXE"), zoomed(360));
+        assert_eq!(zoom("winword.exe"), zoomed(-360));
+        let reset = keys::parse_chord("Ctrl+0").unwrap();
+        assert_eq!(zoom("chrome.exe"), [OutputCommand::Keys(reset)]);
+        assert_eq!(zoom("chrome.exe"), zoomed(360));
+    }
+
     #[test]
     fn a_three_finger_tap_runs_look_up_or_falls_back_to_tap_three() {
         let tap = discrete(GestureKind::Tap { fingers: 3 });

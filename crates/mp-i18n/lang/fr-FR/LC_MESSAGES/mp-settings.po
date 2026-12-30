@@ -1177,6 +1177,9 @@ msgstr "Zoom avant"
 msgid "Zoom Out"
 msgstr "Zoom arrière"
 
+msgid "Smart Zoom"
+msgstr "Zoom intelligent"
+
 msgid "Zoom Reset"
 msgstr "Zoom d’origine"
 

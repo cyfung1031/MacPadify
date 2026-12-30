@@ -1177,6 +1177,9 @@ msgstr "放大"
 msgid "Zoom Out"
 msgstr "縮小"
 
+msgid "Smart Zoom"
+msgstr "智慧型縮放"
+
 msgid "Zoom Reset"
 msgstr "重設縮放"
 

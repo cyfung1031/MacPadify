@@ -78,6 +78,8 @@ pub enum SystemAction {
     ZoomOut,
     /// Reset zoom (Ctrl+0).
     ZoomReset,
+    /// Zoom in at the pointer, and the next time out again. MacPadify does this itself.
+    SmartZoom,
     /// Sticky app switcher (Ctrl+Alt+Tab).
     AppSwitcher,
     /// Search (Win+S).
@@ -98,8 +100,8 @@ pub enum SystemAction {
     Paste,
     /// Undo (Ctrl+Z).
     Undo,
-    /// Look up the word under the pointer: its definition opens in the default browser. MacPadify
-    /// does this itself, Windows has no shortcut for it.
+    /// Look up the word under the pointer: a small window shows its meaning. MacPadify does this
+    /// itself, Windows has no shortcut for it.
     LookUp,
     /// Media play or pause.
     MediaPlayPause,
@@ -113,7 +115,8 @@ pub enum SystemAction {
     VolumeDown,
     /// Mute or unmute.
     Mute,
-    /// The app's windows. Windows has no per-app overview, so this opens Task View.
+    /// The windows of the app in front, side by side. MacPadify does this itself, Windows has no
+    /// shortcut for it.
     ShowAppWindows,
     /// Magnifier on (Win+Plus).
     MagnifierToggle,
@@ -156,6 +159,7 @@ impl SystemAction {
         Self::ZoomIn,
         Self::ZoomOut,
         Self::ZoomReset,
+        Self::SmartZoom,
         Self::AppSwitcher,
         Self::Search,
         Self::SnapLeft,
@@ -185,8 +189,8 @@ impl SystemAction {
         }
     }
 
-    /// The Windows 11 shortcut implementing this action, or `None` for `LookUp` and
-    /// `ShowAppWindows`, which MacPadify does itself. Shown in the UI as "Task View (Win+Tab)".
+    /// The Windows 11 shortcut implementing this action, or `None` for `LookUp`,
+    /// `ShowAppWindows` and `SmartZoom`, which MacPadify does itself. Shown in the UI as "Task View (Win+Tab)".
     pub fn chord(self) -> Option<&'static str> {
         use SystemAction::*;
         Some(match self {
@@ -220,7 +224,7 @@ impl SystemAction {
             Mute => "VolumeMute",
             // Windows has no per-app window overview; Task View is the closest.
             MagnifierToggle => "Win+Plus",
-            LookUp | ShowAppWindows => return None,
+            LookUp | ShowAppWindows | SmartZoom => return None,
         })
     }
 

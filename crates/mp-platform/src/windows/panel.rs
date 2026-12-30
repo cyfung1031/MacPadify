@@ -29,6 +29,8 @@ pub struct Colors {
     pub text: COLORREF,
     /// What matters less.
     pub faint: COLORREF,
+    /// Around a window, so that it stands out from one of the same colour.
+    pub edge: COLORREF,
     /// Links and the selection.
     pub accent: COLORREF,
 }
@@ -42,6 +44,7 @@ pub const DARK: Colors = Colors {
     back: rgb(32, 32, 32),
     text: rgb(255, 255, 255),
     faint: rgb(176, 176, 176),
+    edge: rgb(80, 80, 80),
     accent: rgb(96, 205, 255),
 };
 
@@ -50,6 +53,7 @@ pub const LIGHT: Colors = Colors {
     back: rgb(249, 249, 249),
     text: rgb(26, 26, 26),
     faint: rgb(96, 96, 96),
+    edge: rgb(200, 200, 200),
     accent: rgb(0, 95, 184),
 };
 
@@ -192,6 +196,15 @@ pub fn buffered(dc: HDC, size: SIZE, draw: impl FnOnce(HDC)) {
         let _ = DeleteObject(bitmap.into());
         let _ = DeleteDC(mem);
     }
+}
+
+/// Held by a test that looks at the window in front: there is one desktop for all of them.
+#[cfg(test)]
+pub fn desktop() -> std::sync::MutexGuard<'static, ()> {
+    static DESKTOP: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    DESKTOP
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// Saves what is on the screen to `target/pictures/<name>.bmp`, for a look at it after a run on CI.

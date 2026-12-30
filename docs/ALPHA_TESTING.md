@@ -96,7 +96,8 @@ started and after some use.
 - [ ] Pointer movement, two-finger scrolling and pinch zoom in a browser work as before (Windows does them).
 - [ ] Tap to click, and a two-finger tap for the context menu. The menu comes a moment later than before,
       because MacPadify waits for the second tap of smart zoom. Is that delay acceptable?
-- [ ] **Smart zoom**: double-tap with two fingers in a browser. It zooms, and no menu opens.
+- [ ] **Smart zoom**: double-tap with two fingers in a browser. It zooms in at the pointer, the next
+      time back out, and no menu opens. The same in Word.
 - [ ] **Look up**: tap a word with three fingers. A small window beside it says what it means (needs the
       internet; the meanings are in English). Typing still goes to the app. A click elsewhere or Esc closes it.
 - [ ] **App Exposé**: open three windows of one app and swipe down with four fingers. Only those windows show,

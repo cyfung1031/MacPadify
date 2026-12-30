@@ -458,7 +458,14 @@ fn paint(hwnd: HWND) {
                 bottom: v.size.cy,
                 ..Default::default()
             };
-            panel::fill(dc, &all, v.colors.back);
+            panel::fill(dc, &all, v.colors.edge);
+            let inside = RECT {
+                left: 1,
+                top: 1,
+                right: all.right - 1,
+                bottom: all.bottom - 1,
+            };
+            panel::fill(dc, &inside, v.colors.back);
             draw(v, dc, false);
         });
     });
@@ -617,6 +624,7 @@ mod tests {
     /// picture: a test must not fail because a website is down.
     #[test]
     fn the_window_shows_the_answer_and_keeps_the_focus() {
+        let _desktop = panel::desktop();
         let found = Answer::Found(vec![Sense {
             part: "Noun".into(),
             meaning: "A lucky find. ".repeat(12),

@@ -565,6 +565,7 @@ mod tests {
     /// them, and brings the picked one to the front.
     #[test]
     fn the_windows_of_an_app_are_shown_and_one_is_picked() {
+        let _desktop = panel::desktop();
         let mine = [
             app_window("Letter", (40, 40, 700, 480)),
             app_window("Budget 2026", (200, 120, 480, 520)),

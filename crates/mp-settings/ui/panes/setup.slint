@@ -53,14 +53,14 @@ export component Setup inherits VerticalBox {
     HorizontalLayout {
         spacing: 16px;
         Option {
-            // Equal widths, however long the texts are.
-            preferred-width: 0px;
+            // Equal widths, whatever is in them.
+            width: (root.width - 96px) / 2;
             title: @tr("Three-finger drag only");
             description: @tr("Move windows and select text by dragging with three fingers. Windows does everything else, as before.");
             chosen => { Bridge.choose-setup(0, root.mac-feel); }
         }
         Option {
-            preferred-width: 0px;
+            width: (root.width - 96px) / 2;
             title: @tr("Full Mac-style trackpad");
             description: @tr("Also Mac-style clicks, scrolling, zoom and swipes. Windows gestures that conflict are turned off while MacPadify runs.");
             chosen => { Bridge.choose-setup(2, root.mac-feel); }

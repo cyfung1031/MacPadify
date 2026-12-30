@@ -612,7 +612,7 @@ impl Default for Bindings {
         use SystemAction as S;
         Bindings {
             look_up: Action::system(S::LookUp),
-            smart_zoom: Action::system(S::ZoomReset),
+            smart_zoom: Action::system(S::SmartZoom),
             rotate_cw: Action::None,
             rotate_ccw: Action::None,
             // Two-finger swipe right = go back (content follows fingers, macOS semantics).

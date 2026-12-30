@@ -104,7 +104,7 @@ one that fits, or "Custom".
 | `scroll_zoom.momentum` | off \| short \| natural \| long | natural | Accessibility ▸ "with inertia" | ENG (macpadify engine only) |
 | `scroll_zoom.zoom_in_out` | bool | true | Zoom in or out (pinch) | `OS` (`zoomEnabled`), or ENG with `pinch_engine = macpadify` (§9 rule 4) |
 | `scroll_zoom.pinch_engine` | `"windows"` \| `"macpadify"` | `"windows"` | — | Independent of `scroll_engine`. `macpadify` = Ctrl+wheel in steps, with a threshold the user sets (ENG); Windows pinch is off then |
-| `scroll_zoom.smart_zoom` | bool | true | Smart zoom (double-tap two fingers) | ENG → `bindings.smart_zoom` |
+| `scroll_zoom.smart_zoom` | bool | true | Smart zoom (double-tap two fingers) | ENG → `bindings.smart_zoom`: in by three notches at the pointer, the next time in that app out again (Ctrl+0 in browsers, the wheel elsewhere) |
 | `scroll_zoom.rotate` | bool | false | Rotate | ENG → `bindings.rotate_cw/ccw` (default: none; many apps have no rotate) |
 
 ## 4. `gestures` (macOS: More Gestures)

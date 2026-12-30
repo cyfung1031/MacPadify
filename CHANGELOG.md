@@ -59,6 +59,7 @@ hardware yet. See `docs/ROADMAP.md` for the phases.
 - While Windows' touchpad settings cannot all be changed or restored, each gesture is done by the one side that
   has it: nothing is done twice, and MacPadify keeps up scrolling, pinch zoom and the secondary click until
   Windows has them back. Before, scrolling could stop when the saved original settings were damaged.
+- Smart zoom zooms in at the pointer and then out again. It only reset the zoom before.
 - App Exposé shows the windows of the app in front, side by side, to pick one. It was Task View before.
 - The first start offers the Mac-style pointer and gliding scroll with the full set, on unless you turn it off.
 - If MacPadify is killed, Windows gets its scrolling, clicks and gestures back within seconds.
