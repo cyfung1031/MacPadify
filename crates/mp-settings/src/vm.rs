@@ -698,7 +698,7 @@ fn warning_id_text(message_id: &str) -> &'static str {
             "Windows pinch zoom is off because the MacPadify scroll engine owns pinch."
         }
         "warn-windows-pending" => {
-            "Windows' touchpad settings are not all changed yet. MacPadify keeps trying."
+            "Windows' touchpad settings are not all changed yet. Until they are, gestures that Windows still does itself are left to it. MacPadify keeps trying."
         }
         "warn-hook-missing" => {
             "Not in effect: Windows did not let MacPadify watch the mouse, so Windows keeps doing this itself. MacPadify keeps trying."

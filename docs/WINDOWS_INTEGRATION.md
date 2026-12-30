@@ -80,8 +80,12 @@ Dedicated thread with its own message loop. Callback must return in < 1 ms. Deci
 atomic `SuppressPolicy` snapshot + "is this from the touchpad?" (not `LLMHF_INJECTED`, correlated with
 the last raw-input timestamp ±30 ms). **VERIFY** correlation accuracy on hardware.
 
-- Clicks (`crate::click_gate`): after every report the engine thread publishes whether the next press
-  belongs to a gesture (`claim`); the hook swallows a press only then, and always its release with it.
+- Clicks (`crate::click_gate`): after every report the engine thread publishes on which touchpads the next
+  press belongs to a gesture (`claim`); the hook swallows a press only there, and always its release with it.
+  Button events name no device, so a click is put down to the touchpad whose report just showed its button
+  going down. When that report is still on the way and several touchpads report, the click is swallowed only
+  if a gesture claims it on each of them: a stray extra click does less harm than one that is lost.
+- What it holds back follows the settings in effect, not the saved ones: what is left to Windows (§5) passes.
 - When the hook cannot be installed, the engine leaves those jobs to Windows and the rows say so
   (`warn-hook-missing`, SETTINGS_SPEC §9 rule 5). It is retried like every side effect.
 
@@ -186,6 +190,20 @@ ThreeFingerSlide is the one Windows setting that changes.
 The engine recognizes a tap or custom swipe exactly when the plan takes it
 (`mp_config::binding_in_use`). Nothing in this table is taken before a touchpad could be read, while the input
 source does not run, or while every connected touchpad is switched off in Settings.
+
+**While the plan is not in place** (a change failed and waits for its retry, or the originals file is damaged or
+another account's, so none is made), the settings do not say who does what. MacPadify then reads what Windows
+does and goes by that, key by key (`mp-agent/src/handover.rs`):
+
+- What Windows still does although MacPadify was to is left to Windows, so nothing is done twice. A key that
+  has no value counts as on.
+- Scrolling, pinch zoom and the secondary click of a two-finger tap that Windows was to get back but does not
+  do yet are kept up by MacPadify, also when it is switched off, so that somebody does them. Other gestures stop
+  at once.
+- When a value cannot be read where it belongs, what was known last holds.
+
+A key that cannot be written does not keep the others from it, and what was written before an error counts for
+the sign-out note and the broadcast.
 
 ## 6. Privileges (`windows/elevation.rs`, `windows/autostart.rs`)
 

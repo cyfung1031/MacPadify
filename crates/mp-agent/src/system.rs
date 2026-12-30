@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 use mp_config::{atomic_write, Paths, SystemPlan, SystemTouchpadKey};
 use mp_i18n::{t, tf};
 use mp_platform::sid::UserSid;
-use mp_platform::{Error, SystemTouchpad, TouchpadBackend};
+use mp_platform::{Changes, Error, SystemTouchpad, TouchpadBackend};
 use serde::{Deserialize, Serialize};
 
 /// Format version written by this build. Older files still load:
@@ -105,6 +105,9 @@ pub struct Originals {
     lock_until: Option<Instant>,
     /// Keys whose registry value differs from `in_effect`.
     after_signout: BTreeSet<SystemTouchpadKey>,
+    /// Whether Windows does the gesture of each key, as far as was known last. See
+    /// [`Originals::does_windows`].
+    windows_does: BTreeMap<SystemTouchpadKey, bool>,
 }
 
 impl Originals {
@@ -175,7 +178,44 @@ impl Originals {
             in_effect: BTreeMap::new(),
             lock_until: None,
             after_signout: BTreeSet::new(),
+            windows_does: BTreeMap::new(),
         }
+    }
+
+    /// Whether Windows does the gesture of `key` now: its value is not 0, or it has none (Windows'
+    /// default). When it cannot be read where the key belongs, what was known last holds, and
+    /// before that, that Windows does it.
+    pub fn does_windows(
+        &mut self,
+        touchpad: &dyn SystemTouchpad,
+        keys: &[SystemTouchpadKey],
+    ) -> BTreeMap<SystemTouchpadKey, bool> {
+        let place = |o: &Original| match o {
+            Original::Absent | Original::Registry(_) => Some(TouchpadBackend::Registry),
+            Original::Live(_) => Some(TouchpadBackend::Live),
+            Original::Unknown(_) => None,
+        };
+        match touchpad.read(keys) {
+            Ok(readings) => {
+                for (key, r) in readings {
+                    let place = self.originals.get(&key).and_then(place);
+                    if place.is_none_or(|p| p == r.backend) {
+                        self.windows_does.insert(key, r.value != Some(0));
+                    }
+                }
+            }
+            Err(e) => log::warn!("the Windows touchpad settings cannot be read: {e}"),
+        }
+        let known = |key| self.windows_does.get(key).copied().unwrap_or(true);
+        keys.iter().map(|key| (*key, known(key))).collect()
+    }
+
+    /// Whether `key` is recorded with an original that lets Windows do its gesture.
+    pub fn windows_did(&self, key: SystemTouchpadKey) -> bool {
+        self.originals.get(&key).is_some_and(|o| match o {
+            Original::Absent => true,
+            Original::Registry(v) | Original::Live(v) | Original::Unknown(v) => *v != 0,
+        })
     }
 
     /// Why Windows settings are left alone: the originals file is damaged, or not this account's.
@@ -283,12 +323,15 @@ impl Originals {
         backend: TouchpadBackend,
         part: &SystemPlan,
     ) -> mp_platform::Result<()> {
-        for (key, before) in touchpad.apply(backend, part)? {
-            self.in_effect.entry(key).or_insert(before);
-            self.after_signout.insert(key);
-        }
-        for (key, value) in &part.0 {
-            self.settle(*key, Some(*value));
+        let mut changed = Changes::new();
+        let result = touchpad.apply(backend, part, &mut changed);
+        // Also after an error: a retry does not change these again, so it would not report them.
+        self.track(changed, |key| part.0.get(&key).copied());
+        if result.is_ok() {
+            for (key, value) in &part.0 {
+                self.windows_does.insert(*key, *value != 0);
+                self.settle(*key, Some(*value));
+            }
         }
         if self.needs_signout() {
             log::info!(
@@ -296,7 +339,16 @@ impl Originals {
                 self.after_signout
             );
         }
-        Ok(())
+        result
+    }
+
+    /// Remembers what was `changed`, each key to the value `now` gives.
+    fn track(&mut self, changed: Changes, now: impl Fn(SystemTouchpadKey) -> Option<u32>) {
+        for (key, before) in changed {
+            self.in_effect.entry(key).or_insert(before);
+            self.after_signout.insert(key);
+            self.settle(key, now(key));
+        }
     }
 
     /// `key` holds `value` now: when that is what is in effect, nothing waits for a sign-out.
@@ -490,9 +542,12 @@ impl Originals {
             }
         }
         if !absent.is_empty() {
-            let removed = touchpad.remove(&absent);
+            let mut changed = Changes::new();
+            let removed = touchpad.remove(&absent, &mut changed);
+            self.track(changed, |_| None);
             if removed.is_ok() {
                 for key in &absent {
+                    self.windows_does.insert(*key, true);
                     self.settle(*key, None);
                 }
             }
@@ -752,13 +807,14 @@ mod tests {
             &mut self,
             backend: TouchpadBackend,
             plan: &SystemPlan,
-        ) -> mp_platform::Result<Vec<(K, Option<u32>)>> {
+            changed: &mut Changes,
+        ) -> mp_platform::Result<()> {
             self.snapshot();
-            self.inner.apply(backend, plan)
+            self.inner.apply(backend, plan, changed)
         }
-        fn remove(&mut self, keys: &[K]) -> mp_platform::Result<()> {
+        fn remove(&mut self, keys: &[K], changed: &mut Changes) -> mp_platform::Result<()> {
             self.snapshot();
-            self.inner.remove(keys)
+            self.inner.remove(keys, changed)
         }
     }
 
@@ -1313,6 +1369,57 @@ mod tests {
         originals.restore(&mut mock).unwrap();
         assert_eq!(value(&state, K::TapEnabled), Some(0));
         assert!(!paths.windows_originals().exists());
+    }
+
+    /// What was written before an error waits for the sign-out as well, though the retry finds it
+    /// in place and changes only the rest. Going back to the old values ends the wait.
+    #[test]
+    fn values_written_before_an_error_still_wait_for_the_signout() {
+        let paths = scratch_paths("partial-signout");
+        let (mut mock, state) = touchpad(&[(K::PanEnabled, 1), (K::ZoomEnabled, 1)]);
+        let mut originals = Originals::load(&paths);
+        let wanted = plan(&[(K::PanEnabled, 0), (K::ZoomEnabled, 1)]);
+        {
+            let mut s = state.lock().unwrap();
+            s.registry_needs_signout = true;
+            s.fail_after_keys = Some(1);
+        }
+        assert!(originals.apply_plan(&mut mock, &wanted, true).is_err());
+        assert!(originals.needs_signout());
+        originals.apply_plan(&mut mock, &wanted, true).unwrap();
+        assert!(originals.needs_signout(), "the retry changed nothing");
+        originals.restore(&mut mock).unwrap();
+        assert!(!originals.needs_signout());
+    }
+
+    /// What Windows does is read where the key belongs; elsewhere, or when nothing can be read, the
+    /// last thing known holds.
+    #[test]
+    fn what_windows_does_is_not_guessed_from_another_place() {
+        let paths = scratch_paths("windows-does");
+        let (mut mock, state) = touchpad(&[]);
+        let pan = |on| Some([(K::PanEnabled, on)].into_iter().collect());
+        state.lock().unwrap().live = pan(1);
+        let mut originals = Originals::load(&paths);
+        let keys = [K::PanEnabled, K::ThreeFingerSlideEnabled];
+        let does = |o: &mut Originals, mock: &MemorySystemTouchpad| {
+            let does = o.does_windows(mock, &keys);
+            keys.map(|k| does[&k])
+        };
+        assert_eq!(does(&mut originals, &mock), [true, true]);
+        let wanted = plan(&[(K::PanEnabled, 0), (K::ThreeFingerSlideEnabled, 0)]);
+        originals.apply_plan(&mut mock, &wanted, true).unwrap();
+        assert!(keys.iter().all(|k| originals.windows_did(*k)));
+        state.lock().unwrap().live = None;
+        assert_eq!(does(&mut originals, &mock), [false, false], "SPI is away");
+        state.lock().unwrap().live = pan(1);
+        assert_eq!(
+            does(&mut originals, &mock),
+            [true, false],
+            "changed outside"
+        );
+        state.lock().unwrap().fail_reads = 1;
+        assert_eq!(does(&mut originals, &mock), [true, false]);
     }
 
     #[test]

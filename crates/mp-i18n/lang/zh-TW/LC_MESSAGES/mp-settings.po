@@ -1135,8 +1135,8 @@ msgstr "目前由 Windows 依其自身設定處理。您在此處的選擇會保
 msgid "Windows pinch zoom is off because the MacPadify scroll engine owns pinch."
 msgstr "Windows 的縮放手勢已關閉，因為縮放手勢由 MacPadify 捲動引擎處理。"
 
-msgid "Windows' touchpad settings are not all changed yet. MacPadify keeps trying."
-msgstr "Windows 觸控板設定尚未全部變更。MacPadify 會繼續重試。"
+msgid "Windows' touchpad settings are not all changed yet. Until they are, gestures that Windows still does itself are left to it. MacPadify keeps trying."
+msgstr "Windows 觸控板設定尚未全部變更。在此之前，仍由 Windows 執行的手勢會留給 Windows。MacPadify 會繼續重試。"
 
 msgid "Work with administrator apps"
 msgstr "在系統管理員應用程式中運作"

@@ -308,7 +308,8 @@ impl SystemTouchpad for MemorySystemTouchpad {
         &mut self,
         backend: TouchpadBackend,
         plan: &SystemPlan,
-    ) -> Result<Vec<(SystemTouchpadKey, Option<u32>)>> {
+        changed: &mut Changes,
+    ) -> Result<()> {
         let mut s = self.0.lock().expect("touchpad mock lock");
         #[cfg(feature = "test-support")]
         {
@@ -318,27 +319,30 @@ impl SystemTouchpad for MemorySystemTouchpad {
             if backend == TouchpadBackend::Live {
                 let live = s.live.as_mut().ok_or(Error::Unsupported("live settings"))?;
                 live.extend(plan.0.iter().map(|(k, v)| (*k, *v)));
-                return Ok(Vec::new());
-            }
-            if let Some(n) = s.fail_after_keys.take() {
-                s.values
-                    .extend(plan.0.iter().take(n).map(|(k, v)| (*k, *v)));
-                return take_failure(&mut 1, "apply touchpad").map(|()| Vec::new());
+                return Ok(());
             }
         }
         #[cfg(feature = "test-support")]
-        let changed = plan
-            .0
-            .iter()
-            .filter(|(k, v)| s.registry_needs_signout && s.values.get(k) != Some(v))
-            .map(|(k, _)| (*k, s.values.get(k).copied()))
-            .collect();
+        let stop_after = s.fail_after_keys.take();
         #[cfg(not(feature = "test-support"))]
-        let changed = Vec::new();
-        s.values.extend(plan.0.iter().map(|(k, v)| (*k, *v)));
-        Ok(changed)
+        let stop_after: Option<usize> = None;
+        for (k, v) in plan.0.iter().take(stop_after.unwrap_or(usize::MAX)) {
+            let before = s.values.insert(*k, *v);
+            #[cfg(feature = "test-support")]
+            if s.registry_needs_signout && before != Some(*v) {
+                changed.push((*k, before));
+            }
+        }
+        match stop_after {
+            None => Ok(()),
+            Some(_) => Err(Error::Os {
+                api: "apply touchpad",
+                detail: "injected failure".into(),
+            }),
+        }
     }
-    fn remove(&mut self, keys: &[SystemTouchpadKey]) -> Result<()> {
+    #[cfg_attr(not(feature = "test-support"), allow(unused_variables))]
+    fn remove(&mut self, keys: &[SystemTouchpadKey], changed: &mut Changes) -> Result<()> {
         let mut s = self.0.lock().expect("touchpad mock lock");
         #[cfg(feature = "test-support")]
         {
@@ -346,7 +350,11 @@ impl SystemTouchpad for MemorySystemTouchpad {
             take_failure(&mut s.fail_removes, "remove touchpad")?;
         }
         for key in keys {
-            s.values.remove(key);
+            let before = s.values.remove(key);
+            #[cfg(feature = "test-support")]
+            if s.registry_needs_signout && before.is_some() {
+                changed.push((*key, before));
+            }
         }
         Ok(())
     }

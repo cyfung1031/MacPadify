@@ -561,7 +561,7 @@ impl Reader {
         for i in 0..count {
             let start = offset + i * report_len;
             let report = device.parse(&mut bytes[start..start + report_len], &mut self.usages);
-            super::hook::note_touchpad_report(report.t);
+            super::hook::note_touchpad_report(&report);
             if self.sink.send(InputEvent::Report(report)).is_err() {
                 return false;
             }

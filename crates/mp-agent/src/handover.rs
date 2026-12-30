@@ -1,0 +1,294 @@
+//! Who does a gesture while Windows' touchpad settings are not all as planned: a change failed and
+//! waits for its retry, or none may be made (`Originals::blocked`). The settings are then no guide,
+//! so this goes by what Windows does. A gesture Windows still does is left to it, or both would do
+//! it. Scrolling, pinch zoom and the secondary click are kept up by MacPadify until Windows has them
+//! back, or nobody would do them. docs/WINDOWS_INTEGRATION.md §5.
+
+use std::collections::BTreeSet;
+
+use mp_config::{
+    Action, Bindings, DragStyle, Engine, FingerChoice, LookUp, PageSwipe, SecondaryClick, Settings,
+    SystemPlan, SystemTouchpadKey as K,
+};
+use mp_platform::SystemTouchpad;
+
+use crate::system::Originals;
+
+/// The Windows settings that decide who does a gesture.
+const KEYS: [K; 8] = [
+    K::PanEnabled,
+    K::ZoomEnabled,
+    K::TwoFingerTapEnabled,
+    K::TapAndDragEnabled,
+    K::ThreeFingerSlideEnabled,
+    K::ThreeFingerTapEnabled,
+    K::FourFingerSlideEnabled,
+    K::FourFingerTapEnabled,
+];
+
+/// Where Windows is not as planned. Empty once the plan is in place.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Handover {
+    /// Windows still does these, though MacPadify was to.
+    kept: BTreeSet<K>,
+    /// Windows does not do these yet, though it was to.
+    missing: BTreeSet<K>,
+}
+
+impl Handover {
+    /// Compares Windows with `plan`. `restoring`: a key that left the plan was to go back as well.
+    pub fn find(
+        plan: &SystemPlan,
+        restoring: bool,
+        originals: &mut Originals,
+        touchpad: &dyn SystemTouchpad,
+    ) -> Handover {
+        let mut h = Handover::default();
+        for (key, does) in originals.does_windows(touchpad, &KEYS) {
+            let wanted = match plan.0.get(&key) {
+                Some(value) => *value != 0,
+                None if restoring && originals.windows_did(key) => true,
+                None => continue,
+            };
+            match (wanted, does) {
+                (false, true) => h.kept.insert(key),
+                (true, false) => h.missing.insert(key),
+                _ => continue,
+            };
+        }
+        h
+    }
+
+    /// Whether MacPadify has to keep up something basic that Windows does not do yet.
+    pub fn needs_basics(&self) -> bool {
+        self.missing.contains(&K::PanEnabled) || self.missing.contains(&K::TwoFingerTapEnabled)
+    }
+
+    /// `s` without what Windows still does.
+    pub fn leave(&self, mut s: Settings) -> Settings {
+        for key in &self.kept {
+            match key {
+                K::PanEnabled => s.scroll_zoom.scroll_engine = Engine::Windows,
+                K::ZoomEnabled => s.scroll_zoom.zoom_in_out = false,
+                // Windows clicks at the first of two taps.
+                K::TwoFingerTapEnabled => s.scroll_zoom.smart_zoom = false,
+                K::TapAndDragEnabled if s.dragging.style == DragStyle::DoubleTapLock => {
+                    s.dragging.style = DragStyle::DoubleTap;
+                }
+                K::ThreeFingerSlideEnabled => leave_slides(&mut s, FingerChoice::Three),
+                K::FourFingerSlideEnabled => leave_slides(&mut s, FingerChoice::Four),
+                K::ThreeFingerTapEnabled => {
+                    if s.point_click.look_up == LookUp::ThreeFingerTap {
+                        s.point_click.look_up = LookUp::Off;
+                    }
+                    unbind(&mut s, &["tap_three"]);
+                }
+                K::FourFingerTapEnabled => unbind(&mut s, &["tap_four"]),
+                _ => {}
+            }
+        }
+        s
+    }
+
+    /// `s` with the basics that Windows does not do yet.
+    pub fn keep_up(&self, mut s: Settings) -> Settings {
+        if self.missing.contains(&K::PanEnabled) {
+            s.scroll_zoom.enabled = true;
+            s.scroll_zoom.scroll_engine = Engine::Macpadify;
+            s.scroll_zoom.zoom_in_out = self.missing.contains(&K::ZoomEnabled);
+        }
+        if self.missing.contains(&K::TwoFingerTapEnabled) {
+            // MacPadify makes this click only together with smart zoom (`owns_two_finger_tap`), as
+            // it did until now.
+            s.point_click.enabled = true;
+            s.point_click.secondary_click = SecondaryClick::TwoFinger;
+            s.scroll_zoom.enabled = true;
+            s.scroll_zoom.smart_zoom = true;
+            if !s.bindings.smart_zoom.is_effective() {
+                s.bindings.smart_zoom = Bindings::default().smart_zoom;
+            }
+        }
+        s
+    }
+}
+
+/// `s` with every group of features off, but MacPadify itself on: the start for
+/// [`Handover::keep_up`] where Windows is to have everything.
+pub fn nothing_of(s: &Settings) -> Settings {
+    let mut s = s.clone();
+    s.general.enabled = true;
+    s.point_click.enabled = false;
+    s.scroll_zoom.enabled = false;
+    s.gestures.enabled = false;
+    s.dragging.enabled = false;
+    s.in_effect()
+}
+
+/// No swipe or drag with this many fingers.
+fn leave_slides(s: &mut Settings, fingers: FingerChoice) {
+    let g = &mut s.gestures;
+    for choice in [
+        &mut g.swipe_between_desktops,
+        &mut g.mission_control,
+        &mut g.app_expose,
+    ] {
+        if *choice == fingers {
+            *choice = FingerChoice::Off;
+        }
+    }
+    if fingers == FingerChoice::Four {
+        let keys = [
+            "swipe_up_four",
+            "swipe_down_four",
+            "swipe_left_four",
+            "swipe_right_four",
+        ];
+        return unbind(s, &keys);
+    }
+    g.swipe_between_pages = match g.swipe_between_pages {
+        PageSwipe::Three => PageSwipe::Off,
+        PageSwipe::TwoOrThree => PageSwipe::TwoFingerScroll,
+        other => other,
+    };
+    if s.dragging.style == DragStyle::ThreeFinger {
+        s.dragging.style = DragStyle::Off;
+    }
+    let keys = [
+        "swipe_up_three",
+        "swipe_down_three",
+        "swipe_left_three",
+        "swipe_right_three",
+    ];
+    unbind(s, &keys);
+}
+
+/// Clears these bindings, in the app rules too.
+fn unbind(s: &mut Settings, keys: &[&str]) {
+    for key in keys {
+        let b = &mut s.bindings;
+        let action = match *key {
+            "tap_three" => &mut b.tap_three,
+            "tap_four" => &mut b.tap_four,
+            "swipe_up_three" => &mut b.swipe_up_three,
+            "swipe_down_three" => &mut b.swipe_down_three,
+            "swipe_left_three" => &mut b.swipe_left_three,
+            "swipe_right_three" => &mut b.swipe_right_three,
+            "swipe_up_four" => &mut b.swipe_up_four,
+            "swipe_down_four" => &mut b.swipe_down_four,
+            "swipe_left_four" => &mut b.swipe_left_four,
+            "swipe_right_four" => &mut b.swipe_right_four,
+            _ => unreachable!("not a binding of a gesture Windows has: {key}"),
+        };
+        *action = Action::None;
+        for rule in &mut s.app_rules {
+            rule.bindings.remove(*key);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mp_config::{AppRule, SystemAction};
+    use mp_core::DeviceInfo;
+    use mp_engine::EngineConfig;
+
+    fn kept(keys: &[K]) -> Handover {
+        Handover {
+            kept: keys.iter().copied().collect(),
+            ..Handover::default()
+        }
+    }
+
+    fn missing(keys: &[K]) -> Handover {
+        Handover {
+            missing: keys.iter().copied().collect(),
+            ..Handover::default()
+        }
+    }
+
+    fn compiled(s: &Settings) -> EngineConfig {
+        EngineConfig::compile(s, &DeviceInfo::mock())
+    }
+
+    /// Settings that use every gesture Windows has too, some only by an app rule.
+    fn greedy() -> Settings {
+        let copy = || Action::system(SystemAction::Copy);
+        let mut s = Settings::default();
+        s.scroll_zoom.scroll_engine = Engine::Macpadify;
+        s.bindings.tap_four = copy();
+        s.bindings.swipe_up_four = copy();
+        s.gestures.swipe_between_pages = PageSwipe::TwoOrThree;
+        let keys = [
+            "tap_three",
+            "tap_four",
+            "swipe_left_three",
+            "swipe_down_four",
+        ];
+        s.app_rules = vec![AppRule {
+            process: "a.exe".into(),
+            bindings: keys.map(|k| (k.to_string(), copy())).into(),
+            ..AppRule::default()
+        }];
+        s
+    }
+
+    /// For each key alone: with it kept, the plan has no reason to take it, so the engine does not
+    /// do it either, and nothing else is given up.
+    #[test]
+    fn exactly_what_windows_still_does_is_left_to_it() {
+        let mut lock = greedy();
+        lock.dragging.style = DragStyle::DoubleTapLock;
+        for s in [greedy(), lock] {
+            let before = SystemPlan::from_settings(&s).0;
+            for key in KEYS {
+                let after = SystemPlan::from_settings(&kept(&[key]).leave(s.clone())).0;
+                if before.get(&key) == Some(&0) && key != K::ZoomEnabled {
+                    let drags =
+                        key == K::TapAndDragEnabled && s.dragging.style != DragStyle::DoubleTapLock;
+                    assert!(drags || after.get(&key) != Some(&0), "{key:?}");
+                }
+                for other in KEYS {
+                    let with_scrolling = key == K::PanEnabled && other == K::ZoomEnabled;
+                    if other != key && !with_scrolling {
+                        assert_eq!(after.get(&other), before.get(&other), "{key:?} {other:?}");
+                    }
+                }
+            }
+        }
+        let all = compiled(&kept(&KEYS).leave(greedy()));
+        assert!(!all.scroll && !all.pinch && !all.secondary_tap && !all.smart_zoom);
+        assert!(!all.three_finger_drag && all.swipe_fingers.is_empty());
+        assert!(!all.tap_three_finger && !all.tap_four_finger && !all.page_swipe_three);
+        assert!(
+            all.edge_swipe && all.thumb_pinch,
+            "Windows has no such gesture"
+        );
+        assert!(!compiled(&kept(&[K::ZoomEnabled]).leave(greedy())).pinch);
+    }
+
+    /// Switched off altogether, MacPadify goes on with just what Windows does not do yet.
+    #[test]
+    fn the_basics_are_kept_up_and_nothing_else() {
+        let mut off = Settings::default();
+        off.general.enabled = false;
+        off.bindings.smart_zoom = Action::None;
+        let run = |h: &Handover| compiled(&h.keep_up(nothing_of(&off))).basics();
+
+        let h = missing(&[K::PanEnabled]);
+        assert!(h.needs_basics());
+        let c = run(&h);
+        assert!(c.scroll && !c.pinch && !c.secondary_tap && !c.pointer);
+
+        let h = missing(&[K::PanEnabled, K::ZoomEnabled, K::TwoFingerTapEnabled]);
+        let c = run(&h);
+        assert!(c.scroll && c.pinch && c.secondary_tap && !c.pointer);
+
+        let h = missing(&[K::TwoFingerTapEnabled]);
+        let c = run(&h);
+        assert!(!c.scroll && !c.pinch && c.secondary_tap);
+
+        let h = missing(&[K::ThreeFingerSlideEnabled]);
+        assert!(!h.needs_basics(), "nobody needs these at once");
+    }
+}

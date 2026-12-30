@@ -26,7 +26,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use super::registry;
 use super::token::os_error;
-use crate::{Error, Reading, Result, SystemCapabilities, SystemTouchpad, TouchpadBackend};
+use crate::{Changes, Error, Reading, Result, SystemCapabilities, SystemTouchpad, TouchpadBackend};
 
 /// `SystemParametersInfoW` action that reads `TOUCHPAD_PARAMETERS`.
 pub const SPI_GETTOUCHPADPARAMETERS: u32 = 0x00AE;
@@ -298,9 +298,10 @@ impl SystemTouchpad for WindowsSystemTouchpad {
         &mut self,
         backend: TouchpadBackend,
         plan: &SystemPlan,
-    ) -> Result<Vec<(SystemTouchpadKey, Option<u32>)>> {
+        changed: &mut Changes,
+    ) -> Result<()> {
         if plan.0.is_empty() {
-            return Ok(Vec::new());
+            return Ok(());
         }
         match backend {
             TouchpadBackend::Live => {
@@ -312,35 +313,65 @@ impl SystemTouchpad for WindowsSystemTouchpad {
                 if next != current {
                     spi_write(&next)?;
                 }
-                Ok(Vec::new())
+                Ok(())
             }
             TouchpadBackend::Registry => {
-                let mut changed = Vec::new();
-                for (&key, &value) in &plan.0 {
-                    let name = Self::registry_value(key);
-                    let before = registry::read_dword(self.key, name)?;
-                    if before != Some(value) {
-                        registry::write_dword(self.key, name, value)?;
-                        changed.push((key, before));
-                    }
-                }
-                if !changed.is_empty() {
-                    broadcast_change(0);
-                }
-                Ok(changed)
+                let wanted = plan.0.iter().map(|(k, v)| (*k, Some(*v)));
+                self.set_registry(wanted, changed)
             }
         }
     }
 
-    fn remove(&mut self, keys: &[SystemTouchpadKey]) -> Result<()> {
-        for &key in keys {
-            registry::delete_value(self.key, Self::registry_value(key))?;
-        }
-        if !keys.is_empty() {
+    fn remove(&mut self, keys: &[SystemTouchpadKey], changed: &mut Changes) -> Result<()> {
+        self.set_registry(keys.iter().map(|k| (*k, None)), changed)
+    }
+}
+
+impl WindowsSystemTouchpad {
+    fn set_registry(
+        &self,
+        wanted: impl Iterator<Item = (SystemTouchpadKey, Option<u32>)>,
+        changed: &mut Changes,
+    ) -> Result<()> {
+        let already = changed.len();
+        let result = set_each(
+            wanted,
+            |key| registry::read_dword(self.key, Self::registry_value(key)),
+            |key, value| match value {
+                Some(v) => registry::write_dword(self.key, Self::registry_value(key), v),
+                None => registry::delete_value(self.key, Self::registry_value(key)),
+            },
+            changed,
+        );
+        // Also after an error: programs have to hear of what was changed before it.
+        if changed.len() > already {
             broadcast_change(0);
         }
-        Ok(())
+        result
     }
+}
+
+/// Gives every key its wanted value (`None`: no value) where it has another one, and adds those to
+/// `changed` with the value before. A key that fails does not keep the others from it; the first
+/// error is returned.
+fn set_each(
+    wanted: impl Iterator<Item = (SystemTouchpadKey, Option<u32>)>,
+    read: impl Fn(SystemTouchpadKey) -> Result<Option<u32>>,
+    write: impl Fn(SystemTouchpadKey, Option<u32>) -> Result<()>,
+    changed: &mut Changes,
+) -> Result<()> {
+    let mut result = Ok(());
+    for (key, value) in wanted {
+        let one = read(key).and_then(|before| {
+            if before != value {
+                write(key, value)?;
+                changed.push((key, before));
+            }
+            Ok(())
+        });
+        result = result.and(one);
+    }
+    result
 }
 
 /// `current` with every value of `plan` set, or an error when the plan holds a key SPI does not
@@ -424,9 +455,13 @@ mod tests {
         let mut plan = SystemPlan::default();
         plan.0.insert(K::ThreeFingerSlideEnabled, 0);
         plan.0.insert(K::FourFingerTapEnabled, 1);
-        let written = t.apply(TouchpadBackend::Registry, &plan).unwrap();
+        let mut written = Changes::new();
+        t.apply(TouchpadBackend::Registry, &plan, &mut written)
+            .unwrap();
         assert!(written.contains(&(K::ThreeFingerSlideEnabled, None)));
-        let again = t.apply(TouchpadBackend::Registry, &plan).unwrap();
+        let mut again = Changes::new();
+        t.apply(TouchpadBackend::Registry, &plan, &mut again)
+            .unwrap();
         assert!(again.is_empty(), "nothing differs any more: {again:?}");
         let keys = [K::ThreeFingerSlideEnabled, K::FourFingerTapEnabled];
         let registry = |value| Reading {
@@ -436,9 +471,33 @@ mod tests {
         let read = t.read(&keys).unwrap();
         assert_eq!(read[&keys[0]], registry(Some(0)));
         assert_eq!(read[&keys[1]], registry(Some(1)));
-        t.remove(&keys).unwrap();
+        let mut removed = Changes::new();
+        t.remove(&keys, &mut removed).unwrap();
+        assert_eq!(removed, [(keys[0], Some(0)), (keys[1], Some(1))]);
         assert_eq!(t.read(&keys).unwrap()[&keys[0]], registry(None));
         // Reading never fails on this machine, SPI or not.
         t.capabilities().unwrap();
+    }
+
+    /// One value that cannot be written hides neither the ones before it nor the ones after.
+    #[test]
+    fn a_failed_registry_write_still_reports_the_others() {
+        let mut changed = Changes::new();
+        let keys = [K::PanEnabled, K::ZoomEnabled, K::ThreeFingerSlideEnabled];
+        let refused = |key| Error::Os {
+            api: "RegSetKeyValueW",
+            detail: format!("{key:?}"),
+        };
+        let result = set_each(
+            keys.into_iter().map(|k| (k, Some(0))),
+            |_| Ok(Some(1)),
+            |key, _| match key {
+                K::ZoomEnabled => Err(refused(key)),
+                _ => Ok(()),
+            },
+            &mut changed,
+        );
+        assert!(result.unwrap_err().to_string().contains("ZoomEnabled"));
+        assert_eq!(changed, [(keys[0], Some(1)), (keys[2], Some(1))]);
     }
 }

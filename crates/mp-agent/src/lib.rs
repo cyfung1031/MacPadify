@@ -8,6 +8,7 @@ mod app;
 mod autostart;
 mod elevate;
 mod engine_thread;
+mod handover;
 mod ipc_server;
 mod msg;
 mod ownership;
@@ -379,13 +380,10 @@ pub fn suppress_policy(s: &Settings) -> SuppressPolicy {
 }
 
 /// The settings the engine and the Windows plan go by: `s` without the groups of features that are
-/// off (`Settings::in_effect`), and except where MacPadify could not take something from Windows. There Windows keeps doing it, and MacPadify must not do it as well.
-///
-/// - `hook_failed`: no mouse hook, so Windows' own pointer motion, scrolling and clicks cannot be
-///   held back (SETTINGS_SPEC.md §9 rule 5).
-/// - `plan_blocked`: no Windows touchpad setting may be changed (`Originals::blocked`), so Windows
-///   goes on scrolling and making the secondary click of a two-finger tap.
-pub fn effective_settings(s: &Settings, hook_failed: bool, plan_blocked: bool) -> Settings {
+/// off (`Settings::in_effect`). With `hook_failed` there is no mouse hook, so Windows' own pointer
+/// motion, scrolling and clicks cannot be held back: Windows keeps doing these, and MacPadify must
+/// not do them as well (SETTINGS_SPEC.md §9 rule 5). `handover` does the same where the plan failed.
+pub fn effective_settings(s: &Settings, hook_failed: bool) -> Settings {
     use mp_config::{DragStyle, Engine};
     let mut s = s.in_effect();
     if hook_failed {
@@ -401,12 +399,7 @@ pub fn effective_settings(s: &Settings, hook_failed: bool, plan_blocked: bool) -
         for rule in &mut s.app_rules {
             rule.bindings.remove("click_three");
         }
-    }
-    if hook_failed || plan_blocked {
         s.scroll_zoom.scroll_engine = Engine::Windows;
-    }
-    if plan_blocked {
-        s.scroll_zoom.smart_zoom = false;
     }
     s
 }
@@ -479,22 +472,20 @@ mod tests {
 
     /// SETTINGS_SPEC.md §9 rule 5: what cannot be taken from Windows is left to it altogether.
     #[test]
-    fn without_the_hook_or_the_plan_nothing_is_done_twice() {
+    fn without_the_hook_nothing_is_done_twice() {
         use mp_config::{DragStyle, Engine};
         let mut s = Settings::default();
         s.point_click.pointer_engine = Engine::Macpadify;
         s.scroll_zoom.scroll_engine = Engine::Macpadify;
         s.point_click.secondary_click = SecondaryClick::BottomLeft;
         s.dragging.style = DragStyle::DoubleTapLock;
-        assert_eq!(effective_settings(&s, false, false), s);
-        let e = effective_settings(&s, true, false);
+        assert_eq!(effective_settings(&s, false), s);
+        let e = effective_settings(&s, true);
         assert!(suppress_policy(&e).is_empty(), "{e:?}");
         let plan = SystemPlan::from_settings(&e).0;
         assert_eq!(plan[&K::PanEnabled], 1);
         assert_eq!(plan[&K::ZoomEnabled], 1);
         assert_eq!(plan[&K::TapAndDragEnabled], 1);
-        let e = effective_settings(&Settings::default(), false, true);
-        assert!(!mp_config::owns_two_finger_tap(&e));
     }
 
     /// MP-01: a whole mock run on a data folder with a real recovery file leaves the file alone.

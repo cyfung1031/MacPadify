@@ -4,8 +4,8 @@
 //! The hook runs only while the policy needs it. "From the touchpad" means: not injected, and
 //! the touchpad sent a report within the last 30 ms (the Raw Input thread records the time of
 //! every report). **VERIFY** the correlation on hardware.
-//! Clicks are swallowed only while the engine claims them (`crate::click_gate`), each release with
-//! its press.
+//! Clicks are swallowed only on a touchpad where the engine claims them (`crate::click_gate`), each
+//! release with its press.
 
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -22,11 +22,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use super::hid_usages::MACPADIFY_SIGNATURE;
 use super::token::os_error;
 use super::window_thread::{create_window, pump, quit_on_destroy, WindowThread};
-use crate::click_gate::ClickGate;
+use crate::click_gate::{self, ClickGate, Origin, TOUCHPAD_WINDOW};
 use crate::{Result, SuppressPolicy, Suppressor};
-
-/// A mouse event this soon after a touchpad report counts as coming from the touchpad.
-const TOUCHPAD_WINDOW_US: u64 = 30_000;
 
 static SUPPRESS_MOTION: AtomicBool = AtomicBool::new(false);
 static SUPPRESS_WHEEL: AtomicBool = AtomicBool::new(false);
@@ -35,8 +32,9 @@ static SUPPRESS_CLICKS: AtomicBool = AtomicBool::new(false);
 static LAST_TOUCHPAD_REPORT: AtomicU64 = AtomicU64::new(0);
 
 /// Called by the Raw Input thread for every touchpad report.
-pub fn note_touchpad_report(t: mp_core::Micros) {
-    LAST_TOUCHPAD_REPORT.store(t.0, Ordering::Relaxed);
+pub fn note_touchpad_report(report: &mp_core::RawReport) {
+    LAST_TOUCHPAD_REPORT.store(report.t.0, Ordering::Relaxed);
+    click_gate::note_report(report.device, report.t, report.button);
 }
 
 /// Whether an event should be swallowed. Pure, so it is unit-tested.
@@ -49,7 +47,7 @@ pub fn should_suppress(
     wheel: bool,
 ) -> bool {
     let injected = flags & LLMHF_INJECTED != 0 || extra_info == MACPADIFY_SIGNATURE;
-    let from_touchpad = since_touchpad_us.is_some_and(|d| d <= TOUCHPAD_WINDOW_US);
+    let from_touchpad = since_touchpad_us.is_some_and(|d| d <= TOUCHPAD_WINDOW.0);
     if injected || !from_touchpad {
         return false;
     }
@@ -73,20 +71,19 @@ fn button_of(message: u32) -> Option<(u8, bool)> {
     }
 }
 
-/// Whether a click message should be swallowed. `claimed`: the engine claims presses now.
+/// Whether a click message should be swallowed. `origin` tells whose button went down (or up); it
+/// is asked only about a click of hardware.
 fn swallow_click(
     gate: &mut ClickGate,
     message: u32,
     flags: u32,
     extra_info: usize,
-    since_touchpad_us: Option<u64>,
-    claimed: bool,
+    origin: impl FnOnce(bool) -> Origin,
 ) -> bool {
     if flags & LLMHF_INJECTED != 0 || extra_info == MACPADIFY_SIGNATURE {
         return false;
     }
-    let from_touchpad = since_touchpad_us.is_some_and(|d| d <= TOUCHPAD_WINDOW_US);
-    button_of(message).is_some_and(|(b, down)| gate.swallows(b, down, claimed && from_touchpad))
+    button_of(message).is_some_and(|(b, down)| gate.swallows(b, down, origin(down)))
 }
 
 thread_local! {
@@ -112,19 +109,18 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
         ) {
             return LRESULT(1);
         }
-        let claimed = SUPPRESS_CLICKS.load(Ordering::Relaxed) && crate::click_gate::claimed();
+        let origin = |down| {
+            let origin = click_gate::attribute(crate::now(), down);
+            Origin {
+                claimed: origin.claimed && SUPPRESS_CLICKS.load(Ordering::Relaxed),
+                ..origin
+            }
+        };
         let swallow = GATE.with(|g| {
             // Never borrowed twice: nothing below calls back into the hook.
             g.try_borrow_mut().is_ok_and(|mut g| {
                 let message = wparam.0 as u32;
-                swallow_click(
-                    &mut g,
-                    message,
-                    info.flags,
-                    info.dwExtraInfo,
-                    since,
-                    claimed,
-                )
+                swallow_click(&mut g, message, info.flags, info.dwExtraInfo, origin)
             })
         });
         if swallow {
@@ -237,32 +233,31 @@ mod tests {
     #[test]
     fn only_a_claimed_touchpad_click_is_swallowed_and_as_a_whole() {
         let mut g = ClickGate::new();
-        let mut click = |m, flags, extra, since, claimed| {
-            swallow_click(&mut g, m, flags, extra, since, claimed)
+        let mut click = |m, flags, extra, claimed| {
+            swallow_click(&mut g, m, flags, extra, |_| Origin {
+                device: None,
+                claimed,
+            })
         };
-        let now = Some(1_000);
-        assert!(click(WM_LBUTTONDOWN, 0, 0, now, true));
+        assert!(click(WM_LBUTTONDOWN, 0, 0, true));
         // MacPadify's own right click comes in between, tagged and injected.
         assert!(!click(
             WM_RBUTTONDOWN,
             LLMHF_INJECTED,
             MACPADIFY_SIGNATURE,
-            now,
             true
         ));
         assert!(!click(
             WM_RBUTTONUP,
             LLMHF_INJECTED,
             MACPADIFY_SIGNATURE,
-            now,
             true
         ));
-        assert!(click(WM_LBUTTONUP, 0, 0, Some(900_000), false));
-        // A mouse, and an unclaimed press.
-        assert!(!click(WM_LBUTTONDOWN, 0, 0, Some(900_000), true));
-        assert!(!click(WM_LBUTTONUP, 0, 0, now, true));
-        assert!(!click(WM_LBUTTONDOWN, 0, 0, now, false));
-        assert!(!click(WM_MOUSEMOVE, 0, 0, now, true));
+        assert!(click(WM_LBUTTONUP, 0, 0, false));
+        // An unclaimed press, whose release comes while the engine claims.
+        assert!(!click(WM_LBUTTONDOWN, 0, 0, false));
+        assert!(!click(WM_LBUTTONUP, 0, 0, true));
+        assert!(!click(WM_MOUSEMOVE, 0, 0, true));
     }
 
     #[test]

@@ -257,6 +257,9 @@ pub struct Reading {
     pub value: Option<u32>,
 }
 
+/// Registry values that were changed, each with the value before (`None`: there was none).
+pub type Changes = Vec<(SystemTouchpadKey, Option<u32>)>;
+
 /// The Windows touchpad settings (SPI and the PrecisionTouchPad registry values).
 pub trait SystemTouchpad: Send {
     /// What the system supports.
@@ -264,16 +267,20 @@ pub trait SystemTouchpad: Send {
     /// The current value of each key, all read from one snapshot, and where each value lives.
     fn read(&self, keys: &[SystemTouchpadKey]) -> Result<BTreeMap<SystemTouchpadKey, Reading>>;
     /// Writes every key of `plan` to `backend`, and nowhere else. Fails, with nothing written
-    /// there, when `backend` is unavailable, or a live value is outside its documented range. Returns
-    /// what it changed in a way that may need a sign-out to take effect, with the value before.
+    /// there, when `backend` is unavailable, or a live value is outside its documented range. A
+    /// registry value that cannot be written does not keep the others from it; the first error is
+    /// returned. `changed` gets what was changed in a way that may need a sign-out to take effect,
+    /// with the value before, also when this fails.
     fn apply(
         &mut self,
         backend: TouchpadBackend,
         plan: &SystemPlan,
-    ) -> Result<Vec<(SystemTouchpadKey, Option<u32>)>>;
+        changed: &mut Changes,
+    ) -> Result<()>;
     /// Delete the registry value of each key, returning it to "not set". Used for keys that had
-    /// no value before MacPadify first wrote them. It must not write a default instead.
-    fn remove(&mut self, keys: &[SystemTouchpadKey]) -> Result<()>;
+    /// no value before MacPadify first wrote them. It must not write a default instead. Errors and
+    /// `changed` are as for [`SystemTouchpad::apply`].
+    fn remove(&mut self, keys: &[SystemTouchpadKey], changed: &mut Changes) -> Result<()>;
 }
 
 // ───────────────────────────── lifecycle ─────────────────────────────

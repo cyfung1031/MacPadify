@@ -24,6 +24,7 @@ use mp_platform::{
 
 use crate::autostart::Registration;
 use crate::engine_thread::EngineThread;
+use crate::handover::{self, Handover};
 use crate::ipc_server::{Closer, LINGER};
 use crate::msg::{AgentMsg, ClientId, EngineCtl, RunMode};
 use crate::system::Originals;
@@ -215,6 +216,8 @@ pub struct App {
     suppressor: Box<dyn Suppressor>,
     /// The mouse hook could not be installed, so what needs it is left to Windows until it can.
     hook_failed: bool,
+    /// Where Windows' touchpad settings are not as planned (yet).
+    handover: Handover,
     hotkeys: Box<dyn Hotkeys>,
     tray: Box<dyn Tray>,
     input_source: Box<dyn InputSource>,
@@ -437,6 +440,7 @@ impl App {
             elevation,
             suppressor,
             hook_failed: false,
+            handover: Handover::default(),
             hotkeys,
             tray,
             input_source,
@@ -1176,20 +1180,23 @@ impl App {
         let language = &self.settings.general.language;
         mp_i18n::set_language(Lang::resolve(language, &mp_platform::ui_language()));
         let ownership = self.ownership();
-        let policy = if ownership == Ownership::MacPadify {
-            crate::suppress_policy(&self.settings)
-        } else {
-            SuppressPolicy::default()
-        };
-        // First, because it decides what MacPadify can take over at all.
+        let owned = ownership == Ownership::MacPadify;
+        // First, because without the hook MacPadify can take over less. As after the last attempt:
+        // what Windows still did then is not held back while this one runs.
+        let mut policy = SuppressPolicy::default();
+        if owned {
+            policy = crate::suppress_policy(&self.handover.leave((*self.settings).clone()));
+            if policy.is_empty() {
+                policy = crate::suppress_policy(&self.settings);
+            }
+        }
         let mut failed = !self.apply_policy(policy);
-        let blocked = self.originals.blocked().is_some();
-        let effective = crate::effective_settings(&self.settings, self.hook_failed, blocked);
+        let mut effective = crate::effective_settings(&self.settings, self.hook_failed);
         let g = &self.settings.general;
         let plan = SystemPlan::from_settings(&effective)
             .without_unsupported(self.capabilities.haptics, self.capabilities.click_force);
         let want = Desired {
-            plan: if ownership == Ownership::MacPadify {
+            plan: if owned {
                 plan
             } else {
                 plan.without_gesture_ownership(&effective)
@@ -1215,6 +1222,7 @@ impl App {
         let admin_pending = g.work_with_admin_apps && !self.status.elevated;
         self.effect_warnings.clear();
         self.effect_warnings.extend(self.hook_warnings());
+        self.handover = Handover::default();
         if self.health.intent_known() {
             if admin_pending {
                 self.effect_warnings
@@ -1223,7 +1231,16 @@ impl App {
                 self.effect_warnings
                     .insert("general.work_with_admin_apps", "warn-admin-still-running");
             }
-            failed |= !self.apply_windows_plan(want.plan, restore_removed);
+            failed |= !self.apply_windows_plan(want.plan.clone(), restore_removed);
+            if self.applied.plan.is_none() {
+                // Not in place: who does what goes by Windows as it is.
+                self.handover = Handover::find(
+                    &want.plan,
+                    restore_removed,
+                    &mut self.originals,
+                    self.system_touchpad.as_ref(),
+                );
+            }
             if self.originals.needs_signout() {
                 self.effect_warnings
                     .entry("general.manage_windows_gestures")
@@ -1242,16 +1259,22 @@ impl App {
                 }
             }
         }
+        effective = self.handover.leave(effective);
+        if owned && !self.hook_failed {
+            // The hook holds back what the engine does, and nothing that is left to Windows.
+            failed |= !self.apply_policy(crate::suppress_policy(&effective));
+        }
+        if self.handover.needs_basics() {
+            if !effective.general.enabled || ownership == Ownership::Windows {
+                effective = handover::nothing_of(&effective);
+            }
+            effective = self.handover.keep_up(effective);
+        }
         if self.applied.engine.as_deref() != Some(&effective) {
             let effective = Arc::new(effective);
             let _ = self.engine.send(EngineCtl::Settings(effective.clone()));
             self.applied.engine = Some(effective);
         }
-        if self.originals.blocked().is_some() != blocked {
-            // Found out only now: no Windows setting can be changed, so MacPadify does less.
-            return self.apply_side_effects();
-        }
-
         if failed {
             let delay = self.side_backoff.next_delay();
             self.retry_due = Some(Instant::now() + delay);
@@ -1483,10 +1506,12 @@ impl App {
             self.user_paused = false;
         }
         let now = self.activity();
+        let windows = now == TrayState::Off || self.ownership() == Ownership::Windows;
         let mode = match now {
+            // Windows has everything back, scrolling and clicks included, or will after a retry.
+            _ if windows && self.handover.needs_basics() => RunMode::Basics,
+            _ if windows => RunMode::Off,
             TrayState::Off => RunMode::Off,
-            // Windows has everything back, scrolling and clicks included.
-            _ if self.ownership() == Ownership::Windows => RunMode::Off,
             TrayState::Paused => RunMode::Basics,
             TrayState::Active => RunMode::Full,
         };
@@ -1673,7 +1698,13 @@ impl App {
         let _ = self.flush_save();
         // Before the input ends, so the engine does not take that for a lost source.
         let _ = self.engine.send(EngineCtl::Shutdown);
-        let _ = self.suppressor.set_policy(SuppressPolicy::default());
+        // On a thread of its own: removing the hook waits for the hook's thread, and Windows'
+        // settings must not wait for that.
+        let mut suppressor = std::mem::replace(&mut self.suppressor, Box::new(NoSuppressor));
+        let unhook = std::thread::Builder::new().spawn(move || {
+            let _ = suppressor.set_policy(SuppressPolicy::default());
+        });
+        let unhooked = || unhook.as_ref().map_or(true, JoinHandle::is_finished);
         // Without the user's settings nothing was changed, and whether to restore is unknown.
         if self.health.intent_known()
             && self.settings.general.restore_windows_gestures_on_exit
@@ -1711,6 +1742,12 @@ impl App {
             // Stopping the input waits for its thread, which may wait for the engine.
             std::mem::forget(self.input.take());
         }
+        while !unhooked() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        if !unhooked() {
+            log::error!("the mouse hook was not removed in time; it ends with the process");
+        }
         // Last: at sign-out Windows waits for this.
         let _ = self.tray.show(false);
     }
@@ -1727,6 +1764,18 @@ impl App {
             && self.startup_conflict.is_none()
             && self.ownership() == Ownership::MacPadify
             && self.originals.uses_registry()
+    }
+}
+
+/// Stands in for the suppressor that a shutdown took.
+struct NoSuppressor;
+
+impl Suppressor for NoSuppressor {
+    fn set_policy(&mut self, _: SuppressPolicy) -> mp_platform::Result<()> {
+        Ok(())
+    }
+    fn is_active(&self) -> bool {
+        false
     }
 }
 
@@ -1871,6 +1920,7 @@ mod tests {
             elevation: p.elevation,
             suppressor: p.suppressor,
             hook_failed: false,
+            handover: Handover::default(),
             hotkeys: Box::new(hotkeys),
             tray: (p.tray_factory)(tray_tx).unwrap(),
             input_source: p.input,
@@ -2290,6 +2340,227 @@ mod tests {
         assert_eq!(used.point_click.pointer_engine, Engine::Macpadify);
         assert_eq!(state.lock().unwrap().values[&K::PanEnabled], 0);
         assert!(app.effect_warnings.is_empty() && app.retry_due.is_none());
+    }
+
+    /// The note under "Windows' settings", when they are not in place.
+    const PENDING: (&str, &str) = ("general.manage_windows_gestures", "warn-windows-pending");
+
+    fn pending(app: &App) -> bool {
+        app.effect_warnings.get(PENDING.0) == Some(&PENDING.1)
+    }
+
+    /// An app that hears one touchpad, with the policy its hook was last given.
+    fn app_with_hook(
+        name: &str,
+        touchpad: MemorySystemTouchpad,
+    ) -> (App, Arc<Mutex<SuppressPolicy>>) {
+        struct Seen(Arc<Mutex<SuppressPolicy>>);
+        impl Suppressor for Seen {
+            fn set_policy(&mut self, policy: SuppressPolicy) -> mp_platform::Result<()> {
+                *self.0.lock().unwrap() = policy;
+                Ok(())
+            }
+            fn is_active(&self) -> bool {
+                !self.0.lock().unwrap().is_empty()
+            }
+        }
+        let paths = scratch_paths(name);
+        let mut app = test_app(&paths, Box::new(touchpad), FlakyHotkeys::default());
+        let policy = Arc::new(Mutex::new(SuppressPolicy::default()));
+        app.suppressor = Box::new(Seen(policy.clone()));
+        app.on_msg(AgentMsg::Devices(vec![DeviceInfo::mock()]));
+        (app, policy)
+    }
+
+    fn macpadify_scrolls() -> Settings {
+        let mut s = Settings::default();
+        s.scroll_zoom.scroll_engine = mp_config::Engine::Macpadify;
+        s
+    }
+
+    /// With damaged originals no Windows setting changes, so Windows goes on with what it does: the
+    /// engine leaves that alone, and the hook lets it through.
+    #[test]
+    fn with_blocked_originals_what_windows_does_is_not_held_back() {
+        let touchpad = MemorySystemTouchpad::default();
+        let state = touchpad.shared();
+        let (mut app, policy) = app_with_hook("blocked-wheel", touchpad);
+        let paths = scratch_paths("blocked-wheel-file");
+        std::fs::create_dir_all(&paths.root).unwrap();
+        std::fs::write(paths.windows_originals(), "not = [ toml").unwrap();
+        app.originals = Originals::load(&paths);
+        app.applied = Applied::default();
+        let engine = engine_probe(&mut app);
+        state.lock().unwrap().values = [(K::ThreeFingerSlideEnabled, 1)].into();
+        app.set_settings(macpadify_scrolls(), None);
+
+        let used = told(&engine).1.unwrap();
+        assert_eq!(used.scroll_zoom.scroll_engine, mp_config::Engine::Windows);
+        assert_eq!(used.dragging.style, mp_config::DragStyle::Off);
+        assert!(!policy.lock().unwrap().wheel, "Windows' scrolling arrives");
+        assert!(policy.lock().unwrap().clicks, "the middle click works");
+        assert_eq!(state.lock().unwrap().values.len(), 1, "nothing written");
+
+        // An earlier run took these from Windows and its record is lost: MacPadify goes on.
+        state.lock().unwrap().values = [(K::ThreeFingerSlideEnabled, 0), (K::PanEnabled, 0)].into();
+        app.apply_side_effects();
+        let used = told(&engine).1.unwrap();
+        assert_eq!(used.scroll_zoom.scroll_engine, mp_config::Engine::Macpadify);
+        assert_eq!(used.dragging.style, mp_config::DragStyle::ThreeFinger);
+        app.set_settings(Settings::default(), None);
+        let used = app.applied.engine.clone().unwrap();
+        assert_eq!(
+            used.scroll_zoom.scroll_engine,
+            mp_config::Engine::Macpadify,
+            "Windows cannot have scrolling back, and somebody has to scroll"
+        );
+    }
+
+    /// A plan that failed takes nothing from Windows, so the engine does none of it until the retry.
+    #[test]
+    fn a_failed_plan_leaves_windows_gestures_to_windows() {
+        let touchpad = MemorySystemTouchpad::default();
+        let state = touchpad.shared();
+        let (mut app, policy) = app_with_hook("failed-plan", touchpad);
+        state.lock().unwrap().fail_applies = 1;
+        app.applied = Applied::default();
+        state.lock().unwrap().values.clear();
+        let engine = engine_probe(&mut app);
+        app.set_settings(macpadify_scrolls(), None);
+
+        let used = told(&engine).1.unwrap();
+        assert_eq!(used.scroll_zoom.scroll_engine, mp_config::Engine::Windows);
+        assert_eq!(used.dragging.style, mp_config::DragStyle::Off);
+        assert!(used.gestures.launchpad, "Windows has no such gesture");
+        assert!(!policy.lock().unwrap().wheel);
+        assert!(pending(&app));
+
+        app.tick(app.retry_due.unwrap());
+        let (_, used) = told(&engine);
+        assert_eq!(*used.unwrap(), macpadify_scrolls().in_effect());
+        assert!(policy.lock().unwrap().wheel);
+        assert!(!pending(&app) && app.retry_due.is_none());
+    }
+
+    /// Half a plan: each gesture is done by the one side that has it.
+    #[test]
+    fn a_half_applied_plan_splits_the_gestures_as_windows_has_them() {
+        let touchpad = MemorySystemTouchpad::default();
+        let state = touchpad.shared();
+        let (mut app, _) = app_with_hook("half-plan", touchpad);
+        let done = SystemPlan::from_settings(&macpadify_scrolls())
+            .without_unsupported(false, false)
+            .0;
+        let upto = done.keys().position(|k| *k == K::FourFingerSlideEnabled);
+        {
+            let mut s = state.lock().unwrap();
+            s.values.clear();
+            s.fail_after_keys = upto;
+        }
+        app.applied = Applied::default();
+        let engine = engine_probe(&mut app);
+        app.set_settings(macpadify_scrolls(), None);
+
+        let used = told(&engine).1.unwrap();
+        assert_eq!(used.scroll_zoom.scroll_engine, mp_config::Engine::Macpadify);
+        assert_eq!(used.dragging.style, mp_config::DragStyle::ThreeFinger);
+        assert_eq!(used.gestures.mission_control, mp_config::FingerChoice::Off);
+        assert!(pending(&app));
+    }
+
+    /// Scrolling that Windows could not be given back is kept up, whether its group was switched
+    /// off, every touchpad, or MacPadify; three-finger gestures stop at once.
+    #[test]
+    fn scrolling_goes_on_until_windows_has_it_back() {
+        let group = |s: &mut Settings| {
+            s.scroll_zoom.enabled = false;
+            s.dragging.enabled = false;
+        };
+        let pads = |s: &mut Settings| {
+            let off = mp_config::DeviceOverrides {
+                enabled: false,
+                ..Default::default()
+            };
+            s.devices.insert(DeviceInfo::mock().key, off);
+        };
+        let all = |s: &mut Settings| s.general.enabled = false;
+        type SwitchOff = fn(&mut Settings);
+        let ways: [(&str, SwitchOff, RunMode, RunMode); 3] = [
+            ("group", group, RunMode::Full, RunMode::Full),
+            ("pads", pads, RunMode::Basics, RunMode::Off),
+            ("all", all, RunMode::Basics, RunMode::Off),
+        ];
+        for (name, switch_off, meanwhile, after) in ways {
+            let touchpad = MemorySystemTouchpad::default();
+            let state = touchpad.shared();
+            let (mut app, policy) = app_with_hook(&format!("give-back-{name}"), touchpad);
+            app.set_settings(macpadify_scrolls(), None);
+            let engine = engine_probe(&mut app);
+            {
+                let mut s = state.lock().unwrap();
+                assert_eq!(s.values[&K::PanEnabled], 0);
+                // What leaves the plan had no value and is removed; the rest is written.
+                match name {
+                    "pads" => s.fail_applies = 1,
+                    _ => s.fail_removes = 1,
+                }
+            }
+            let mut s = macpadify_scrolls();
+            switch_off(&mut s);
+            app.set_settings(s.clone(), None);
+
+            let (mode, used) = told(&engine);
+            let used = used.unwrap();
+            assert_eq!(mode.unwrap_or(RunMode::Full), meanwhile, "{name}");
+            assert!(used.general.enabled, "{name}: the engine runs");
+            assert!(mp_config::runs_macpadify_scroll(&used), "{name}");
+            assert_eq!(used.dragging.style, mp_config::DragStyle::Off, "{name}");
+            assert!(pending(&app), "{name}");
+            assert_eq!(*app.settings, s, "the choices are kept");
+
+            app.tick(app.retry_due.unwrap());
+            let (mode, used) = told(&engine);
+            assert_eq!(mode.unwrap_or(RunMode::Full), after, "{name}");
+            if after == RunMode::Full {
+                assert!(!mp_config::runs_macpadify_scroll(&used.unwrap()), "{name}");
+            }
+            assert_ne!(state.lock().unwrap().values.get(&K::PanEnabled), Some(&0));
+            assert!(!policy.lock().unwrap().wheel, "{name}");
+            assert!(!pending(&app) && app.retry_due.is_none(), "{name}");
+        }
+    }
+
+    /// Removing the hook can hang; Windows' settings are restored all the same, and in time.
+    #[test]
+    fn a_stuck_hook_does_not_hold_up_the_restore() {
+        struct Stuck(Receiver<()>);
+        impl Suppressor for Stuck {
+            fn set_policy(&mut self, policy: SuppressPolicy) -> mp_platform::Result<()> {
+                if policy.is_empty() {
+                    let _ = self.0.recv();
+                }
+                Ok(())
+            }
+            fn is_active(&self) -> bool {
+                true
+            }
+        }
+        let paths = scratch_paths("stuck-hook");
+        let mock = MemorySystemTouchpad::default();
+        let state = mock.shared();
+        state.lock().unwrap().values.insert(K::TapEnabled, 0);
+        let mut app = test_app(&paths, Box::new(mock), FlakyHotkeys::default());
+        app.apply_side_effects();
+        assert_eq!(state.lock().unwrap().values[&K::TapEnabled], 1);
+        let (release, wait) = unbounded();
+        app.suppressor = Box::new(Stuck(wait));
+
+        let start = Instant::now();
+        app.shutdown_by(false, start + Duration::from_millis(300));
+        assert!(start.elapsed() < Duration::from_secs(3));
+        assert_eq!(state.lock().unwrap().values[&K::TapEnabled], 0);
+        assert!(!paths.windows_originals().exists());
+        drop(release);
     }
 
     /// With every touchpad disabled Windows has scrolling and the secondary click back, so the

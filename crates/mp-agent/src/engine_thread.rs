@@ -244,7 +244,7 @@ impl EngineThread {
                 })
             }));
             // The hook goes by this for the next press, so it is told before the thread sleeps.
-            mp_platform::click_gate::claim(self.claims_click());
+            mp_platform::click_gate::claim(self.click_claims());
             let wait = match step {
                 Ok(Some(Turn::Worked)) => continue,
                 Ok(Some(Turn::Wait(wait))) => self.wait_for(wait),
@@ -288,7 +288,7 @@ impl EngineThread {
         if self.precise_timers {
             mp_platform::perf::precise_timers(false);
         }
-        mp_platform::click_gate::claim(false);
+        mp_platform::click_gate::claim(std::iter::empty());
         let cmds = self.mapper.release_all();
         let _ = self.output.send(cmds);
     }
@@ -337,10 +337,11 @@ impl EngineThread {
         }
     }
 
-    /// Whether a press of any touchpad now belongs to a gesture, so that the hook must swallow the
-    /// click Windows makes of it.
-    fn claims_click(&self) -> bool {
-        self.devices.values().any(|p| p.engine.claims_click())
+    /// The touchpads where a press now belongs to a gesture, so that the hook must swallow the click
+    /// Windows makes of it.
+    fn click_claims(&self) -> impl Iterator<Item = DeviceId> + '_ {
+        let claiming = self.devices.iter().filter(|(_, p)| p.engine.claims_click());
+        claiming.map(|(id, _)| *id)
     }
 
     /// Looks at the keyboard where a key press matters: during a drag's release delay and while a
@@ -1668,17 +1669,22 @@ mod tests {
 
     /// The hook has to know before the press: three resting fingers claim it.
     #[test]
-    fn three_resting_fingers_claim_the_click() {
+    fn three_resting_fingers_claim_the_click_of_their_touchpad() {
         let (mut t, _rx) = thread(linear_drag());
         t.on_input(InputEvent::DeviceAdded(device(1)));
+        t.on_input(InputEvent::DeviceAdded(device(2)));
         let mut now = 1_000 * MS;
         for _ in 0..12 {
             t.on_input(fingers(3, now, 300, false));
             now += 8 * MS;
         }
-        assert!(t.claims_click());
+        assert_eq!(
+            t.click_claims().collect::<Vec<_>>(),
+            [DeviceId(1)],
+            "not the other one, whose clicks are its own"
+        );
         t.on_ctl(EngineCtl::Run(RunMode::Off));
-        assert!(!t.claims_click());
+        assert_eq!(t.click_claims().count(), 0);
     }
 
     /// Strict palm rejection watches the keyboard only while the pad is touched, and forgets the
