@@ -8,7 +8,7 @@ permissions:
   contents: read
 jobs:
   probe:
-    runs-on: windows-latest
+    runs-on: windows-11-arm
     timeout-minutes: 15
     steps:
       - shell: bash
@@ -21,8 +21,9 @@ jobs:
       - shell: cmd
         working-directory: .github/probe
         run: |
-          for /f "usebackq delims=" %%i in (`"C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe" -latest -prerelease -products * -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat"
+          for /f "usebackq delims=" %%i in (`"C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe" -latest -prerelease -products * -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvarsarm64.bat"
           cl /nologo /std:c++17 /EHsc probe.cpp || exit /b 1
+          ver
           reg query HKCU\Software\Microsoft\Windows\CurrentVersion\PrecisionTouchPad
           probe.exe
       - if: always()
