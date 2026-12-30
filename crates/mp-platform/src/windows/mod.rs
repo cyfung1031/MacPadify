@@ -25,6 +25,7 @@ pub mod shell;
 pub mod shell_settings;
 pub mod system_touchpad;
 pub mod token;
+mod touch_device;
 pub mod tray;
 pub mod window_thread;
 

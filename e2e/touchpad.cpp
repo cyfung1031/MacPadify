@@ -1,7 +1,9 @@
 // Runs the real macpadify.exe on Windows 11 with a simulated precision touchpad, and checks what
 // Windows does. CI runs it (`.github/workflows/ci.yml`, "Gestures on Windows 11").
 //
-// Usage: touchpad.exe <macpadify.exe>. Its folder needs `MacPadifyData\settings.toml`. This changes the
+// Usage: touchpad.exe <macpadify.exe> [minutes]. With minutes, it does random gestures for that long instead
+// (`.github/workflows/soak.yml`): no button or key may stay down, and memory must stay flat. The folder of
+// the exe needs `MacPadifyData\settings.toml`. This changes the
 // desktops and the touchpad settings of the account it runs in. It needs a real display: Windows Server
 // has no simulated touchpads.
 //
@@ -9,6 +11,7 @@
 #define NOMINMAX
 #define _WIN32_WINNT 0x0A00
 #include <windows.h>
+#include <psapi.h>
 #include <servprov.h>
 
 #include <algorithm>
@@ -16,6 +19,7 @@
 #include <cmath>
 #include <cstdio>
 #include <functional>
+#include <random>
 #include <string>
 #include <thread>
 #include <vector>
@@ -420,6 +424,176 @@ static void gestures() {
   }
 }
 
+// ---- the long run ----
+
+static bool plugIn() {
+  typedef HSYNTHETICPOINTERDEVICE(WINAPI * Create)(const Params*);
+  auto create = (Create)GetProcAddress(GetModuleHandleW(L"user32"), "CreateSyntheticPointerDevice2");
+  Params params{TOUCHPAD, 5, POINTER_FEEDBACK_NONE, 0, 10000, 6000, 1};
+  pad = create ? create(&params) : 0;
+  return pad != 0;
+}
+// The buttons and modifier keys that are down.
+static std::string held() {
+  const std::pair<int, const char*> all[] = {
+      {VK_LBUTTON, "left "}, {VK_RBUTTON, "right "}, {VK_MBUTTON, "middle "}, {VK_XBUTTON1, "x1 "}, {VK_XBUTTON2, "x2 "},
+      {VK_SHIFT, "Shift "}, {VK_CONTROL, "Ctrl "}, {VK_MENU, "Alt "}, {VK_LWIN, "Win "}, {VK_RWIN, "RWin "}};
+  std::string s;
+  for (auto& k : all)
+    if (GetAsyncKeyState(k.first) < 0) s += k.second;
+  return s;
+}
+struct Use {
+  double mb;
+  DWORD handles, gdi, user;
+};
+static Use use(HANDLE app) {
+  PROCESS_MEMORY_COUNTERS_EX m{sizeof m};
+  Use u{};
+  K32GetProcessMemoryInfo(app, (PROCESS_MEMORY_COUNTERS*)&m, sizeof m);
+  GetProcessHandleCount(app, &u.handles);
+  u.mb = m.PrivateUsage / 1048576.0;
+  u.gdi = GetGuiResources(app, GR_GDIOBJECTS);
+  u.user = GetGuiResources(app, GR_USEROBJECTS);
+  return u;
+}
+static bool drags() {
+  SetCursorPos(W / 2, H / 2);
+  hand(3);
+  move(15, 0, 250);
+  bool yes = GetAsyncKeyState(VK_LBUTTON) < 0;
+  lift();
+  return yes;
+}
+static void soak(HANDLE app, int minutes) {
+  std::mt19937 random(1);
+  auto pick = [&](int from, int to) { return from + (int)(random() % (unsigned)(to - from + 1)); };
+  const ULONGLONG begin = GetTickCount64(), end = begin + minutes * 60000ULL;
+  ULONGLONG next = begin + std::min(minutes * 6000, 300000);  // the first figures count once it has settled
+  std::vector<Use> uses;
+  int n = 0, stuck = 0, noDrag = 0, noSwipe = 0;
+  while (GetTickCount64() < end) {
+    if (WaitForSingleObject(app, 0) != WAIT_TIMEOUT) {
+      DWORD code = 0;
+      GetExitCodeProcess(app, &code);
+      printf("  gesture %d: the program ended with %lu\n", n, code);
+      return;
+    }
+    n++;
+    SetCursorPos(W / 2, H / 2);
+    std::string did;
+    int fingers = pick(1, 5);
+    std::vector<P> at{{32, 32}, {44, 30}, {56, 30}, {68, 33}, {40, 52}};
+    land({at.begin(), at.begin() + fingers});
+    did = std::to_string(fingers) + " down";
+    for (int steps = pick(0, 4); steps > 0 && !down.empty(); steps--) switch (pick(0, 6)) {
+        case 0:
+        case 1:
+        case 2: {
+          int x = pick(-20, 20), y = pick(-14, 14), ms = pick(40, 500);
+          did += ", move " + std::to_string(x) + " " + std::to_string(y) + " in " + std::to_string(ms);
+          move(x, y, ms);
+          break;
+        }
+        case 3: {
+          double by = pick(-5, 5) / 10.0;
+          std::vector<P> to;
+          for (P& p : down) to.push_back({(p.x - 46) * by, (p.y - 32) * by});
+          did += ", pinch";
+          each(to, pick(100, 400));
+          break;
+        }
+        case 4: {
+          size_t keep = pick(0, (int)down.size() - 1);
+          did += ", " + std::to_string(keep) + " stay";
+          report(true, keep);
+          down.resize(keep);
+          if (keep) rest(pick(0, 300));
+          break;
+        }
+        case 5:
+          if (down.size() < 5) {
+            did += ", one more";
+            land({at[down.size()]});
+          }
+          break;
+        case 6: {
+          int ms = pick(20, 400);
+          did += ", silent " + std::to_string(ms);
+          wait(ms);
+          break;
+        }
+      }
+    if (n % 40 == 0) {
+      did += ", unplugged";
+      // Windows' own tap keeps the button down if the touchpad goes within 0.2 s of it, with MacPadify or
+      // without.
+      if (fingers == 1) wait(500);
+      DestroySyntheticPointerDevice(pad);
+      down.clear();
+      wait(500);
+      check(plugIn(), "the touchpad comes back");
+      wait(1500);
+      hand(1);
+      rest(400);
+    }
+    if (!down.empty()) lift();
+    if (!until(3000, [] { return held().empty(); })) {
+      printf("  gesture %d (%s): still down after 3 s: %s\n", n, did.c_str(), held().c_str());
+      if (!stuck++) CopyFileW(L"app\\MacPadifyData\\logs\\agent.log", L"pictures\\first-stuck.log", FALSE);
+      INPUT up{};
+      up.type = INPUT_MOUSE;
+      up.mi.dwFlags = MOUSEEVENTF_LEFTUP;
+      SendInput(1, &up, sizeof up);
+    }
+    home();
+    // It still does what it is for.
+    if (n % 25 == 0) {
+      if (!drags() && ++noDrag) printf("  gesture %d (%s): then no drag\n", n, did.c_str());
+      wait(1200);
+      home();
+      hand(4);
+      move(-22, 0, 300);
+      lift();
+      if (!until(1500, [] { return desktop() == 2; }) && ++noSwipe)
+        printf("  gesture %d (%s): then no swipe, desktop %d, %s\n", n, did.c_str(), desktop(), front().c_str());
+      wait(500);
+      home();
+    }
+    if (GetTickCount64() >= next) {
+      Use last = use(app);
+      uses.push_back(last);
+      printf("  %llu min, %d gestures: %.1f MB, %lu handles, %lu GDI, %lu USER\n", (GetTickCount64() - begin) / 60000, n,
+             last.mb, last.handles, last.gdi, last.user);
+      fflush(stdout);
+      next = GetTickCount64() + std::min(minutes * 6000, 300000);
+    }
+  }
+  char text[200];
+  sprintf_s(text, "%d gestures: a button or key stayed down %d times", n, stuck);
+  check(n > 0 && stuck == 0, text);
+  sprintf_s(text, "in between, the drag failed %d times and the swipe %d times", noDrag, noSwipe);
+  check(noDrag == 0 && noSwipe == 0, text);
+  // What a look-up or a thread leaves behind for a while comes and goes, so the least of each half counts.
+  auto least = [&](size_t from, size_t to) {
+    Use u = uses[from];
+    for (size_t i = from; i < to; i++) {
+      u.mb = std::min(u.mb, uses[i].mb);
+      u.handles = std::min(u.handles, uses[i].handles);
+      u.gdi = std::min(u.gdi, uses[i].gdi);
+      u.user = std::min(u.user, uses[i].user);
+    }
+    return u;
+  };
+  check(uses.size() > 1, "long enough to compare");
+  if (uses.size() < 2) return;
+  Use first = least(0, uses.size() / 2), last = least(uses.size() / 2, uses.size());
+  sprintf_s(text, "memory from %.1f to %.1f MB, handles from %lu to %lu", first.mb, last.mb, first.handles, last.handles);
+  check(first.mb > 0 && last.mb - first.mb < 2 && last.handles < first.handles + 20 && last.gdi < first.gdi + 20 &&
+            last.user < first.user + 20,
+        text);
+}
+
 static PROCESS_INFORMATION start(const std::wstring& exe, const wchar_t* args) {
   std::wstring line = L"\"" + exe + L"\" " + args;
   STARTUPINFOW s{sizeof s};
@@ -429,7 +603,8 @@ static PROCESS_INFORMATION start(const std::wstring& exe, const wchar_t* args) {
 }
 
 int wmain(int argc, wchar_t** argv) {
-  if (argc != 2) return 2;
+  if (argc != 2 && argc != 3) return 2;
+  int minutes = argc == 3 ? _wtoi(argv[2]) : 0;
   std::wstring exe = argv[1];
   CoInitializeEx(0, COINIT_APARTMENTTHREADED);
   SetProcessDPIAware();
@@ -437,11 +612,7 @@ int wmain(int argc, wchar_t** argv) {
   H = GetSystemMetrics(SM_CYSCREEN);
   CreateDirectoryA("pictures", 0);
 
-  typedef HSYNTHETICPOINTERDEVICE(WINAPI * Create)(const Params*);
-  auto create = (Create)GetProcAddress(GetModuleHandleW(L"user32"), "CreateSyntheticPointerDevice2");
-  Params params{TOUCHPAD, 5, POINTER_FEEDBACK_NONE, 0, 10000, 6000, 1};
-  pad = create ? create(&params) : 0;
-  if (!pad) {
+  if (!plugIn()) {
     printf("no simulated touchpad: error %lu\n", GetLastError());
     return 1;
   }
@@ -456,7 +627,7 @@ int wmain(int argc, wchar_t** argv) {
   printf("Windows' own swipes at the start: %d and %d\n", before[0], before[1]);
 
   // What ends in the middle of a swipe depends on timing, so that is done four times.
-  for (int round = 0; round < 4; round++) {
+  for (int round = 0; round < (minutes ? 1 : 4); round++) {
     auto app = start(exe, L"--background");
     bool told = until(20000, [] { return shellSetting(0x11) == 0 && shellSetting(0x12) == 0; });
     check(told, "Windows goes by the changed settings at once");
@@ -467,7 +638,8 @@ int wmain(int argc, wchar_t** argv) {
     rest(400);
     lift();
     wait(500);
-    if (round == 0) gestures();
+    if (minutes) soak(app.hProcess, minutes);
+    else if (round == 0) gestures();
     check(WaitForSingleObject(app.hProcess, 0) == WAIT_TIMEOUT, "the program still runs");
 
     // Ending it in the middle of a swipe leaves the desktop as it is.

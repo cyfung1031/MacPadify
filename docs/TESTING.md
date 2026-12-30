@@ -126,7 +126,9 @@ On every push and pull request (x64), and in the release workflows where noted:
   language and closes; its pictures are the artifact `smoke-pictures`. The real agent starts and registers
   itself, a second start gives way, and `--uninstall` stops it and leaves nothing behind.
 
-The manual `Soak test` workflow runs `smoke.ps1` for up to 5 hours; hosted runners stop after 6. A 24 h run
+The manual `Soak test` workflow runs `smoke.ps1` for up to 5 hours; hosted runners stop after 6. Beside it,
+`e2e/touchpad.cpp` does random gestures for as long, with fingers that join, leave and fall silent, and a touchpad
+that is unplugged: no button or key may stay down, drag and swipe must still work, and memory stays flat. A 24 h run
 needs a machine of your own: `smoke.ps1 macpadify.exe -Minutes 1440`.
 
 - `e2e/touchpad.cpp` (`windows-11-arm`, ARM64): the release executable runs with a simulated precision touchpad.
