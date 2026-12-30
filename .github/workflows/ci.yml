@@ -223,9 +223,14 @@ jobs:
         run: |
           for /f "usebackq delims=" %%i in (`"C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe" -latest -prerelease -products * -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvarsarm64.bat"
           cl /nologo /std:c++17 /EHsc /W3 touchpad.cpp
-      - name: Close the first-run screen of the new account
+      # The first-run screen of a new account covers the desktop, and a prompt to install WSL comes to the
+      # front at some point. Both are closed whenever they come up, until the job ends.
+      - name: Keep the desktop free
         shell: pwsh
-        run: Get-Process WWAHost, UserOOBEBroker, CloudExperienceHostBroker -ErrorAction Ignore | Stop-Process -Force
+        run: |
+          $close = 'while ($true) { Get-Process wsl, WWAHost, UserOOBEBroker, CloudExperienceHostBroker -ErrorAction Ignore | Stop-Process -Force; Start-Sleep -Milliseconds 500 }'
+          Start-Process pwsh -WindowStyle Hidden -ArgumentList '-NoProfile', '-Command', $close
+          Start-Sleep 5
       - name: Swipe, drag and pinch
         shell: pwsh
         working-directory: e2e

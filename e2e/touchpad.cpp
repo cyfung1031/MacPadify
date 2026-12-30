@@ -447,7 +447,13 @@ int wmain(int argc, wchar_t** argv) {
   hand(4);
   move(-28, 0, 350);
   auto end = start(exe, L"--uninstall");
-  for (int i = 0; i < 250 && WaitForSingleObject(end.hProcess, 0) == WAIT_TIMEOUT; i++) rest(80);
+  DWORD t0 = GetTickCount(), settings = 0, moved = 0;
+  while (GetTickCount() - t0 < 20000 && WaitForSingleObject(end.hProcess, 0) == WAIT_TIMEOUT) {
+    report();
+    if (!moved && desktop() != 1) moved = GetTickCount() - t0;
+    if (!settings && shellSetting(0x12)) settings = GetTickCount() - t0;
+  }
+  printf("  settings back after %lu ms, desktop changed after %lu ms, ended after %lu ms\n", settings, moved, GetTickCount() - t0);
   check(WaitForSingleObject(end.hProcess, 0) == WAIT_OBJECT_0, "the program ends");
   desktopIs(1, "ended in the middle of a swipe");
   lift();
