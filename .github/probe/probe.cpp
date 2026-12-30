@@ -1,4 +1,4 @@
-// Temporary: measures what Windows does with four-finger swipes per registry setting. Removed after use.
+// Temporary: measures what Windows does with four-finger swipes per registry setting. Removed after use. 
 #define _WIN32_WINNT 0x0A00
 #include <windows.h>
 #include <cstdio>
