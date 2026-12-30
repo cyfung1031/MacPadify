@@ -60,22 +60,38 @@ struct P{double x,y;};
 static void path(const char*n,std::vector<P> v,int a){ home(); printf("\n %s %d:",n,a); frame(0,0,0);for(int i=0;i<5;i++)frame(0,0,0); double x=0,y=0; for(auto p:v){ double d=hypot(p.x-x,p.y-y); int k=(int)(d/0.4)+1; for(int i=1;i<=k;i++)frame(x+(p.x-x)*i/k,y+(p.y-y)*i/k,0); x=p.x;y=p.y; for(int i=0;i<20;i++)frame(x,y,0); brief(); } frame(x,y,1); pump(1200); printf(" lifted:"); brief(); printf(" D%d",desktop()); fflush(stdout); }
 static void flick(double x,double y,int n){ frame(0,0,0); for(int i=1;i<=n;i++)frame(x*i/n,y*i/n,0); frame(x,y,1); }
 static void fine(const char*w){ home(); printf("\n%s up:",w); frame(0,0,0); double y=0; char g[60]; for(double d:{1.,2.,3.,4.,5.,6.,8.,10.,14.,18.}){ for(;y<d;y+=.25)frame(0,-y,0); for(int i=0;i<30;i++)frame(0,-y,0); sprintf_s(g,"%s up %d",w,(int)d); look(g,true);} for(double d:{14.,10.,6.,3.,0.}){ for(;y>d;y-=.25)frame(0,-y,0); for(int i=0;i<30;i++)frame(0,-y,0); sprintf_s(g,"%s back %d",w,(int)d); look(g,true);} frame(0,-y,1); pump(900); look("lifted",true); fflush(stdout);}
+typedef std::vector<P> F;
+static bool send(const F&b,const F&m,double k,int state){ POINTER_TYPE_INFO q[5]{}; int n=0; tm_+=10; for(size_t i=0;i<b.size();i++){ if(std::isnan(b[i].x)) continue; auto&t=q[n]; t.type=(POINTER_INPUT_TYPE)5; auto&p=t.touchInfo.pointerInfo; p.pointerType=(POINTER_INPUT_TYPE)5; p.pointerId=(UINT)i; p.pointerFlags=state?POINTER_FLAG_CONFIDENCE:(POINTER_FLAG_INRANGE|POINTER_FLAG_INCONTACT|POINTER_FLAG_CONFIDENCE); double x=b[i].x+(m.empty()?0:m[i].x*k),y=b[i].y+(m.empty()?0:m[i].y*k); p.ptHimetricLocation={(LONG)(x*100),(LONG)(y*100)}; p.dwTime=tm_; n++; } BOOL ok=InjectSyntheticPointerInput(dev,q,n); if(!ok) printf(" [inject %lu]",GetLastError()); pump(8); return ok; }
+static F last; static F lastm;
+// A contact that is no longer in the set is lifted first.
+static void lift(const F&next){ if(last.empty())return; F gone=last; bool any=false; for(size_t i=0;i<gone.size();i++){ bool stays=i<next.size()&&!std::isnan(next[i].x); if(stays||std::isnan(gone[i].x)) gone[i].x=NAN; else any=true; } if(!any) return;
+  POINTER_TYPE_INFO q[5]{}; int n=0; tm_+=10; for(size_t i=0;i<last.size();i++){ if(std::isnan(last[i].x))continue; auto&p=q[n].touchInfo.pointerInfo; q[n].type=(POINTER_INPUT_TYPE)5; p.pointerType=(POINTER_INPUT_TYPE)5; p.pointerId=(UINT)i; bool up=!std::isnan(gone[i].x); p.pointerFlags=up?POINTER_FLAG_CONFIDENCE:(POINTER_FLAG_INRANGE|POINTER_FLAG_INCONTACT|POINTER_FLAG_CONFIDENCE); p.ptHimetricLocation={(LONG)((last[i].x+(lastm.empty()?0:lastm[i].x))*100),(LONG)((last[i].y+(lastm.empty()?0:lastm[i].y))*100)}; p.dwTime=tm_; n++; } if(!InjectSyntheticPointerInput(dev,q,n)) printf(" [lift %lu]",GetLastError()); pump(8); }
+static void hold(F b,int n){ lift(b); for(int i=0;i<n;i++) send(b,{},0,0); last=b; lastm={}; }
+static void move(F b,F m,int n,bool quiet=false){ lift(b); for(int i=0;i<=n;i++) send(b,m,(double)i/n,0); last=b; lastm=m; if(!quiet){ for(int i=0;i<15;i++) send(b,m,1,0); brief(); } }
+static void start(const char*n,int a){ home(); printf("\n %s %d:",n,a); last={}; }
+static void end(){ lift({}); last={}; pump(1200); printf(" lifted:"); brief(); printf(" D%d",desktop()); fflush(stdout); }
 int main(){ CoInitializeEx(0,COINIT_APARTMENTTHREADED); SetProcessDPIAware(); W=GetSystemMetrics(0);H=GetSystemMetrics(1); CreateDirectoryA("pics",0);
   auto c2=(Create2)GetProcAddress(GetModuleHandleW(L"user32"),"CreateSyntheticPointerDevice2"); printf("screen %dx%d, CreateSyntheticPointerDevice2 %s\n",W,H,c2?"present":"MISSING"); if(!c2) return 0;
   Params p{(POINTER_INPUT_TYPE)5,5,POINTER_FEEDBACK_NONE,0,10000,6000,1}; dev=c2(&p); printf("device %p error %lu\n",(void*)dev,dev?0:GetLastError()); if(!dev){ p.opt=3; dev=c2(&p); printf("gesture only %p error %lu\n",(void*)dev,dev?0:GetLastError()); } if(!dev) return 0;
   WNDCLASSW wc{}; wc.lpfnWndProc=wp; wc.lpszClassName=L"Probe"; wc.hCursor=LoadCursor(0,IDC_ARROW); RegisterClassW(&wc);
   window(RGB(220,20,20),L"Red"); look("start",true); chord('D'); window(RGB(20,20,220),L"Blue"); look("second desktop",true); chord(VK_LEFT); look("first again",true);
   key(VK_ESCAPE,0);key(VK_ESCAPE,1); pump(600); values("at start");
-  RAWINPUTDEVICE rd{0x0D,0x05,RIDEV_INPUTSINK,rawwin()}; printf("register raw %d\n",RegisterRawInputDevices(&rd,1,sizeof rd));
-  UINT nd=0; GetRawInputDeviceList(0,&nd,sizeof(RAWINPUTDEVICELIST)); std::vector<RAWINPUTDEVICELIST> dl(nd); GetRawInputDeviceList(dl.data(),&nd,sizeof(RAWINPUTDEVICELIST)); for(auto&d:dl){ RID_DEVICE_INFO in{}; UINT z=sizeof in; in.cbSize=z; char nm[300]=""; UINT nz=300; GetRawInputDeviceInfoA(d.hDevice,RIDI_DEVICENAME,nm,&nz); GetRawInputDeviceInfoA(d.hDevice,RIDI_DEVICEINFO,&in,&z); printf("  raw device type %lu usage %x/%x %s\n",d.dwType,in.hid.usUsagePage,in.hid.usUsage,nm); }
-  fine("preset"); 
-  put(L"FourFingerUp",2);put(L"FourFingerLeft",4);put(L"FourFingerRight",4);put(L"FourFingerDown",0); put(L"FourFingerSlideEnabled",0xFFFF); notify(); values("custom");
-  fine("custom"); printf("\nraw messages %d\n",raws);
-  for(int a=0;a<360;a+=10){ if(a%90>=20&&a%90<=70) path("angle",{{cos(a*PI/180)*24,-sin(a*PI/180)*24}},a); }
-  path("down 4 then left",{{0,4},{-24,4}},0); path("down 8 then left",{{0,8},{-24,8}},0); path("down 2 then left",{{0,2},{-24,2}},0); path("down 1 then left",{{0,1},{-24,1}},0);
-  path("left 1 then down",{{-1,0},{-1,24}},0); path("left 2 then down",{{-2,0},{-2,24}},0); path("left 4 then down",{{-4,0},{-4,24}},0);path("left 8 then down",{{-8,0},{-8,24}},0);
-  path("up 8 then left",{{0,-8},{-24,-8}},0); path("up 8 then down 16",{{0,-8},{0,16}},0); path("down 8 then up 16",{{0,8},{0,-16}},0); path("up 1 then down 16",{{0,-1},{0,16}},0); path("down 1 then up 16",{{0,1},{0,-16}},0); path("down 3 then up 16",{{0,3},{0,-16}},0); path("left 8 then right 24",{{-8,0},{24,0}},0);
-  for(int k=1;k<=8;k++) path("left only",{{-(double)k,0}},k); for(int k=1;k<=6;k++) path("up only",{{0,-(double)k}},k);
-  for(int n:{3,5,8,12}){ home(); printf("\n flick left 15 mm in %d frames:",n); flick(-15,0,n); pump(1200); printf(" D%d",desktop()); home(); flick(0,-12,n); pump(1200); printf(" up: %s",front().c_str()); }
-  home(); flick(-15,0,5); pump(120); flick(15,0,5); pump(1500); printf("\n left, then right at once: D%d",desktop()); flick(-15,0,5); pump(1500); printf(", left D%d",desktop()); flick(-15,0,5); pump(1500); printf(", left at the last D%d\n",desktop());
+  put(L"ThreeFingerSlideEnabled",0); put(L"ThreeFingerTapEnabled",0); put(L"FourFingerUp",2);put(L"FourFingerLeft",4);put(L"FourFingerRight",4);put(L"FourFingerDown",0); put(L"FourFingerSlideEnabled",0xFFFF); notify(); if(auto c=cache()){c->OnSettingChanged(0x11);c->OnSettingChanged(0x0F);c->Release();} pump(500); values("custom");
+  F fg{{45,22},{57,20},{69,22}}, th{{38,48}};
+  // Resting thumb, three fingers move.
+  for(double dl:{0.,30.,200.}) for(P m:{P{-24,0},P{0,-18}}){ start("resting thumb",(int)dl); hold({{38,48}},(int)(dl/10)+1); move({{38,48},{45,22},{57,20},{69,22}},{{0,0},m,m,m},60); end(); }
+  for(P m:{P{-24,0},P{0,-18}}){ start("fingers first, thumb rests after 100 ms",0); hold({{NAN,0},{45,22},{57,20},{69,22}},10); move({{38,48},{45,22},{57,20},{69,22}},{{0,0},m,m,m},60); end(); }
+  for(double k:{.05,.1,.2,.4}) for(P m:{P{-24,0},P{0,-18}}){ start("thumb moves percent",(int)(k*100)); hold({{38,48}},20); move({{38,48},{45,22},{57,20},{69,22}},{{m.x*k,m.y*k},m,m,m},60); end(); }
+  // Thumb and three fingers: pinch and spread.
+  for(double a:{45.,70.,90.,20.}){ double c=cos(a*PI/180),s=sin(a*PI/180); for(double sh:{.5,.3,.7}) for(int in:{1,-1}){ start(in>0?"pinch, angle*100+thumb share":"spread, angle*100+thumb share",(int)(a*100+sh*100)); double L=24; P tm{c*L*sh*in,-s*L*sh*in},fm{-c*L*(1-sh)*in,s*L*(1-sh)*in}; P tb{40,45}; F b{tb,{45+(in<0?0:8),24-(in<0?0:4)},{56,18},{67,22}}; move(b,{tm,fm,fm,fm},50); end(); } }
+  // A fourth finger lands during a three-finger drag.
+  for(double d:{0.5,1.,2.,4.,10.}){ start("fourth finger after mm*10",(int)(d*10)); F b{{45,25},{57,22},{69,25},{NAN,0}}; P m{-d,0}; move(b,{m,m,m,m},20,true); F b2{{45-d,25},{57-d,22},{69-d,25},{80,28}}; P n{-20,0}; move(b2,{n,n,n,n},50); end(); }
+  { start("four fingers left 20, one lifts, on left 15",0); F b{{55,25},{67,22},{79,25},{90,28}}; P m{-20,0}; move(b,{m,m,m,m},50,true); F c{{35,25},{47,22},{59,25},{NAN,0}}; P n{-15,0}; move(c,{n,n,n,n},40); end(); }
+  { start("one of four lifts at once, three go left",0); F b{{55,25},{67,22},{79,25},{90,28}}; P m{-1,0}; move(b,{m,m,m,m},5,true); F c{{54,25},{66,22},{78,25},{NAN,0}}; P n{-20,0}; move(c,{n,n,n,n},50); end(); }
+  // When the direction is decided.
+  for(double d=4;d<7.6;d+=.4) path("down x10 then left",{{0,d},{-24,d}},(int)(d*10+.5));
+  for(double d=4;d<7.6;d+=.4) path("left x10 then down",{{-d,0},{-d,24}},(int)(d*10+.5));
+  for(int a:{132,134,136,138,222,224,226,228}) path("angle",{{cos(a*PI/180)*24,-sin(a*PI/180)*24}},a);
+  for(double d=5;d<9.1;d+=.5) path("angle 130, mm*10",{{cos(130*PI/180)*d,-sin(130*PI/180)*d}},(int)(d*10+.5));
+  for(double d=4;d<8;d+=.5) path("up mm*10",{{0,-d}},(int)(d*10+.5));
   return 0; }
