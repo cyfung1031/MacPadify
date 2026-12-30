@@ -49,13 +49,14 @@ static void check(bool ok, const std::string& what) {
 // ---- what Windows says ----
 
 // The desktop in front, from 1. 0: there has only ever been one.
-static int desktop() {
+static int desktop(int* count = 0) {
   const wchar_t* key = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\VirtualDesktops";
   BYTE all[1600], one[16];
   DWORD n = sizeof all, size = sizeof one;
   if (RegGetValueW(HKEY_CURRENT_USER, key, L"VirtualDesktopIDs", RRF_RT_REG_BINARY, 0, all, &n) ||
       RegGetValueW(HKEY_CURRENT_USER, key, L"CurrentVirtualDesktop", RRF_RT_REG_BINARY, 0, one, &size))
     return 0;
+  if (count) *count = n / 16;
   for (DWORD i = 0; i < n / 16; i++)
     if (!memcmp(all + i * 16, one, 16)) return i + 1;
   return 0;
@@ -145,17 +146,55 @@ static LRESULT CALLBACK paint(HWND h, UINT m, WPARAM w, LPARAM l) {
   EndPaint(h, &p);
   return 0;
 }
-static void window(COLORREF color, const wchar_t* title) {
+static HWND window(COLORREF color, const wchar_t* title) {
   HWND h = CreateWindowW(L"E2E", title, WS_OVERLAPPEDWINDOW, 0, 0, W, H, 0, 0, 0, 0);
   SetWindowLongPtrW(h, GWLP_USERDATA, color);
   ShowWindow(h, SW_MAXIMIZE);
   SetForegroundWindow(h);
   wait(700);
+  return h;
+}
+static HWND red;
+// The consoles of the runner come and go, and take the front.
+static BOOL CALLBACK hideConsole(HWND h, LPARAM) {
+  char name[64] = "";
+  GetClassNameA(h, name, 64);
+  bool console = !strcmp(name, "ConsoleWindowClass") || !strcmp(name, "CASCADIA_HOSTING_WINDOW_CLASS");
+  if (console && IsWindowVisible(h)) ShowWindowAsync(h, SW_HIDE);
+  return TRUE;
 }
 // Back to the red window on the first desktop.
 static void home() {
-  for (int i = 0; i < 3 && front() != "E2E"; i++) keys({VK_ESCAPE});
+  EnumWindows(hideConsole, 0);
+  wait(200);
+  for (int i = 0; i < 3 && front() != "E2E"; i++) {
+    keys({VK_ESCAPE});
+    if (desktop() == 1) SetForegroundWindow(red);
+    wait(300);
+  }
   for (int i = 0; i < 4 && desktop() > 1; i++) keys({VK_LWIN, VK_CONTROL, VK_LEFT});
+  if (desktop() != 1 || front() != "E2E") printf("  not at home: desktop %d, %s\n", desktop(), front().c_str());
+}
+// Red on the first of three desktops, blue on the second.
+static bool desktops() {
+  int count = 0;
+  for (int i = 0; i < 6 && count < 3; i++) {
+    int before = count;
+    keys({VK_LWIN, VK_CONTROL, 'D'});
+    until(4000, [&] { return desktop(&count) && count > before; });
+  }
+  auto go = [&](int to) {
+    for (int i = 0; i < 6 && desktop() != to; i++) keys({VK_LWIN, VK_CONTROL, WORD(desktop() > to ? VK_LEFT : VK_RIGHT)});
+    wait(500);
+    return desktop() == to;
+  };
+  EnumWindows(hideConsole, 0);
+  if (count != 3 || !go(1)) return false;
+  red = window(RGB(220, 20, 20), L"Red");
+  if (!go(2)) return false;
+  window(RGB(20, 20, 220), L"Blue");
+  bool blue = blueFrom("blue") < 5;
+  return go(1) && blue && blueFrom("red") == 100;
 }
 
 // ---- fingers ----
@@ -358,8 +397,6 @@ static void gestures() {
     check(desktop() == 1 && !taskView() && seen != "E2E", text);
     if (way > 0) keys({VK_LWIN, 'D'});
     home();
-    if (front() != "E2E") SetForegroundWindow(FindWindowW(L"E2E", L"Red"));
-    wait(300);
   }
 }
 
@@ -393,10 +430,7 @@ int wmain(int argc, wchar_t** argv) {
   c.lpszClassName = L"E2E";
   c.hCursor = LoadCursor(0, IDC_ARROW);
   RegisterClassW(&c);
-  window(RGB(220, 20, 20), L"Red");
-  keys({VK_LWIN, VK_CONTROL, 'D'});
-  window(RGB(20, 20, 220), L"Blue");
-  keys({VK_LWIN, VK_CONTROL, 'D'});
+  check(desktops(), "three desktops to swipe between");
   home();
   int before[] = {shellSetting(0x11), shellSetting(0x12)};
   printf("Windows' own swipes at the start: %d and %d\n", before[0], before[1]);
