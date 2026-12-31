@@ -96,6 +96,8 @@ that Windows also has.
 - Task View has no such animation for anyone: Windows opens it in one go. MacPadify sends `Win+Tab` at that
   distance, and once more when the same fingers go back 6 mm.
 - Side effects: windows get `WM_DEVICECHANGE`, and the pointer is hidden until it next moves.
+- Windows leaves a `RawInputManager` handle in the process for each touch device. `touch_device.rs` closes that one
+  after the device is gone.
 - Measured on Windows 11 25H2 with a simulated touchpad (`e2e/touchpad.cpp`, TESTING.md §6). **VERIFY** on hardware,
   with several monitors, and with full-screen programs.
 

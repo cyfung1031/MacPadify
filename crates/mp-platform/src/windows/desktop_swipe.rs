@@ -14,10 +14,7 @@ use std::time::{Duration, Instant};
 use mp_config::{Shell, SystemAction};
 use mp_core::DesktopSwipe;
 use windows::Win32::Foundation::{POINT, RECT};
-use windows::Win32::UI::Controls::{
-    CreateSyntheticPointerDevice, DestroySyntheticPointerDevice, HSYNTHETICPOINTERDEVICE,
-    POINTER_FEEDBACK_NONE, POINTER_TYPE_INFO, POINTER_TYPE_INFO_0,
-};
+use windows::Win32::UI::Controls::{POINTER_TYPE_INFO, POINTER_TYPE_INFO_0};
 use windows::Win32::UI::Input::Pointer::{
     InjectSyntheticPointerInput, POINTER_FLAGS, POINTER_FLAG_DOWN, POINTER_FLAG_INCONTACT,
     POINTER_FLAG_INRANGE, POINTER_FLAG_UP, POINTER_FLAG_UPDATE, POINTER_INFO, POINTER_TOUCH_INFO,
@@ -27,6 +24,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::token::os_error;
+use super::touch_device::TouchDevice;
 use super::{registry, sendinput, shell};
 use crate::desktop_swipe::{run, Desktops, Stage};
 use crate::{Error, Result};
@@ -88,7 +86,7 @@ pub fn finish() {
 /// Four touches on the main screen, on a device of their own.
 struct Touches {
     windows_11: bool,
-    device: Option<HSYNTHETICPOINTERDEVICE>,
+    device: Option<TouchDevice>,
     /// The size of the screen when they went down.
     screen: (f32, f32),
     next: bool,
@@ -107,7 +105,7 @@ impl Touches {
     }
 
     fn send(&self, flags: POINTER_FLAGS) -> Result<()> {
-        let device = self.device.ok_or(Error::Unsupported("touches"))?;
+        let device = self.device.as_ref().ok_or(Error::Unsupported("touches"))?;
         let touches: [POINTER_TYPE_INFO; FINGERS] = std::array::from_fn(|i| {
             let left = if self.next {
                 FROM_RIGHT - self.shift
@@ -140,21 +138,8 @@ impl Touches {
             }
         });
         // SAFETY: a live device made for this many touches, and a slice of initialized ones.
-        unsafe { InjectSyntheticPointerInput(device, &touches) }
+        unsafe { InjectSyntheticPointerInput(device.handle(), &touches) }
             .map_err(|e| os_error("InjectSyntheticPointerInput", &e))
-    }
-
-    fn remove(&mut self) {
-        if let Some(device) = self.device.take() {
-            // SAFETY: created in `begin`, destroyed once.
-            unsafe { DestroySyntheticPointerDevice(device) };
-        }
-    }
-}
-
-impl Drop for Touches {
-    fn drop(&mut self) {
-        self.remove();
     }
 }
 
@@ -167,21 +152,16 @@ impl Stage for Touches {
         if super::app_windows::task_view_is_open() {
             return Err(Error::Unsupported("touches in Task View"));
         }
-        self.remove();
+        self.device = None;
         // SAFETY: plain calls.
         let (w, h) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
         self.screen = (w as f32, h as f32);
         self.next = next;
         self.shift = 0.0;
-        // SAFETY: plain call; the device is destroyed in `remove`.
-        let device = unsafe {
-            CreateSyntheticPointerDevice(PT_TOUCH, FINGERS as u32, POINTER_FEEDBACK_NONE)
-        }
-        .map_err(|e| os_error("CreateSyntheticPointerDevice", &e))?;
-        self.device = Some(device);
+        self.device = Some(TouchDevice::new(FINGERS as u32)?);
         let result = self.send(POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT | POINTER_FLAG_DOWN);
         if result.is_err() {
-            self.remove();
+            self.device = None;
         }
         result
     }
@@ -196,7 +176,7 @@ impl Stage for Touches {
             // Removing the device lifts them too.
             log::info!("{e}");
         }
-        self.remove();
+        self.device = None;
     }
 
     fn desktops(&self) -> Option<Desktops> {

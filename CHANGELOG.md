@@ -96,6 +96,7 @@ hardware yet. See `docs/ROADMAP.md` for the phases.
 
 ### Fixed
 
+- Each swipe to another desktop left a Windows handle open until MacPadify was closed.
 - On Windows 11 a four-finger swipe or a three-finger tap did two things, Windows' and MacPadify's, until the
   first sign-out. Windows now follows the changed settings at once. Where it does not say so, these gestures
   stay with Windows until the sign-out.
